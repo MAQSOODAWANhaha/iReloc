@@ -942,7 +942,7 @@ public final class AccessoryLocationSession {
         } catch {
             if isCancelled() {
                 if snapshot.authenticated {
-                    performGracefulTeardown(link: link, activeSentences: activeSentences)
+                    performGracefulTeardown(link: link, activeSentences: Set(snapshot.activeSentences))
                 }
                 emitEvent("stopped", details: ["reason": "user_cancelled"])
                 if !keepRunningOnExit {
