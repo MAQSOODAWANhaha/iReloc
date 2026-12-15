@@ -32,6 +32,9 @@
 - **AI を活用した UI / UX の全面最適化**：AI を活用してすべての画面の UI と操作体験を全面的に見直し、より見やすく使いやすいインターフェースに仕上げました。
 - **位置戻し防止とバックグラウンド維持の強化**：座標更新や再接続時の空フレーム断絶を解消し、遠距離高信頼 NMEA 出力・滑らかな微小ドリフト・`CLBackgroundActivitySession` 権限ガード・拡張 `gs-loc` ルールを導入しました。
 - **全言語の文言改善**：6 言語すべての案内文言をより分かりやすく改善し、PiP ガイドに設定画面のパス案内を追加しました。
+- **グローバル多ソース検索＆地図共有リンク解析**：「グローバル / 周辺」検索スコープを追加し、Apple `MKLocalSearch` + `CLGeocoder` + Komoot `Photon` + OSM `Nominatim` の 4 ソースを並列統合。日英/中英混在や番地付き単独通り名（`85 Westcombe Ave`、`307 Towne Avenue South` など）の正規化および通りレベルフォールバックに対応。Google Maps / `maps.app.goo.gl`、Apple マップ、OpenStreetMap、高徳地図、百度地図、`geo:` リンクの貼り付け解析もサポート。
+- **強制アップデート廃止（手動確認のみ）**：起動時の自動通信や強制ロックを撤廃し、設定画面から手動で GitHub Releases の最新リリースを確認できる機能のみを残しました。
+- **レイヤー構成・最適化・ユニットテスト / CI**：ソースコードを階層ディレクトリへ再編し、高頻度 SwiftUI 状態（`AppChromeState`、`ProtocolLogStore`）およびバックグラウンド GPX/バックアップ解析（XXE 対策済み）を分離。`iRelocTests` ユニットテスト群と証明書不要の GitHub Actions CI / Release ワークフローを整備しました。
 
 ---
 
@@ -51,14 +54,14 @@
 
 | モジュール | 機能詳細 |
 | :--- | :--- |
-| **固定位置シミュレーション** | 地図タップ選択、表示範囲内のリアルタイム検索候補（Apple `MKLocalSearch` + OpenStreetMap Nominatim フォールバック）、WGS-84 / GCJ-02 座標・標高の手動入力、実際の地形標高の自動取得、多段逆ジオコーディング、実位置との距離計測および 15 km 超の遠距離警告、実行中のターゲット位置ホット更新 |
+| **固定位置シミュレーション** | 地図タップ選択、**グローバル / 周辺**の 4 ソース並列検索（Apple `MKLocalSearch` + `CLGeocoder` + Komoot `Photon` + OSM `Nominatim`、混在表記・単独通り名正規化対応）、Google Maps / `maps.app.goo.gl` / Apple マップ / OSM / 高徳 / 百度 / `geo:` 共有リンクからの座標直接抽出、WGS-84 / GCJ-02 座標・標高の手動入力、実際の地形標高の自動取得、多段逆ジオコーディング、実位置との距離計測および 15 km 超の遠距離警告、実行中のターゲット位置ホット更新 |
 | **ルートシミュレーション** | **道路ルート作成**（複数経由地の道路スナップ、長押しドラッグで微調整）、**手描きルート**（1本指でトラック／公園周回を描画し始点付近で自動ループ閉合）、**GPX インポート／エクスポート**（GPX 1.0/1.1）に対応。**途中地点からの開始**（スライダーで任意位置から出発）、歩行／ランニング／自転車／車の4プリセット、リアルタイム速度調整と **ペース（min/km）表示**、自然なペース変動とカーブ減速、任意の **信号待ち／小休止シミュレーション**、単発／往復／ループおよび **目標距離・目標周回数での自動停止** を搭載 |
 | **仮想ジョイスティック** | 独立した **360° フローティング仮想ジョイスティック** による自由移動モード。リアルタイムの方向操作、4段階クイック速度と自由変速、**方位ロック自動クルーズ**（バックグラウンドでも固定方位へ定速移動）に対応 |
 | **マルチマップ・座標補正** | デフォルトはネイティブ **Apple マップ（MapKit）** で、中国本土ポリゴンによる高精度 GCJ-02 ↔ WGS-84 双方向補正を内蔵（香港・マカオ・台湾および海外はオフセットゼロ）。さらに API キー不要の純粋 WGS-84 タイル地図（**Esri 世界地図 / OpenStreetMap / 衛星写真**）を内蔵。±0.6 m の自然な微小ゆらぎ、Dynamic Island／ステータスバー表示のオン／オフ切替に対応 |
 | **ローカル直結・戻し防止** | ローカル仮想アクセサリ切断時の自動指数バックオフ再接続、**位置情報サービスをワンタップ更新（PiP カウントダウン：自動 7秒/18秒 または 7/15/30秒）**、Surge / Shadowrocket / Loon / Clash / Quantumult X 向けの安全な戻し防止プロキシルール（`gs-loc` のみ遮断し Apple マップと検索を維持）を内蔵 |
 | **長時間バックグラウンド維持** | 純粋なネイティブ位置情報バックグラウンドモード（無音音声再生の競合・余分な電力消費なし）、イベント駆動の低ウェイクアップループ、単調クロックによる時刻補正耐性、一時切断や意図しない購読解除からの自動復旧 |
 | **ショートカット・自動化** | 4つのネイティブ **Apple ショートカット（App Intents）**：**仮想位置情報を開始**、**保存済みルートを開始**、**座標を指定して位置を開始**（WGS-84 / GCJ-02 対応）、**仮想位置情報を停止**（いずれも PiP ガイド表示のオン／オフ対応）。`ireloc://start`、`ireloc://route`、`ireloc://favorite`、`ireloc://stop` URL スキームにも対応 |
-| **データ管理・診断** | お気に入りの **グループタグ・キーワード検索・完全編集（座標／標高／メモ）**、お気に入り＋ルート一括の **JSON バックアップ／移行および重複排除マージインポート**、6言語切替（日・英・簡体中・繁体中・韓・アラビア語 RTL 完全対応）、リアルタイム `CoreLocation` 診断パネルとプロトコルログを内蔵 |
+| **データ管理・診断** | お気に入りの **グループタグ・キーワード検索・完全編集（座標／標高／メモ）**、お気に入り＋ルート一括の **JSON バックアップ／移行および重複排除マージインポート**、6言語切替（日・英・簡体中・繁体中・韓・アラビア語 RTL 完全対応）、設定画面の **手動 GitHub Releases 更新チェック**（強制更新なし）、リアルタイム `CoreLocation` 診断パネルとプロトコルログを内蔵 |
 
 ---
 
@@ -90,7 +93,7 @@
 
 ## 使い方
 
-1. iReloc を開き、**「位置情報」** タブで地図タップ・住所検索・WGS-84 座標の手動入力（地形標高は自動取得・手動変更可）で地点を選び、**「位置情報を開始」** をタップします。
+1. iReloc を開き、**「位置情報」** タブで地図タップ・グローバル／周辺検索（混在住所や通り名のみにも対応）・地図共有リンク（`maps.app.goo.gl` / Apple マップ / 高徳 / 百度など）の貼り付け・WGS-84 座標の手動入力（地形標高は自動取得・手動変更可）で地点を選び、**「位置情報を開始」** をタップします。
 2. **位置情報サービスのオン／オフでキャッシュを更新**：iOS の位置情報サービスにはキャッシュ機構があるため、開始後はシステムの「位置情報サービス」を一度オフにしてからオンに戻す必要があります。ホームカードの **「位置情報サービスをワンタップ更新（PiPガイド）」** をタップし、案内に従って「位置情報サービス」をオフにして 7 秒待ってから再度オンにしてください。
 3. ホーム画面に **「アクセサリGPSが有効です」** と表示されたら、そのまま他のアプリへ切り替えて使用できます。
 4. 終了時は **「停止して復元」** をタップします。古いキャッシュが残る場合は、同様に「位置情報サービス」をオン／オフして実位置へ戻してください。
@@ -158,18 +161,43 @@ iReloc は 4 つのネイティブ **Apple ショートカット（App Intents�
 
 純粋な Swift + Objective-C で構成されており、Rust や追加のブリッジライブラリは不要です。
 
-### 1. MFi-v3 認証情報の準備
+### ディレクトリ構成
 
-有効な MFi-v3 認証情報を用意し、以下のローカルパスへ配置します（`.gitignore` 指定済み、リポジトリへコミットしないでください）：
+```text
+├── iReloc/
+│   ├── App/            # アプリエントリーポイント & Apple ショートカット (App Intents)
+│   ├── LowLevelObjC/   # CoreAccessories 仮想アクセサリ、iAP2 プロトコル、MFi-v3 & Mach-O 検証
+│   ├── Core/           # Geo、Localization、Location、Protocol、Services、Simulation、State、Storage
+│   ├── Features/       # Diagnostics、Map、Places、RefreshGuide、Search、Settings
+│   ├── DesignSystem/   # テーマおよび共通 UI コンポーネント
+│   └── Resources/      # 6 言語ローカライズ、アセット、ローカル MFi/ 認証ファイル（gitignore 済み）
+├── iRelocTests/        # XCTest ユニットテスト（座標変換、検索／リンク解析、GPX／バックアップ、軌跡／NMEA、更新確認）
+├── scripts/            # MFi／ブランド難読化埋め込み、Mach-O __TEXT シール、ローカル IPA パッケージスクリプト
+└── .github/workflows/  # ci.yml（署名不要のビルド＆テスト）と release.yml（IPA 生成・リリース公開）
+```
 
-- `iReloc/Resources/MFi/certificate.p7b`
-- `iReloc/Resources/MFi/identity.pk8`
+### 1. MFi-v3 認証情報の準備（任意）
 
-### 2. プロジェクト生成とビルド
+- **ローカルビルドおよびシミュレータテストのみの場合は不要**です（未配置時は `RL_MFI_VAULT_PRESENT 0` としてビルドが通ります）。
+- **実機での仮想アクセサリ動作および Release IPA ビルド時**は、有効な MFi-v3 認証情報を用意し以下のローカルパスへ配置します（`.gitignore` 指定済み、リポジトリへコミットしないでください）：
+  - `iReloc/Resources/MFi/certificate.p7b`
+  - `iReloc/Resources/MFi/identity.pk8`
+
+### 2. プロジェクト生成・テスト実行・ビルド
 
 ```bash
 xcodegen generate
 
+# iPhone シミュレータで iRelocTests を実行（署名不要）
+xcodebuild test \
+  -project iReloc.xcodeproj \
+  -scheme iReloc \
+  -configuration Debug \
+  -sdk iphonesimulator \
+  -destination "platform=iOS Simulator,name=iPhone 16" \
+  CODE_SIGNING_ALLOWED=NO
+
+# arm64 Release ビルドおよび __TEXT,__text シールを実行
 xcodebuild build \
   -project iReloc.xcodeproj \
   -scheme iReloc \
@@ -181,13 +209,21 @@ xcodebuild build \
 
 ### 3. 未署名 IPA のパッケージ化（任意）
 
+同梱スクリプトを実行すると `build/iReloc-v<VERSION>.ipa` が生成され SHA-256 が出力されます：
+
 ```bash
-rm -rf build/Payload && mkdir -p build/Payload
-ditto build/DerivedData/Build/Products/Release-iphoneos/iReloc.app build/Payload/iReloc.app
-(cd build && zip -qr iReloc.ipa Payload)
+./scripts/build_release.sh
 ```
 
-Xcode でご自身の署名を設定して直接インストールするか、生成された `build/iReloc.ipa` を署名してインストールしてください。Bundle ID は `dev.ireloc.ios`、表示名は `iReloc` です。
+Xcode でご自身の署名を設定して直接インストールするか、生成された `build/iReloc-v<VERSION>.ipa` を AltStore / SideStore / Sideloadly / TrollStore 等で署名してインストールしてください。Bundle ID は `com.ireloc.ios`（テストターゲットは `com.ireloc.ios.tests`）、表示名は `iReloc` です。
+
+### 4. GitHub Actions 自動ビルド＆リリース
+
+- **CI 検証（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）**：**Apple 署名証明書や GitHub Secrets 一切不要**で `macos-15` 上にて毎回スクリプト検証、多言語ファイル検証、プロジェクト生成、`iRelocTests` 実行、および arm64 Release ビルド＆シール検証を行います。
+- **リリースビルド（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）**：同じく `CODE_SIGNING_ALLOWED=NO` で未署名 IPA を生成するため **Apple `.p12` 証明書は不要**です。リポジトリの **Settings → Secrets and variables → Actions** に次の 2 つの MFi-v3 Secrets のみ登録してください：
+  - `MFI_CERTIFICATE_P7B_B64`：`certificate.p7b` の Base64 文字列
+  - `MFI_IDENTITY_PK8_B64`：`identity.pk8` の Base64 文字列
+  （手動実行 `workflow_dispatch` ではテスト用の `allow_without_mfi` オプションも選択可能、`v*` タグのプッシュで GitHub Release を自動公開します。）
 
 ---
 

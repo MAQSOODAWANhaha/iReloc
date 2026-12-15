@@ -32,6 +32,9 @@
 - **AI 驱动的 UI 与交互体验全方位优化**：通过 AI 对所有页面的 UI 与交互体验进行了全面修改，界面更清晰、交互更友好。
 - **定位防回弹与后台保活优化**：消除位置热更新与软重连期间的空帧断流，强化远距离高置信度 NMEA 输出、平滑微漂移、`CLBackgroundActivitySession` 权限守卫及更完整的 `gs-loc` 防回弹规则。
 - **全语种文案优化**：将界面提示与状态文案改写为更直观易懂的用户指引，并在画中画悬浮窗中增加系统设置路径提示。
+- **全球多源搜索与地图分享链接解析**：新增「全球 / 附近」双作用域与四路并发搜索（Apple `MKLocalSearch` + `CLGeocoder` + Komoot `Photon` + OpenStreetMap `Nominatim`），支持中英混合地址与裸街道地址规范化（如 `85 Westcombe Ave`、`307 Towne Avenue South`）及去门牌街道兜底；支持直接粘贴 Google Maps / `maps.app.goo.gl`、Apple Maps、OpenStreetMap、高德、百度或 `geo:` 分享链接自动解析落点。
+- **无强更极简更新策略**：彻底移除启动强制更新与完整性强绑定，仅在「设置」中提供按需手动检查 GitHub Releases 最新版本功能，启动零额外联网请求与弹窗阻塞。
+- **分层重构、性能解耦与单元测试 / CI**：重组 `iReloc` 分层目录，拆分高频 SwiftUI 状态（`AppChromeState`、`ProtocolLogStore`）与后台 GPX/备份解析（含 XXE 防护），新增 `iRelocTests` 单元测试套件及无证书 GitHub Actions CI / Release 自动化流水线。
 
 ---
 
@@ -51,14 +54,14 @@
 
 | 模块 | 能力说明 |
 | :--- | :--- |
-| **定位** | 地图点击选点、视野内实时搜索联想（Apple `MKLocalSearch` + OpenStreetMap Nominatim 兜底）、手动输入 WGS-84 / GCJ-02 坐标与海拔、自动查询真实地形海拔、多级反地理编码兜底、选点距真实位置测距与 >15 km 远距离预警、运行中浏览并热更新目标位置 |
+| **定位** | 地图点击选点、**全球 / 附近**四源并发搜索（Apple `MKLocalSearch` + `CLGeocoder` + Komoot `Photon` + OSM `Nominatim`，支持中英混合与裸街道地址规范化）、粘贴 Google Maps / `maps.app.goo.gl` / Apple Maps / OSM / 高德 / 百度 / `geo:` 分享链接直解坐标、手动输入 WGS-84 / GCJ-02 坐标与海拔、自动查询真实地形海拔、多级反地理编码兜底、选点距真实位置测距与 >15 km 远距离预警、运行中浏览并热更新目标位置 |
 | **轨迹模拟** | 支持 **贴路规划**（多途经点沿路规划、长按拖动途经点微调）、**手绘轨迹**（单指描画操场跑道/公园环线，靠近起点自动平滑闭合）与 **GPX 导入/导出**（GPX 1.0/1.1），支持 **中段起跑**（拖动起跑进度条从路线任意位置出发）；内置步行/跑步/骑行/驾车 4 档预设、实时调速与 **配速（min/km）显示**、拟真配速波动与转弯减速、可选 **模拟红绿灯/短暂停顿**；支持单次/折返/闭合循环及 **目标里程 / 目标圈数自动停止** |
 | **虚拟摇杆** | 独立 **360° 悬浮虚拟摇杆** 自由漫游模式，支持实时推杆转向、4 档快捷速度与自由调速，支持 **锁定航向自动巡航**（后台持续按锁定方向匀速行进） |
 | **多源地图与纠偏** | 默认使用 **Apple 地图（MapKit 原生）** 并内置精确中国大陆多边形 GCJ-02 ↔ WGS-84 双向纠偏（港澳台与海外零偏移）；同时内置免 API Key 的 **全球街道图（Esri） / OpenStreetMap / 全球卫星图** 纯原生 WGS-84 瓦片地图；可选 ±0.6 m 自然微漂移与关闭灵动岛后台提示 |
 | **本机直连与防回弹** | 本机虚拟外设通道断线自动退避重连；提供 **一键刷新定位服务（画中画悬浮倒计时，支持自动 7s/18s 或自定义 7s/15s/30s）**；内置 Surge / Shadowrocket / Loon / Clash 安全防回弹代理规则（仅屏蔽 `gs-loc`，保留 Apple 地图与搜索） |
 | **长时后台保活** | 纯原生定位后台运行（无静默音频冲突与额外功耗）、事件驱动低唤醒循环、单调时钟防校时卡死、瞬态断线与意外退订自动退避自愈 |
 | **快捷指令与自动化** | 提供原生 Apple 快捷指令：**开始虚拟定位**、**开始收藏路线**、**指定坐标定位**（支持 WGS-84/GCJ-02）与 **关闭虚拟定位**（均支持开关画中画浮窗）；同时支持 `ireloc://start`、`ireloc://route`、`ireloc://favorite`、`ireloc://stop` URL Scheme |
-| **数据与实测** | 收藏夹支持 **分组标签、关键词搜索与完整编辑（坐标/海拔/备注）**；支持收藏与路线 **JSON 整库备份/迁移与去重合并导入**；内置简中、繁中、英、日、韩、阿 6 语切换（含阿拉伯语 RTL 适配）；内置 `CoreLocation` 实测面板与协议日志 |
+| **数据与实测** | 收藏夹支持 **分组标签、关键词搜索与完整编辑（坐标/海拔/备注）**；支持收藏与路线 **JSON 整库备份/迁移与去重合并导入**；内置简中、繁中、英、日、韩、阿 6 语切换（含阿拉伯语 RTL 适配）；设置页支持按需 **手动检查 GitHub Releases 更新**（无强制更新）；内置 `CoreLocation` 实测面板与协议日志 |
 
 ---
 
@@ -90,7 +93,7 @@
 
 ## 使用方式
 
-1. 打开 iReloc，在 **「定位」** 页通过地图选点、地址搜索或手动输入 WGS-84 坐标（自动匹配地形海拔，也支持手动修改），点击 **开始定位**。
+1. 打开 iReloc，在 **「定位」** 页通过地图选点、全球/附近地址搜索（支持中英混合与裸街道地址）、粘贴地图分享链接（如 Google Maps `maps.app.goo.gl` / Apple Maps / 高德 / 百度）或手动输入 WGS-84 坐标（自动匹配地形海拔，也支持手动修改），点击 **开始定位**。
 2. **开关「定位服务」刷新缓存**：由于 iOS 定位服务存在缓存机制，启动后需要对系统「定位服务」进行一次开关刷新——点击首页的 **「一键刷新定位服务」**，按画中画浮窗提示关闭系统「定位服务」，等待 7 秒后再重新开启。
 3. 首页显示 **「外设定位已生效」** 后，即可切换到其他 App 正常使用。
 4. 结束时点击 **「停止并恢复」**；如系统仍保留旧位置缓存，同样开关一次「定位服务」即可恢复真实位置。
@@ -158,18 +161,43 @@ iReloc 提供 4 项 iOS 原生 **Apple 快捷指令（App Intents）**，均支�
 
 项目采用纯 Swift + Objective-C 实现，无需 Rust 或额外桥接库。
 
-### 1. 准备 MFi-v3 凭据
+### 项目目录结构
 
-自行准备有效的 MFi-v3 凭据并放入以下本地路径（已配置 `.gitignore`，请勿提交到仓库）：
+```text
+├── iReloc/
+│   ├── App/            # 应用入口与 Apple Shortcuts (App Intents)
+│   ├── LowLevelObjC/   # CoreAccessories 虚拟外设、iAP2 线协议、MFi-v3 与 Mach-O 完整性校验
+│   ├── Core/           # Geo、Localization、Location、Protocol、Services、Simulation、State、Storage
+│   ├── Features/       # Diagnostics、Map、Places、RefreshGuide、Search、Settings
+│   ├── DesignSystem/   # 主题样式与通用 UI 组件
+│   └── Resources/      # 6 语本地化文案、图标资源与本地 MFi/（已 gitignore）
+├── iRelocTests/        # XCTest 单元测试套件（坐标纠偏、全球搜索/分享链接、GPX/备份、轨迹/NMEA、版本检查）
+├── scripts/            # MFi 凭据与品牌混淆嵌入、Mach-O __TEXT 封签、本地 IPA 打包脚本
+└── .github/workflows/  # ci.yml（无证书验证与单测）与 release.yml（IPA 打包发版）
+```
 
-- `iReloc/Resources/MFi/certificate.p7b`
-- `iReloc/Resources/MFi/identity.pk8`
+### 1. 准备 MFi-v3 凭据（可选）
 
-### 2. 生成工程并构建
+- **仅在本地编译或运行模拟器单元测试时无需准备**（构建脚本会在缺失凭据时自动以 `RL_MFI_VAULT_PRESENT 0` 完成编译）。
+- **如需构建可真机运行虚拟定位的 Release IPA**，请准备有效的 MFi-v3 凭据并放入以下本地路径（已配置 `.gitignore`，请勿提交到仓库）：
+  - `iReloc/Resources/MFi/certificate.p7b`
+  - `iReloc/Resources/MFi/identity.pk8`
+
+### 2. 生成工程、运行单元测试与构建
 
 ```bash
 xcodegen generate
 
+# 在 iPhone 模拟器运行 iRelocTests 单元测试（无需签名）
+xcodebuild test \
+  -project iReloc.xcodeproj \
+  -scheme iReloc \
+  -configuration Debug \
+  -sdk iphonesimulator \
+  -destination "platform=iOS Simulator,name=iPhone 16" \
+  CODE_SIGNING_ALLOWED=NO
+
+# 构建 arm64 Release 版本并执行 Mach-O __TEXT,__text 封签
 xcodebuild build \
   -project iReloc.xcodeproj \
   -scheme iReloc \
@@ -181,13 +209,21 @@ xcodebuild build \
 
 ### 3. 打包未签名 IPA（可选）
 
+可直接运行仓库内置脚本一键生成 `build/iReloc-v<VERSION>.ipa` 并输出 SHA-256：
+
 ```bash
-rm -rf build/Payload && mkdir -p build/Payload
-ditto build/DerivedData/Build/Products/Release-iphoneos/iReloc.app build/Payload/iReloc.app
-(cd build && zip -qr iReloc.ipa Payload)
+./scripts/build_release.sh
 ```
 
-在 Xcode 中配置自己的签名直接安装，或对打包后的 `build/iReloc.ipa` 自行签名安装。应用 Bundle ID 为 `com.ireloc.ios`，显示名称为 `iReloc`。
+在 Xcode 中配置自己的签名直接安装，或对打包后的 `build/iReloc-v<VERSION>.ipa` 使用 AltStore / SideStore / Sideloadly / 巨魔等工具自行重签安装。应用 Bundle ID 为 `com.ireloc.ios`（测试 Target 为 `com.ireloc.ios.tests`），显示名称为 `iReloc`。
+
+### 4. GitHub Actions 自动化构建与发版
+
+- **日常 CI 验证（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）**：无需配置任何 Apple 开发者签名证书或 GitHub Secrets，每次 `push`/`pull_request` 自动在 `macos-15` 上校验脚本、多语言文件、生成工程、运行 `iRelocTests`，并验证 arm64 Release 编译与封签。
+- **正式打包与发版（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）**：同样使用 `CODE_SIGNING_ALLOWED=NO` 输出未签名 IPA，**无需 Apple `.p12` 签名证书**；仅需在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中配置以下两项 MFi-v3 凭据 Secret（支持单行 Base64）：
+  - `MFI_CERTIFICATE_P7B_B64`：`certificate.p7b` 的 Base64 内容
+  - `MFI_IDENTITY_PK8_B64`：`identity.pk8` 的 Base64 内容
+  （手动触发 `workflow_dispatch` 时可选勾选 `allow_without_mfi` 先行验证打包流程；推送 `v*` 标签将自动发布 GitHub Release。）
 
 ---
 

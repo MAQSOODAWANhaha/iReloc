@@ -32,6 +32,9 @@ Key improvements over the original project:
 - **Comprehensive AI-Assisted UI & UX Polish**: Refined the UI and interaction experience across all screens with AI assistance for a cleaner interface and smoother, friendlier interactions.
 - **Anti-Snapback & Background Keep-Alive Enhancements**: Eliminated void-fix gaps during live updates and soft reconnects, added high-authority distant NMEA output, smooth micro-drift, `CLBackgroundActivitySession` authorization guards, and expanded `gs-loc` anti-snapback rules.
 - **Copy & Localization Refinements**: Polished user-facing copy across all 6 languages into clear, plain guidance and added Settings navigation hints to the PiP refresh overlay.
+- **Global Multi-Source Search & Map Share Link Resolution**: Added Global / Nearby search scopes aggregating Apple `MKLocalSearch`, `CLGeocoder`, Komoot `Photon`, and OpenStreetMap `Nominatim` concurrently, with mixed-script & bare street address normalization (`85 Westcombe Ave`, `307 Towne Avenue South`) and street-level fallback; supports pasting shared links from Google Maps / `maps.app.goo.gl`, Apple Maps, OpenStreetMap, Amap, Baidu, and `geo:` URIs.
+- **Manual-Only Update Check**: Removed launch-time network requests and forced update blocking; added an optional manual GitHub Releases check in Settings.
+- **Layered Architecture, Performance Decoupling, Unit Tests & CI**: Reorganized `iReloc/` into clean layered modules, decoupled high-frequency SwiftUI state (`AppChromeState`, `ProtocolLogStore`) and background GPX/backup parsing (with XXE protection), added the `iRelocTests` unit-test suite, and set up certificate-free GitHub Actions CI & Release workflows.
 
 ---
 
@@ -51,14 +54,14 @@ Key improvements over the original project:
 
 | Module | Capabilities |
 | :--- | :--- |
-| **Fixed Pin Location** | Tap-to-pick on map, live viewport-scoped search suggestions (Apple `MKLocalSearch` + OpenStreetMap Nominatim fallback), manual WGS-84 / GCJ-02 coordinate & altitude entry, automatic real terrain elevation lookup, multi-tier reverse geocoding fallback, distance-from-real-GPS readout with >15 km warning, and hot-swapping target pins during an active session |
+| **Fixed Pin Location** | Tap-to-pick on map, **Global / Nearby** 4-source concurrent search (Apple `MKLocalSearch` + `CLGeocoder` + Komoot `Photon` + OSM `Nominatim`, with mixed-language & bare street normalization), direct coordinate parsing from pasted Google Maps / `maps.app.goo.gl` / Apple Maps / OSM / Amap / Baidu / `geo:` links, manual WGS-84 / GCJ-02 coordinate & altitude entry, automatic real terrain elevation lookup, multi-tier reverse geocoding fallback, distance-from-real-GPS readout with >15 km warning, and hot-swapping target pins during an active session |
 | **Route Simulation** | Supports **Road Routing** (multi-waypoint road snapping with long-press drag adjustment), **Freehand Drawing** (single-finger track/park loop drawing with automatic smooth loop closure), and **GPX Import/Export** (GPX 1.0/1.1), plus **Mid-Route Start** (drag start progress slider to launch anywhere along a route); includes 4 presets (Walk / Run / Cycle / Drive), live speed control with **pace (`min/km`) display**, realistic pace fluctuation & corner deceleration, optional **brief traffic-light/rest stops**, Single / Round Trip / Closed Loop modes, and **auto-stop by target distance or lap count** |
 | **Virtual Joystick** | Dedicated **360° floating virtual joystick** free-roam mode with real-time steering, 4 speed presets plus continuous speed adjustment, and **heading-locked auto-cruise** (continues moving steadily in the locked direction even in the background) |
 | **Multi-Source Maps & Datum** | Defaults to native **Apple Maps (`MapKit`)** with accurate Mainland China polygon GCJ-02 ↔ WGS-84 bidirectional correction (zero shift in HK/MO/TW and overseas); includes API-key-free pure WGS-84 tile maps (**Esri Global Street / OpenStreetMap / Esri Global Satellite**); optional ±0.6 m natural micro-jitter and toggleable Dynamic Island / status bar background indicator |
 | **On-Device Channel & Anti-Snapback** | Automatic exponential-backoff reconnection on local virtual accessory disconnects; **1-Tap Refresh Location Services** (floating PiP countdown with Auto 7s/18s or custom 7s/15s/30s); built-in safe anti-snapback proxy rules for Surge / Shadowrocket / Loon / Clash / Quantumult X (blocks only `gs-loc`, keeping Apple Maps & search intact) |
 | **Long-Running Background Keep-Alive** | Pure native background location mode (no silent audio conflicts or extra power drain), event-driven low-wakeup loop, monotonic clocks immune to wall-clock adjustments, and automatic recovery from transient disconnects or unexpected unsubscriptions |
 | **Shortcuts & Automation** | 4 native iOS **Apple Shortcuts (App Intents)**: **Start Virtual Location**, **Start Saved Route**, **Start Location at Coordinates** (WGS-84 / GCJ-02), and **Stop Virtual Location** (all with optional PiP refresh guide toggle); also supports `ireloc://start`, `ireloc://route`, `ireloc://favorite`, and `ireloc://stop` URL schemes |
-| **Data & Diagnostics** | Saved places with **group tags, keyword search, and full editing (coordinates / altitude / notes)**; **JSON full-library backup/migration with deduplicated merge import**; 6 built-in UI languages (EN / zh-Hans / zh-Hant / JA / KO / AR with full RTL layout); live `CoreLocation` telemetry dashboard and protocol logs |
+| **Data & Diagnostics** | Saved places with **group tags, keyword search, and full editing (coordinates / altitude / notes)**; **JSON full-library backup/migration with deduplicated merge import**; 6 built-in UI languages (EN / zh-Hans / zh-Hant / JA / KO / AR with full RTL layout); optional manual **Check GitHub Releases** in Settings (no forced updates); live `CoreLocation` telemetry dashboard and protocol logs |
 
 ---
 
@@ -90,7 +93,7 @@ Common standalone, non-jailbreak iOS location tools fall into three main technic
 
 ## Usage
 
-1. Open iReloc. In the **Location** tab, pick a spot on the map, search by address, or enter WGS-84 coordinates manually (terrain elevation is fetched automatically and can also be overridden), then tap **Start Location**.
+1. Open iReloc. In the **Location** tab, pick a spot on the map, search globally or nearby (supporting mixed-language and bare street addresses), paste a shared map link (such as `maps.app.goo.gl`, Apple Maps, Amap, or Baidu), or enter WGS-84 coordinates manually (terrain elevation is fetched automatically and can also be overridden), then tap **Start Location**.
 2. **Toggle Location Services to flush cache**: Because iOS Location Services caches recent fixes, toggling system **Location Services** off and back on is needed to refresh — tap **1-Tap Refresh Location Services (PiP Guide)** on the home card, turn **Location Services** OFF, wait 7 seconds, and turn it back ON.
 3. Once the status card shows **Accessory GPS Active**, you can switch to any other app.
 4. Tap **Stop & Restore** when finished; if iOS still caches the previous simulated position, toggle **Location Services** off and back on to return to real GPS.
@@ -158,18 +161,43 @@ iReloc provides 4 native iOS **Apple Shortcuts (App Intents)**, all supporting a
 
 The project is written in pure Swift + Objective-C with no Rust toolchain or external bridge libraries required.
 
-### 1. Prepare MFi-v3 Credentials
+### Project Structure
 
-Obtain valid MFi-v3 credentials and place them at the following local paths (covered by `.gitignore` — do not commit them):
+```text
+├── iReloc/
+│   ├── App/            # App entry point & Apple Shortcuts (App Intents)
+│   ├── LowLevelObjC/   # CoreAccessories virtual accessory, iAP2 wire, MFi-v3 & Mach-O integrity guard
+│   ├── Core/           # Geo, Localization, Location, Protocol, Services, Simulation, State, Storage
+│   ├── Features/       # Diagnostics, Map, Places, RefreshGuide, Search, Settings
+│   ├── DesignSystem/   # Theme & reusable UI components
+│   └── Resources/      # 6 localizations, assets, and local MFi/ vault inputs (gitignored)
+├── iRelocTests/        # XCTest unit-test suite (transforms, global search/links, GPX/backup, trajectory/NMEA, update check)
+├── scripts/            # MFi/brand obfuscation vault builder, Mach-O __TEXT sealer, and local IPA packager
+└── .github/workflows/  # ci.yml (cert-free CI & tests) and release.yml (IPA build & GitHub Release)
+```
 
-- `iReloc/Resources/MFi/certificate.p7b`
-- `iReloc/Resources/MFi/identity.pk8`
+### 1. Prepare MFi-v3 Credentials (Optional)
 
-### 2. Generate Project & Build
+- **Not required for compilation or Simulator unit tests** (when absent, the build script automatically emits `RL_MFI_VAULT_PRESENT 0`).
+- **Required for on-device virtual accessory simulation and Release IPAs**: place valid MFi-v3 credentials at the following local paths (covered by `.gitignore` — do not commit them):
+  - `iReloc/Resources/MFi/certificate.p7b`
+  - `iReloc/Resources/MFi/identity.pk8`
+
+### 2. Generate Project, Run Tests & Build
 
 ```bash
 xcodegen generate
 
+# Run iRelocTests on iPhone Simulator (no signing required)
+xcodebuild test \
+  -project iReloc.xcodeproj \
+  -scheme iReloc \
+  -configuration Debug \
+  -sdk iphonesimulator \
+  -destination "platform=iOS Simulator,name=iPhone 16" \
+  CODE_SIGNING_ALLOWED=NO
+
+# Build arm64 Release and seal __TEXT,__text
 xcodebuild build \
   -project iReloc.xcodeproj \
   -scheme iReloc \
@@ -181,13 +209,21 @@ xcodebuild build \
 
 ### 3. Package Unsigned IPA (Optional)
 
+Run the bundled release script to build `build/iReloc-v<VERSION>.ipa` and print its SHA-256 checksum:
+
 ```bash
-rm -rf build/Payload && mkdir -p build/Payload
-ditto build/DerivedData/Build/Products/Release-iphoneos/iReloc.app build/Payload/iReloc.app
-(cd build && zip -qr iReloc.ipa Payload)
+./scripts/build_release.sh
 ```
 
-Configure your own signing identity in Xcode to install directly, or sign `build/iReloc.ipa` with your preferred signing tool. The Bundle ID is `dev.ireloc.ios` and display name is `iReloc`.
+Configure your own signing identity in Xcode to install directly, or sign `build/iReloc-v<VERSION>.ipa` using AltStore / SideStore / Sideloadly / TrollStore. The Bundle ID is `com.ireloc.ios` (`com.ireloc.ios.tests` for tests) and display name is `iReloc`.
+
+### 4. GitHub Actions CI & Automated Releases
+
+- **CI Verification ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))**: Runs on `macos-15` for every `push` and `pull_request` with **zero Apple signing certificates or GitHub Secrets required** — checks build scripts and localization files, generates the Xcode project, runs `iRelocTests`, and verifies arm64 Release compilation & Mach-O sealing.
+- **Release Packaging ([`.github/workflows/release.yml`](./.github/workflows/release.yml))**: Also builds an unsigned IPA with `CODE_SIGNING_ALLOWED=NO` (**no Apple `.p12` signing certificate needed**); configure only the two MFi-v3 Repository Secrets under **Settings → Secrets and variables → Actions**:
+  - `MFI_CERTIFICATE_P7B_B64`: base64-encoded `certificate.p7b`
+  - `MFI_IDENTITY_PK8_B64`: base64-encoded `identity.pk8`
+  (Manual `workflow_dispatch` also provides an `allow_without_mfi` option for test runs; pushing a `v*` tag automatically publishes a GitHub Release.)
 
 ---
 
