@@ -5,7 +5,7 @@ import UIKit
 
 // MARK: - Interactive MKMapView Wrapper
 
-private final class MKFreehandHostView: UIView {
+final class MKFreehandHostView: UIView {
     let mapView = MKMapView(frame: .zero)
     let freehandOverlay = FreehandDrawingOverlayView(frame: .zero)
 
