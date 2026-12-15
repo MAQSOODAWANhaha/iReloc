@@ -41,10 +41,6 @@ static atomic_uint gRLStickyViolations = 0;
 static os_unfair_lock gRLTextSealCacheLock = OS_UNFAIR_LOCK_INIT;
 static int gRLTextSealCacheState = 0; // 0 = unchecked, 1 = verified, -1 = failed
 static NSTimeInterval gRLTextSealCheckedAt = 0;
-static os_unfair_lock gRLDylibCacheLock = OS_UNFAIR_LOCK_INIT;
-static uint32_t gRLDylibCachedImageCount = 0;
-static BOOL gRLDylibCachedInjected = NO;
-static NSTimeInterval gRLDylibCheckedAt = 0;
 
 static inline void RLGuardSecureZero(void *ptr, size_t len) {
     if (ptr && len > 0) {
@@ -105,6 +101,11 @@ static NSString * _Nullable RLDecodeBrandItem(RLBrandIndex targetIndex) {
 }
 
 #if !defined(DEBUG) && !TARGET_OS_SIMULATOR
+static os_unfair_lock gRLDylibCacheLock = OS_UNFAIR_LOCK_INIT;
+static uint32_t gRLDylibCachedImageCount = 0;
+static BOOL gRLDylibCachedInjected = NO;
+static NSTimeInterval gRLDylibCheckedAt = 0;
+
 __attribute__((visibility("hidden")))
 static BOOL RLHasPathPrefix(const char *path, const char *prefix) {
     return strncmp(path, prefix, strlen(prefix)) == 0;

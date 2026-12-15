@@ -57,10 +57,10 @@ private struct GitHubReleaseResponse: Decodable {
 
 @MainActor
 final class AppUpdateChecker: ObservableObject {
-    static let githubOwner = "MAQSOODAWANhaha"
-    static let githubRepo = "iReloc"
-    static let githubReleasesAPIURL = URL(string: "https://api.github.com/repos/MAQSOODAWANhaha/iReloc/releases/latest")!
-    static let githubReleasesPageURL = URL(string: "https://github.com/MAQSOODAWANhaha/iReloc/releases")!
+    nonisolated static let githubOwner = "MAQSOODAWANhaha"
+    nonisolated static let githubRepo = "iReloc"
+    nonisolated static let githubReleasesAPIURL = URL(string: "https://api.github.com/repos/\(githubOwner)/\(githubRepo)/releases/latest")!
+    nonisolated static let githubReleasesPageURL = URL(string: "https://github.com/\(githubOwner)/\(githubRepo)/releases")!
 
     static var currentAppVersion: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String

@@ -120,7 +120,7 @@ final class LowLevelObjCTests: XCTestCase {
         }
 
         let payload = Data("hello-iap2".utf8)
-        try payload.withUnsafeBytes { raw in
+        payload.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             let written = Darwin.send(peerFD, base, payload.count, 0)
             XCTAssertEqual(written, payload.count)
@@ -153,14 +153,21 @@ final class LowLevelObjCTests: XCTestCase {
     // MARK: - RLASN1DER
 
     func testASN1DERDecodesValidECDSASignatureAndRejectsMalformedIntegers() {
-        // SEQUENCE { INTEGER r (32 bytes, high bit 0x7F), INTEGER s (32 bytes, prefixed 0x00 + 0x80...) }
         let rBytes = [UInt8](repeating: 0x11, count: 32)
         let sMag: [UInt8] = [0x80] + [UInt8](repeating: 0x22, count: 31)
-        var validDER = Data([0x30, 34 + 35])
-        validDER.append(contentsOf: [0x02, 32])
-        validDER.append(contentsOf: rBytes)
-        validDER.append(contentsOf: [0x02, 33, 0x00])
-        validDER.append(contentsOf: sMag)
+
+        // Keep the short-form DER lengths correct even for malformed INTEGER values.
+        func signature(s: [UInt8]) -> Data {
+            var body = Data([0x02, UInt8(rBytes.count)])
+            body.append(contentsOf: rBytes)
+            body.append(contentsOf: [0x02, UInt8(s.count)])
+            body.append(contentsOf: s)
+            var sequence = Data([0x30, UInt8(body.count)])
+            sequence.append(body)
+            return sequence
+        }
+
+        let validDER = signature(s: [0x00] + sMag)
 
         var err: NSError?
         let rawRS = RLDERDecodeECDSASignatureToRawRS(validDER, &err)
@@ -170,29 +177,19 @@ final class LowLevelObjCTests: XCTestCase {
         XCTAssertEqual(rawRS?.suffix(32), Data(sMag))
 
         // Reject negative ASN.1 INTEGER (high bit 0x80 set without leading 0x00)
-        var negDER = Data([0x30, 34 + 34])
-        negDER.append(contentsOf: [0x02, 32])
-        negDER.append(contentsOf: rBytes)
-        negDER.append(contentsOf: [0x02, 32])
-        negDER.append(contentsOf: sMag)
+        let negDER = signature(s: sMag)
         err = nil
         XCTAssertNil(RLDERDecodeECDSASignatureToRawRS(negDER, &err))
         XCTAssertNotNil(err)
 
         // Reject non-minimal leading zero (0x00 followed by 0x01 whose high bit is 0)
-        var nonMinDER = Data([0x30, 34 + 5])
-        nonMinDER.append(contentsOf: [0x02, 32])
-        nonMinDER.append(contentsOf: rBytes)
-        nonMinDER.append(contentsOf: [0x02, 3, 0x00, 0x01, 0x02])
+        let nonMinDER = signature(s: [0x00, 0x01, 0x02])
         err = nil
         XCTAssertNil(RLDERDecodeECDSASignatureToRawRS(nonMinDER, &err))
         XCTAssertNotNil(err)
 
         // Reject empty INTEGER
-        var emptyIntDER = Data([0x30, 34 + 2])
-        emptyIntDER.append(contentsOf: [0x02, 32])
-        emptyIntDER.append(contentsOf: rBytes)
-        emptyIntDER.append(contentsOf: [0x02, 0])
+        let emptyIntDER = signature(s: [])
         err = nil
         XCTAssertNil(RLDERDecodeECDSASignatureToRawRS(emptyIntDER, &err))
         XCTAssertNotNil(err)
