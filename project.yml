@@ -54,8 +54,8 @@ targets:
       path: iReloc/Info.plist
       properties:
         CFBundleDisplayName: iReloc
-        CFBundleShortVersionString: "1.1.0"
-        CFBundleVersion: "10"
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
         LSRequiresIPhoneOS: true
         LSSupportsOpeningDocumentsInPlace: false
         UIFileSharingEnabled: false
