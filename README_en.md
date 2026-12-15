@@ -223,7 +223,7 @@ Configure your own signing identity in Xcode to install directly, or sign `build
 - **Release Packaging ([`.github/workflows/release.yml`](./.github/workflows/release.yml))**: Also builds an unsigned IPA with `CODE_SIGNING_ALLOWED=NO` (**no Apple `.p12` signing certificate needed**); configure only the two MFi-v3 Repository Secrets under **Settings → Secrets and variables → Actions**:
   - `MFI_CERTIFICATE_P7B_B64`: base64-encoded `certificate.p7b`
   - `MFI_IDENTITY_PK8_B64`: base64-encoded `identity.pk8`
-  For manual runs, enter a new `draft_tag` (e.g. `v1.0.1`) to attach the IPA and SHA-256 file only to a draft Release accessible to writers. Leaving it blank on a branch uploads an Actions artifact accessible to repository readers. Test builds can use `allow_without_mfi` when credentials are missing. Pushing a `v*` tag publishes a public Release.
+  For manual runs, enter `draft_tag` (e.g. `v1.0.0`) to attach the IPA and SHA-256 file only to a draft Release accessible to writers. Leaving it blank on a branch uploads an Actions artifact accessible to repository readers. Test builds can use `allow_without_mfi` when credentials are missing. Pushing a `v*` tag publishes a public Release.
 
 ---
 

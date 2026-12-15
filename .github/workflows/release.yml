@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       draft_tag:
-        description: "Draft Release version (e.g. v1.0.1). Blank on a branch uploads a reader-visible Actions artifact."
+        description: "Draft Release version (e.g. v1.0.0). Blank on a branch uploads a reader-visible Actions artifact."
         required: false
         type: string
       allow_without_mfi:
@@ -47,13 +47,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [[ ! "$DRAFT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Use a new draft version such as v1.0.1."
+            echo "::error::Use a draft version such as v1.0.0."
             exit 1
           fi
-          tags=$(git ls-remote --tags --refs origin "refs/tags/$DRAFT_TAG")
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
-          if [[ -n "$tags" ]] || grep -Fxq "$DRAFT_TAG" <<< "$releases"; then
-            echo "::error::A tag or release already exists for $DRAFT_TAG."
+          if grep -Fxq "$DRAFT_TAG" <<< "$releases"; then
+            echo "::error::A release already exists for $DRAFT_TAG."
             exit 1
           fi
 
@@ -139,9 +138,15 @@ jobs:
           DRAFT_TAG: ${{ inputs.draft_tag }}
           IPA: ${{ steps.package.outputs.ipa }}
         run: |
+          tag_ref=$(git ls-remote --tags --refs origin "refs/tags/$DRAFT_TAG")
+          if [[ -n "$tag_ref" ]]; then
+            tag_args=(--verify-tag)
+          else
+            tag_args=(--target "$GITHUB_SHA")
+          fi
           gh release create "$DRAFT_TAG" "$IPA" "$IPA.sha256" \
-            --draft --target "$GITHUB_SHA" --title "iReloc $DRAFT_TAG" \
-            --notes "Unsigned iOS build from $GITHUB_SHA. Contains an embedded MFi identity. Keep this release private."
+            --draft "${tag_args[@]}" --title "iReloc $DRAFT_TAG" \
+            --notes "Unsigned iOS build from $GITHUB_SHA. Existing tags retain their original commit. Contains an embedded MFi identity. Keep this release private."
 
       - name: Upload IPA workflow artifact
         if: ${{ !inputs.draft_tag }}

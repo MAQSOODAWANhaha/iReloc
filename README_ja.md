@@ -223,7 +223,7 @@ Xcode でご自身の署名を設定して直接インストールするか、�
 - **リリースビルド（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）**：同じく `CODE_SIGNING_ALLOWED=NO` で未署名 IPA を生成するため **Apple `.p12` 証明書は不要**です。リポジトリの **Settings → Secrets and variables → Actions** に次の 2 つの MFi-v3 Secrets のみ登録してください：
   - `MFI_CERTIFICATE_P7B_B64`：`certificate.p7b` の Base64 文字列
   - `MFI_IDENTITY_PK8_B64`：`identity.pk8` の Base64 文字列
-  手動実行時に新しい `draft_tag`（例：`v1.0.1`）を指定すると、書き込み権限を持つ人だけが取得できるリリースの下書きに IPA と SHA-256 ファイルを添付します。ブランチ上で空欄にすると、閲覧権限を持つ人が取得できる Actions 成果物になります。テスト用の `allow_without_mfi` は認証情報がない場合に使用できます。`v*` タグをプッシュするとリリースが公開されます。
+  手動実行時に`draft_tag`（例：`v1.0.0`）を指定すると、書き込み権限を持つ人だけが取得できるリリースの下書きに IPA と SHA-256 ファイルを添付します。ブランチ上で空欄にすると、閲覧権限を持つ人が取得できる Actions 成果物になります。テスト用の `allow_without_mfi` は認証情報がない場合に使用できます。`v*` タグをプッシュするとリリースが公開されます。
 
 ---
 
