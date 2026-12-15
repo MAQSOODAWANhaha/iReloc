@@ -148,7 +148,7 @@ final class StorageAndSecurityTests: XCTestCase {
         XCTAssertEqual(reloaded.first?.name, "Isolated Test Route")
     }
 
-    func testCredentialStoreLoadSavedRoutesNeverReturnsStaleDataDuringConcurrentWrites() throws {
+    func testSavedRoutesShareInFlightAndPendingWritesOnlyForTheSameFile() throws {
         let suiteName = "com.ireloc.tests.race.\(UUID().uuidString)"
         let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -158,7 +158,6 @@ final class StorageAndSecurityTests: XCTestCase {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        let store = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL)
         func makeRoute(index: Int) -> SavedRoute {
             let offset = Double(index) * 0.001
             return SavedRoute(
@@ -178,23 +177,50 @@ final class StorageAndSecurityTests: XCTestCase {
             )
         }
 
-        // Seed disk with 1 route, then issue rapid async saves while reading immediately in between
-        var accumulated = [makeRoute(index: 0)]
-        store.saveSavedRoutes(accumulated)
-        store.flushSavedRoutesSync()
+        let reader = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL)
+        let initial = makeRoute(index: 0)
+        reader.saveSavedRoutes([initial])
+        reader.flushSavedRoutesSync()
 
-        for i in 1...12 {
-            accumulated.append(makeRoute(index: i))
-            store.saveSavedRoutes(accumulated)
-            let observed = store.loadSavedRoutes()
-            XCTAssertEqual(observed.count, i + 1)
-            XCTAssertEqual(observed.last?.name, "Route \(i)")
+        let encoding = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        let writer = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL) { routes in
+            encoding.signal()
+            guard resume.wait(timeout: .now() + 10) == .success else {
+                XCTFail("Timed out waiting to resume route encoding")
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return try JSONEncoder().encode(routes)
+        }
+        // Pause after the queue has claimed its snapshot but before it can update the file.
+        let inFlight = makeRoute(index: 1)
+        writer.saveSavedRoutes([inFlight])
+        do {
+            defer { resume.signal() }
+            XCTAssertEqual(encoding.wait(timeout: .now() + 5), .success)
+            XCTAssertEqual(writer.loadSavedRoutes().map(\.id), [inFlight.id])
+            XCTAssertEqual(reader.loadSavedRoutes().map(\.id), [inFlight.id])
+
+            let otherURL = tempDir.appendingPathComponent("other.json")
+            let other = CredentialStore(defaults: suite, savedRoutesFileURL: otherURL)
+            XCTAssertTrue(other.loadSavedRoutes().isEmpty)
+
+            let newer = makeRoute(index: 2)
+            reader.saveSavedRoutes([newer])
+            XCTAssertEqual(writer.loadSavedRoutes().map(\.id), [newer.id])
+            let shortcutReader = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL)
+            XCTAssertEqual(shortcutReader.loadSavedRoutes().map(\.id), [newer.id])
+            CredentialStore(defaults: suite, savedRoutesFileURL: routesURL).saveSavedRoutes([])
+            XCTAssertTrue(reader.loadSavedRoutes().isEmpty)
+            XCTAssertTrue(writer.loadSavedRoutes().isEmpty)
+            let onDisk = try JSONDecoder().decode([SavedRoute].self, from: Data(contentsOf: routesURL))
+            XCTAssertEqual(onDisk.map(\.id), [initial.id])
         }
 
-        store.flushSavedRoutesSync()
-        let onDisk = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL).loadSavedRoutes()
-        XCTAssertEqual(onDisk.count, 13)
-        XCTAssertEqual(onDisk.last?.name, "Route 12")
+        reader.flushSavedRoutesSync()
+        let onDisk = try JSONDecoder().decode([SavedRoute].self, from: Data(contentsOf: routesURL))
+        XCTAssertTrue(onDisk.isEmpty)
+        XCTAssertTrue(CredentialStore(defaults: suite, savedRoutesFileURL: routesURL).loadSavedRoutes().isEmpty)
     }
 
     func testSearchResponseCacheLRUPromotion() async {

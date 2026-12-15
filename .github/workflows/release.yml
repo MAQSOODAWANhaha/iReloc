@@ -11,7 +11,7 @@ on:
         required: false
         type: string
       allow_without_mfi:
-        description: "Allow manual test build without MFi secrets (MFi signing unavailable in app)"
+        description: "Build a branch test IPA without MFi, even when secrets are configured. Unavailable for tags or drafts."
         required: false
         default: false
         type: boolean
@@ -35,10 +35,31 @@ jobs:
   build-and-release:
     name: Build Unsigned iOS IPA
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    env:
+      IRELOC_ALLOW_MISSING_MFI: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !inputs.draft_tag && inputs.allow_without_mfi && 'YES' || 'NO' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+
+      - name: Validate credential-free test build
+        if: inputs.allow_without_mfi
+        env:
+          HAS_MFI_CERT: ${{ secrets.MFI_CERTIFICATE_P7B_B64 != '' }}
+          HAS_MFI_KEY: ${{ secrets.MFI_IDENTITY_PK8_B64 != '' }}
+        run: |
+          if [[ "$IRELOC_ALLOW_MISSING_MFI" != "YES" ]]; then
+            echo "::error::Only manual branch builds without a draft tag can omit MFi."
+            exit 1
+          fi
+          if [[ "$HAS_MFI_CERT" != "$HAS_MFI_KEY" ]]; then
+            echo "::error::Incomplete MFi secret pair."
+            exit 1
+          fi
+          if [[ -e iReloc/Resources/MFi/certificate.p7b || -e iReloc/Resources/MFi/identity.pk8 ]]; then
+            echo "::error::Credential-free build found MFi files in the checkout."
+            exit 1
+          fi
 
       - name: Check draft version
         if: inputs.draft_tag
@@ -56,37 +77,22 @@ jobs:
             exit 1
           fi
 
-      - name: Cache XcodeGen
-        id: cache-xcodegen
+      - name: Cache XcodeGen archive
         uses: actions/cache@v5
         with:
-          path: /tmp/xcodegen
-          key: xcodegen-2.49.1-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/xcodegen.zip
+          key: xcodegen-zip-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install_xcodegen.sh') }}
 
-      - name: Install XcodeGen (prebuilt binary)
-        run: |
-          if [[ "${{ steps.cache-xcodegen.outputs.cache-hit }}" != "true" ]]; then
-            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
-            printf '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  /tmp/xcodegen.zip\n' | shasum -a 256 -c -
-            rm -rf /tmp/xcodegen
-            unzip -q /tmp/xcodegen.zip -d /tmp
-            rm -f /tmp/xcodegen.zip
-            chmod +x /tmp/xcodegen/bin/xcodegen
-          fi
-          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
-          /tmp/xcodegen/bin/xcodegen --version
+      - name: Verify and install XcodeGen
+        run: bash scripts/install_xcodegen.sh
 
       - name: Decode MFi-v3 credentials
+        if: env.IRELOC_ALLOW_MISSING_MFI != 'YES'
         env:
           MFI_CERT_B64: ${{ secrets.MFI_CERTIFICATE_P7B_B64 }}
           MFI_KEY_B64: ${{ secrets.MFI_IDENTITY_PK8_B64 }}
-          ALLOW_WITHOUT_MFI: ${{ github.event_name == 'workflow_dispatch' && !inputs.draft_tag && inputs.allow_without_mfi }}
         run: |
           if [[ -z "$MFI_CERT_B64" || -z "$MFI_KEY_B64" ]]; then
-            if [[ "$ALLOW_WITHOUT_MFI" == "true" ]]; then
-              echo "::warning::Proceeding with manual test build without MFi secrets (embedded vault disabled)."
-              exit 0
-            fi
             echo "::error::Missing MFI_CERTIFICATE_P7B_B64 or MFI_IDENTITY_PK8_B64 repository secret."
             exit 1
           fi
@@ -102,7 +108,6 @@ jobs:
       - name: Build unsigned IPA
         env:
           DRAFT_TAG: ${{ inputs.draft_tag }}
-          IRELOC_ALLOW_MISSING_MFI: ${{ (github.event_name == 'workflow_dispatch' && !inputs.draft_tag && inputs.allow_without_mfi) && 'YES' || 'NO' }}
         run: |
           if [[ -n "$DRAFT_TAG" ]]; then
             ./scripts/build_release.sh --version "${DRAFT_TAG#v}" --build "${GITHUB_RUN_NUMBER}"

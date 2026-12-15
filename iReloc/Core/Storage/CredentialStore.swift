@@ -6,16 +6,23 @@ public typealias AppDataStore = CredentialStore
 public final class CredentialStore {
     private static let logger = Logger(subsystem: "com.ireloc.ios", category: "storage")
     private let defaults: UserDefaults
-    private let customSavedRoutesFileURL: URL?
-    private let routesWriteQueue = DispatchQueue(label: "com.ireloc.storage.routes", qos: .utility)
-    private let pendingRoutesLock = NSLock()
-    private var pendingRoutesToSave: [SavedRoute]?
-    private var inFlightRoutesToSave: [SavedRoute]?
-    private var routeWriteScheduled = false
+    private let routesFileURL: URL?
+    private let encodeRoutes: @Sendable ([SavedRoute]) throws -> Data
 
-    public init(defaults: UserDefaults = .standard, savedRoutesFileURL: URL? = nil) {
+    public convenience init(defaults: UserDefaults = .standard, savedRoutesFileURL: URL? = nil) {
+        self.init(defaults: defaults, savedRoutesFileURL: savedRoutesFileURL) { routes in
+            try JSONEncoder().encode(routes)
+        }
+    }
+
+    init(
+        defaults: UserDefaults,
+        savedRoutesFileURL: URL?,
+        encodeRoutes: @escaping @Sendable ([SavedRoute]) throws -> Data
+    ) {
         self.defaults = defaults
-        self.customSavedRoutesFileURL = savedRoutesFileURL
+        self.routesFileURL = (savedRoutesFileURL ?? Self.defaultRoutesFileURL)?.standardizedFileURL
+        self.encodeRoutes = encodeRoutes
     }
 
     private enum Keys {
@@ -211,43 +218,83 @@ public final class CredentialStore {
         set { defaults.set(newValue.rawValue, forKey: Keys.refreshCountdownPreset) }
     }
 
+    private static let defaultRoutesFileURL = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+        .first?.appendingPathComponent("iReloc", isDirectory: true)
+        .appendingPathComponent("saved_routes.json", isDirectory: false)
     private static let savedRoutesLock = NSLock()
+    private static let routeWrites = RouteWrites()
 
-    private static func savedRoutesFileURL() -> URL? {
-        let fm = FileManager.default
-        guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return nil
+    // App Intents create fresh stores. Share pending and encoding snapshots by destination
+    // until disk catches up, then release the queue and its retained writer.
+    private final class RouteWrites: @unchecked Sendable {
+        private typealias Snapshot = (store: CredentialStore, routes: [SavedRoute])
+
+        private struct FileWrites {
+            let queue = DispatchQueue(label: "com.ireloc.storage.routes", qos: .utility)
+            var pending: Snapshot?
+            var inFlight: [SavedRoute]?
         }
-        let dir = appSupport.appendingPathComponent("iReloc", isDirectory: true)
-        if !fm.fileExists(atPath: dir.path) {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        private let lock = NSLock()
+        private var active: [URL: FileWrites] = [:]
+
+        func current(at url: URL) -> [SavedRoute]? {
+            lock.withLock {
+                let writes = active[url]
+                return writes?.pending?.routes ?? writes?.inFlight
+            }
         }
-        return dir.appendingPathComponent("saved_routes.json", isDirectory: false)
+
+        func enqueue(_ routes: [SavedRoute], from store: CredentialStore, at url: URL) {
+            lock.withLock {
+                let snapshot = (store: store, routes: routes)
+                if active[url] != nil {
+                    active[url]?.pending = snapshot
+                    return
+                }
+                let writes = FileWrites(pending: snapshot)
+                active[url] = writes
+                writes.queue.async {
+                    while let next = self.takeNext(at: url) {
+                        next.store.writeSavedRoutesToDisk(next.routes, at: url)
+                    }
+                }
+            }
+        }
+
+        private func takeNext(at url: URL) -> Snapshot? {
+            lock.withLock {
+                guard let snapshot = active[url]?.pending else {
+                    active[url] = nil
+                    return nil
+                }
+                active[url]?.pending = nil
+                active[url]?.inFlight = snapshot.routes
+                return snapshot
+            }
+        }
+
+        func flush(at url: URL) {
+            let queue = lock.withLock { active[url]?.queue }
+            queue?.sync {}
+        }
     }
 
-    private func resolvedSavedRoutesFileURL() -> URL? {
-        if let customSavedRoutesFileURL {
-            let dir = customSavedRoutesFileURL.deletingLastPathComponent()
-            if !FileManager.default.fileExists(atPath: dir.path) {
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            }
-            return customSavedRoutesFileURL
-        }
-        return Self.savedRoutesFileURL()
+    private static func persistRoutesData(_ data: Data, at url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
     }
 
     public func loadSavedRoutes() -> [SavedRoute] {
-        pendingRoutesLock.lock()
-        let current = pendingRoutesToSave ?? inFlightRoutesToSave
-        pendingRoutesLock.unlock()
-        if let current {
+        if let routesFileURL, let current = Self.routeWrites.current(at: routesFileURL) {
             return current
         }
         Self.savedRoutesLock.lock()
         defer { Self.savedRoutesLock.unlock() }
         let decoder = JSONDecoder()
-        if let fileURL = resolvedSavedRoutesFileURL(),
-           let data = try? Data(contentsOf: fileURL),
+        if let routesFileURL,
+           let data = try? Data(contentsOf: routesFileURL),
            let decoded = try? decoder.decode([SavedRoute].self, from: data) {
             return decoded
         }
@@ -256,64 +303,34 @@ public final class CredentialStore {
               let decoded = try? decoder.decode([SavedRoute].self, from: legacyData) else {
             return []
         }
-        if let fileURL = resolvedSavedRoutesFileURL(),
-           (try? legacyData.write(to: fileURL, options: .atomic)) != nil {
+        if let routesFileURL,
+           (try? Self.persistRoutesData(legacyData, at: routesFileURL)) != nil {
             defaults.removeObject(forKey: Keys.savedRoutes)
         }
         return decoded
     }
 
     public func saveSavedRoutes(_ routes: [SavedRoute]) {
-        pendingRoutesLock.lock()
-        pendingRoutesToSave = routes
-        let shouldSchedule = !routeWriteScheduled
-        if shouldSchedule {
-            routeWriteScheduled = true
+        guard let routesFileURL else {
+            Self.logger.error("Failed to resolve saved_routes.json destination URL")
+            return
         }
-        pendingRoutesLock.unlock()
-
-        guard shouldSchedule else { return }
-        routesWriteQueue.async { [weak self] in
-            self?.drainPendingSavedRoutesWrite()
-        }
+        Self.routeWrites.enqueue(routes, from: self, at: routesFileURL)
     }
 
     /// Blocks until any queued background saved-routes write completes (for tests and graceful teardown).
     public func flushSavedRoutesSync() {
-        routesWriteQueue.sync {
-            self.drainPendingSavedRoutesWrite()
+        if let routesFileURL {
+            Self.routeWrites.flush(at: routesFileURL)
         }
     }
 
-    private func drainPendingSavedRoutesWrite() {
-        while true {
-            pendingRoutesLock.lock()
-            let snapshot = pendingRoutesToSave
-            pendingRoutesToSave = nil
-            if let snapshot {
-                inFlightRoutesToSave = snapshot
-            } else {
-                inFlightRoutesToSave = nil
-                routeWriteScheduled = false
-                pendingRoutesLock.unlock()
-                return
-            }
-            pendingRoutesLock.unlock()
-
-            writeSavedRoutesToDisk(snapshot)
-        }
-    }
-
-    private func writeSavedRoutesToDisk(_ routes: [SavedRoute]) {
+    private func writeSavedRoutesToDisk(_ routes: [SavedRoute], at fileURL: URL) {
         do {
-            let encoded = try JSONEncoder().encode(routes)
+            let encoded = try encodeRoutes(routes)
             Self.savedRoutesLock.lock()
             defer { Self.savedRoutesLock.unlock() }
-            guard let fileURL = resolvedSavedRoutesFileURL() else {
-                Self.logger.error("Failed to resolve saved_routes.json destination URL")
-                return
-            }
-            try encoded.write(to: fileURL, options: .atomic)
+            try Self.persistRoutesData(encoded, at: fileURL)
             if defaults.object(forKey: Keys.savedRoutes) != nil {
                 defaults.removeObject(forKey: Keys.savedRoutes)
             }

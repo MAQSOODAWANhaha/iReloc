@@ -41,25 +41,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Cache XcodeGen
-        id: cache-xcodegen
+      - name: Cache XcodeGen archive
         uses: actions/cache@v5
         with:
-          path: /tmp/xcodegen
-          key: xcodegen-2.49.1-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/xcodegen.zip
+          key: xcodegen-zip-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install_xcodegen.sh') }}
 
-      - name: Install XcodeGen (prebuilt binary)
-        run: |
-          if [[ "${{ steps.cache-xcodegen.outputs.cache-hit }}" != "true" ]]; then
-            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
-            printf '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  /tmp/xcodegen.zip\n' | shasum -a 256 -c -
-            rm -rf /tmp/xcodegen
-            unzip -q /tmp/xcodegen.zip -d /tmp
-            rm -f /tmp/xcodegen.zip
-            chmod +x /tmp/xcodegen/bin/xcodegen
-          fi
-          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
-          /tmp/xcodegen/bin/xcodegen --version
+      - name: Verify and install XcodeGen
+        run: bash scripts/install_xcodegen.sh
 
       - name: Verify build scripts and localization files
         run: |
@@ -221,7 +210,6 @@ jobs:
             exit 1
           fi
           echo "Using iPhone Simulator UDID: $SIM_UDID"
-          xcrun simctl boot "$SIM_UDID" || true
           xcodebuild build-for-testing \
             -project iReloc.xcodeproj \
             -scheme iReloc \
@@ -235,6 +223,7 @@ jobs:
             IRELOC_ALLOW_MISSING_MFI=YES \
             CODE_SIGNING_ALLOWED=NO \
             -quiet
+          xcrun simctl boot "$SIM_UDID" || true
           xcodebuild test-without-building \
             -project iReloc.xcodeproj \
             -scheme iReloc \

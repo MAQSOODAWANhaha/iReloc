@@ -241,16 +241,20 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
         let snap = Self.makeTelemetry(from: loc)
         runOnMainActor { [weak self] in
             guard let self, !self.externalFeedActive else { return }
-            self.isRequestingOneShot = false
+            self.pendingOneShot = false
             self.latestRaw = snap
             self.latest = snap
+            // A synchronous completion subscriber may immediately read the latest fix.
+            self.isRequestingOneShot = false
             self.onTelemetryUpdate?(snap)
         }
     }
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         runOnMainActor { [weak self] in
-            self?.isRequestingOneShot = false
+            guard let self, !self.externalFeedActive else { return }
+            self.pendingOneShot = false
+            self.isRequestingOneShot = false
         }
     }
 }
