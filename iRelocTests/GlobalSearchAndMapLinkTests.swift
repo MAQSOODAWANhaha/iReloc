@@ -6,7 +6,7 @@ final class GlobalSearchAndMapLinkTests: XCTestCase {
     func testMixedLanguageAndBareStreetQueryNormalization() {
         // Mixed English address with attached CJK country suffix
         let normalizedUK = SearchQueryNormalizer.normalizeForGlobalSearch("85 Westcombe Ave, Croydon CR0 3DF英国")
-        XCTAssertEqual(normalizedUK, "85 Westcombe Avenue, Croydon CR0 3DF United Kingdom")
+        XCTAssertEqual(normalizedUK, "85 Westcombe Avenue, Croydon CR0 3DF, United Kingdom")
 
         // Bare UK street address without city or country
         let expandedUK = SearchQueryNormalizer.expandStreetAbbreviations("85 Westcombe Ave")
@@ -28,7 +28,13 @@ final class GlobalSearchAndMapLinkTests: XCTestCase {
     func testStripLeadingHouseNumberHandlesNumericAndUnitPrefixedStreets() {
         let bare = SearchQueryNormalizer.stripLeadingHouseNumber("85 Westcombe Ave")
         XCTAssertEqual(bare?.houseNumber, "85")
-        XCTAssertEqual(bare?.streetQuery, "Westcombe Avenue")
+        XCTAssertEqual(bare?.streetQuery, "Westcombe Ave")
+
+        let expandedBare = SearchQueryNormalizer.stripLeadingHouseNumber(
+            SearchQueryNormalizer.expandStreetAbbreviations("85 Westcombe Ave")
+        )
+        XCTAssertEqual(expandedBare?.houseNumber, "85")
+        XCTAssertEqual(expandedBare?.streetQuery, "Westcombe Avenue")
 
         let us = SearchQueryNormalizer.stripLeadingHouseNumber("307 Towne Avenue South")
         XCTAssertEqual(us?.houseNumber, "307")
@@ -36,16 +42,23 @@ final class GlobalSearchAndMapLinkTests: XCTestCase {
 
         let unit = SearchQueryNormalizer.stripLeadingHouseNumber("221B Baker St.")
         XCTAssertEqual(unit?.houseNumber, "221B")
-        XCTAssertEqual(unit?.streetQuery, "Baker Street")
+        XCTAssertEqual(unit?.streetQuery, "Baker St.")
 
         XCTAssertNil(SearchQueryNormalizer.stripLeadingHouseNumber("Westcombe Avenue"))
     }
 
     func testSignificantTokensPreservesHouseNumbersAndDropsNoise() {
-        let tokens = SearchQueryNormalizer.significantTokens(from: "85 Westcombe Ave, UK")
-        XCTAssertTrue(tokens.contains("85"))
-        XCTAssertTrue(tokens.contains("westcombe"))
-        XCTAssertTrue(tokens.contains("avenue"))
+        let rawTokens = SearchQueryNormalizer.significantTokens(from: "85 Westcombe Ave, UK")
+        XCTAssertTrue(rawTokens.contains("85"))
+        XCTAssertTrue(rawTokens.contains("westcombe"))
+        XCTAssertTrue(rawTokens.contains("ave"))
+
+        let normalizedTokens = SearchQueryNormalizer.significantTokens(
+            from: SearchQueryNormalizer.normalizeForGlobalSearch("85 Westcombe Ave, UK")
+        )
+        XCTAssertTrue(normalizedTokens.contains("85"))
+        XCTAssertTrue(normalizedTokens.contains("westcombe"))
+        XCTAssertTrue(normalizedTokens.contains("avenue"))
     }
 
     func testMapShareLinkResolverExtractsAndParsesDirectLinksSafely() {

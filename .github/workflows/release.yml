@@ -37,47 +37,6 @@ jobs:
           echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
           /tmp/xcodegen/bin/xcodegen --version
 
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Run iRelocTests on iPhone Simulator
-        run: |
-          SIM_UDID=$(python3 - <<'PY'
-          import json, re, subprocess
-
-          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
-          devices_map = json.loads(raw).get("devices", {})
-
-          def runtime_ver(key: str):
-              m = re.search(r"iOS-(\d+)-(\d+)", key)
-              return (int(m.group(1)), int(m.group(2))) if m else (-1, -1)
-
-          for runtime in sorted(devices_map.keys(), key=runtime_ver, reverse=True):
-              if "SimRuntime.iOS-" not in runtime:
-                  continue
-              iphones = [
-                  d for d in devices_map[runtime]
-                  if d.get("isAvailable") and "iPhone" in d.get("name", "")
-              ]
-              if iphones:
-                  iphones.sort(key=lambda d: (0 if "Pro" not in d["name"] else 1, d["name"]))
-                  print(iphones[0]["udid"])
-                  break
-          PY
-          )
-          if [[ -z "$SIM_UDID" ]]; then
-            echo "::error::No available iPhone Simulator runtime found."
-            exit 1
-          fi
-          xcodebuild test \
-            -project iReloc.xcodeproj \
-            -scheme iReloc \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -destination "id=$SIM_UDID" \
-            -derivedDataPath build/DerivedDataSim \
-            CODE_SIGNING_ALLOWED=NO
-
       - name: Decode MFi-v3 credentials
         env:
           MFI_CERT_B64: ${{ secrets.MFI_CERTIFICATE_P7B_B64 }}

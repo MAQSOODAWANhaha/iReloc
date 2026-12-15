@@ -3,30 +3,44 @@ import SwiftUI
 
 @main
 struct iRelocApp: App {
-    private let viewModel = iRelocViewModel.shared
-    @ObservedObject private var chromeState = iRelocViewModel.shared.chromeState
+    private static let isRunningUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     init() {
-        iRelocAppShortcuts.updateAppShortcutParameters()
-        iRelocViewModel.applyLayoutDirection(isRTL: iRelocViewModel.shared.appLanguage.isRTL)
+        if !Self.isRunningUnitTests {
+            iRelocAppShortcuts.updateAppShortcutParameters()
+            iRelocViewModel.applyLayoutDirection(isRTL: iRelocViewModel.shared.appLanguage.isRTL)
+        }
     }
 
     var body: some Scene {
-        let isRTL = chromeState.appLanguage.isRTL
         WindowGroup {
-            ContentView(viewModel: viewModel)
-                .id(isRTL)
-                .tint(iRelocTheme.accent)
-                .preferredColorScheme(chromeState.appearanceMode.colorScheme)
-                .environment(\.locale, chromeState.appLanguage.locale)
-                .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
-                .onAppear {
-                    iRelocViewModel.applyLayoutDirection(isRTL: isRTL)
-                }
-                .onOpenURL { url in
-                    viewModel.handleIncomingURL(url)
-                }
+            if Self.isRunningUnitTests {
+                EmptyView()
+            } else {
+                iRelocAppRootView()
+            }
         }
+    }
+}
+
+private struct iRelocAppRootView: View {
+    private let viewModel = iRelocViewModel.shared
+    @ObservedObject private var chromeState = iRelocViewModel.shared.chromeState
+
+    var body: some View {
+        let isRTL = chromeState.appLanguage.isRTL
+        ContentView(viewModel: viewModel)
+            .id(isRTL)
+            .tint(iRelocTheme.accent)
+            .preferredColorScheme(chromeState.appearanceMode.colorScheme)
+            .environment(\.locale, chromeState.appLanguage.locale)
+            .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
+            .onAppear {
+                iRelocViewModel.applyLayoutDirection(isRTL: isRTL)
+            }
+            .onOpenURL { url in
+                viewModel.handleIncomingURL(url)
+            }
     }
 }
 

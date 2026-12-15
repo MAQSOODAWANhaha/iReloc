@@ -98,13 +98,24 @@ jobs:
             exit 1
           fi
           echo "Using iPhone Simulator UDID: $SIM_UDID"
-          xcodebuild test \
+          xcrun simctl boot "$SIM_UDID" || true
+          xcodebuild build-for-testing \
             -project iReloc.xcodeproj \
             -scheme iReloc \
             -configuration Debug \
             -sdk iphonesimulator \
             -destination "id=$SIM_UDID" \
             -derivedDataPath build/DerivedDataSim \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet
+          xcodebuild test-without-building \
+            -project iReloc.xcodeproj \
+            -scheme iReloc \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build/DerivedDataSim \
+            -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Verify arm64 Release build & Mach-O __TEXT sealing (no signing required)

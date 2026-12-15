@@ -203,9 +203,13 @@ public enum CoordinateTransform {
 
     /// Formats a coordinate pair with explicit N/S and E/W hemisphere designators.
     public static func formatHemisphere(latitude: Double, longitude: Double, decimals: Int = 4) -> String {
-        let latDir = latitude >= 0 ? "N" : "S"
-        let lonDir = longitude >= 0 ? "E" : "W"
-        return String(format: "%.\(decimals)f°%@, %.\(decimals)f°%@", abs(latitude), latDir, abs(longitude), lonDir)
+        let clampedDecimals = max(0, decimals)
+        let threshold = 0.5 * pow(10.0, -Double(clampedDecimals))
+        let normLat = abs(latitude) < threshold ? 0.0 : latitude
+        let normLon = abs(longitude) < threshold ? 0.0 : longitude
+        let latDir = normLat >= 0 ? "N" : "S"
+        let lonDir = normLon >= 0 ? "E" : "W"
+        return String(format: "%.\(clampedDecimals)f°%@, %.\(clampedDecimals)f°%@", abs(normLat), latDir, abs(normLon), lonDir)
     }
 
     /// Applies optional sub-meter GPS micro-jitter (horizontal + subtle vertical) so stationary fixes feel more lifelike.
