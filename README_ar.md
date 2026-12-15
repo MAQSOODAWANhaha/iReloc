@@ -223,7 +223,7 @@ xcodebuild build \
 - **بناء الإصدارات ([`.github/workflows/release.yml`](./.github/workflows/release.yml))**: يُنتج أيضًا حزمة IPA غير موقّعة عبر `CODE_SIGNING_ALLOWED=NO` (**لا حاجة لشهادة `.p12` من Apple**)، ويكفي إضافة سرّي MFi-v3 فقط ضمن **Settings ← Secrets and variables ← Actions**:
   - `MFI_CERTIFICATE_P7B_B64`: محتوى `certificate.p7b` بترميز Base64
   - `MFI_IDENTITY_PK8_B64`: محتوى `identity.pk8` بترميز Base64
-  (كما يدعم التشغيل اليدوي `workflow_dispatch` خيار `allow_without_mfi` للاختبار، وعند دفع وسم `v*` يُنشر إصدار GitHub Release تلقائيًا.)
+  عند التشغيل اليدوي، أدخل وسمًا جديدًا في `draft_tag` مثل `v1.0.1` لإرفاق ملفَي IPA وSHA-256 بمسودة إصدار لا يراها إلا أصحاب صلاحية الكتابة. ترك الحقل فارغًا عند التشغيل على فرع يرفع الملفات إلى Actions ويتيح تنزيلها لأصحاب صلاحية القراءة. يسمح خيار `allow_without_mfi` باختبار البناء عند غياب بيانات الاعتماد. يؤدي دفع وسم `v*` إلى نشر الإصدار علنًا.
 
 ---
 

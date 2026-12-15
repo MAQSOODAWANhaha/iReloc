@@ -223,7 +223,7 @@ xcodebuild build \
 - **正式打包与发版（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）**：同样使用 `CODE_SIGNING_ALLOWED=NO` 输出未签名 IPA，**无需 Apple `.p12` 签名证书**；仅需在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中配置以下两项 MFi-v3 凭据 Secret（支持单行 Base64）：
   - `MFI_CERTIFICATE_P7B_B64`：`certificate.p7b` 的 Base64 内容
   - `MFI_IDENTITY_PK8_B64`：`identity.pk8` 的 Base64 内容
-  （手动触发 `workflow_dispatch` 时可选勾选 `allow_without_mfi` 先行验证打包流程；推送 `v*` 标签将自动发布 GitHub Release。）
+  手动运行时填写新的 `draft_tag`（如 `v1.0.1`），IPA 和 SHA-256 文件仅附在 Release 草稿中，供有写入权限的用户下载。分支上留空会上传仓库读者可下载的 Actions 产物。仅在测试打包时可用 `allow_without_mfi` 允许缺少凭据。推送 `v*` 标签会公开发布 Release。
 
 ---
 
