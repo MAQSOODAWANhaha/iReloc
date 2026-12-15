@@ -10,6 +10,7 @@ public final class CredentialStore {
     private let routesWriteQueue = DispatchQueue(label: "com.ireloc.storage.routes", qos: .utility)
     private let pendingRoutesLock = NSLock()
     private var pendingRoutesToSave: [SavedRoute]?
+    private var inFlightRoutesToSave: [SavedRoute]?
     private var routeWriteScheduled = false
 
     public init(defaults: UserDefaults = .standard, savedRoutesFileURL: URL? = nil) {
@@ -237,10 +238,10 @@ public final class CredentialStore {
 
     public func loadSavedRoutes() -> [SavedRoute] {
         pendingRoutesLock.lock()
-        let pending = pendingRoutesToSave
+        let current = pendingRoutesToSave ?? inFlightRoutesToSave
         pendingRoutesLock.unlock()
-        if let pending {
-            return pending
+        if let current {
+            return current
         }
         Self.savedRoutesLock.lock()
         defer { Self.savedRoutesLock.unlock() }
@@ -289,15 +290,17 @@ public final class CredentialStore {
             pendingRoutesLock.lock()
             let snapshot = pendingRoutesToSave
             pendingRoutesToSave = nil
-            if snapshot == nil {
+            if let snapshot {
+                inFlightRoutesToSave = snapshot
+            } else {
+                inFlightRoutesToSave = nil
                 routeWriteScheduled = false
                 pendingRoutesLock.unlock()
                 return
             }
             pendingRoutesLock.unlock()
 
-            guard let routes = snapshot else { continue }
-            writeSavedRoutesToDisk(routes)
+            writeSavedRoutesToDisk(snapshot)
         }
     }
 

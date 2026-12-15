@@ -67,8 +67,10 @@ jobs:
         run: |
           if [[ "${{ steps.cache-xcodegen.outputs.cache-hit }}" != "true" ]]; then
             curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
+            printf '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  /tmp/xcodegen.zip\n' | shasum -a 256 -c -
             rm -rf /tmp/xcodegen
             unzip -q /tmp/xcodegen.zip -d /tmp
+            rm -f /tmp/xcodegen.zip
             chmod +x /tmp/xcodegen/bin/xcodegen
           fi
           echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
@@ -100,6 +102,7 @@ jobs:
       - name: Build unsigned IPA
         env:
           DRAFT_TAG: ${{ inputs.draft_tag }}
+          IRELOC_ALLOW_MISSING_MFI: ${{ (github.event_name == 'workflow_dispatch' && !inputs.draft_tag && inputs.allow_without_mfi) && 'YES' || 'NO' }}
         run: |
           if [[ -n "$DRAFT_TAG" ]]; then
             ./scripts/build_release.sh --version "${DRAFT_TAG#v}" --build "${GITHUB_RUN_NUMBER}"

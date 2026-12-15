@@ -8,6 +8,15 @@ private final class MapRegionBox {
     var region: MKCoordinateRegion?
 }
 
+private struct TelemetryObserved<Content: View>: View {
+    @ObservedObject var telemetryStore: LiveSessionTelemetryStore
+    @ViewBuilder let content: (LiveSessionTelemetryStore) -> Content
+
+    var body: some View {
+        content(telemetryStore)
+    }
+}
+
 struct MapPickerView: View {
     private enum PostPlacesAction {
         case importGPX
@@ -18,8 +27,6 @@ struct MapPickerView: View {
     }
 
     @ObservedObject var viewModel: iRelocViewModel
-    @ObservedObject private var telemetryStore: LiveSessionTelemetryStore
-    @ObservedObject private var coreLocationMonitor: LiveCoreLocationMonitor
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -124,118 +131,120 @@ struct MapPickerView: View {
 
     init(viewModel: iRelocViewModel) {
         self.viewModel = viewModel
-        _telemetryStore = ObservedObject(wrappedValue: viewModel.telemetryStore)
-        _coreLocationMonitor = ObservedObject(wrappedValue: viewModel.coreLocation)
     }
 
     var body: some View {
         ZStack(alignment: .top) {
-            if viewModel.mapSource.isPureWGS84 {
-                WebMercatorMapView(
-                    activeCoordinate: viewModel.activeMapCoordinate,
-                    activeHeadingDegrees: viewModel.activeHeadingDegrees,
-                    isSessionRunning: telemetryStore.snapshot.isRunning,
-                    pendingCoordinate: (isRouteMode || viewModel.isJoystickSessionActive) ? nil : viewModel.pendingMapCoordinate,
-                    realLocationCoordinate: telemetryStore.snapshot.isRunning ? nil : realLocationMapCoordinate,
-                    routePolyline: viewModel.routeMapPolylineCoordinates,
-                    routeWaypoints: viewModel.routeMapWaypointCoordinates,
-                    routeRevision: viewModel.routeRevision,
-                    showActivePin: !isRouteMode || viewModel.isRouteSessionActive || viewModel.routeStartPreviewCoordinate != nil,
-                    isFreehandDrawing: viewModel.isFreehandDrawing,
-                    freehandHeadCoordinate: viewModel.freehandContinuationHeadMapCoordinate,
-                    freehandTailCoordinate: viewModel.freehandContinuationTailMapCoordinate,
-                    canDragRouteWaypoints: viewModel.canDragRouteWaypoints,
-                    mapSource: viewModel.mapSource,
-                    cameraTarget: $cameraTarget,
-                    onTapCoordinate: { coord in
-                        handleMapTap(coord)
-                    },
-                    onRegionChange: { region in
-                        visibleMapRegionBox.region = region
-                    },
-                    onFinishFreehandStroke: { coords in
-                        iRelocTheme.hapticMedium()
-                        viewModel.commitFreehandStroke(mapCoordinates: coords)
-                    },
-                    onMoveRouteWaypoint: { index, coord in
-                        iRelocTheme.hapticMedium()
-                        viewModel.moveRouteWaypoint(at: index, toMapCoordinate: coord)
-                    }
-                )
-                .ignoresSafeArea()
-            } else {
-                InteractiveMKMapView(
-                    activeCoordinate: viewModel.activeMapCoordinate,
-                    activeHeadingDegrees: viewModel.activeHeadingDegrees,
-                    isSessionRunning: telemetryStore.snapshot.isRunning,
-                    pendingCoordinate: (isRouteMode || viewModel.isJoystickSessionActive) ? nil : viewModel.pendingMapCoordinate,
-                    realLocationCoordinate: telemetryStore.snapshot.isRunning ? nil : realLocationMapCoordinate,
-                    routePolyline: viewModel.routeMapPolylineCoordinates,
-                    routeWaypoints: viewModel.routeMapWaypointCoordinates,
-                    routeRevision: viewModel.routeRevision,
-                    showActivePin: !isRouteMode || viewModel.isRouteSessionActive || viewModel.routeStartPreviewCoordinate != nil,
-                    isFreehandDrawing: viewModel.isFreehandDrawing,
-                    freehandHeadCoordinate: viewModel.freehandContinuationHeadMapCoordinate,
-                    freehandTailCoordinate: viewModel.freehandContinuationTailMapCoordinate,
-                    canDragRouteWaypoints: viewModel.canDragRouteWaypoints,
-                    mapStyle: viewModel.mapStyle,
-                    cameraTarget: $cameraTarget,
-                    onTapCoordinate: { coord in
-                        handleMapTap(coord)
-                    },
-                    onRegionChange: { region in
-                        visibleMapRegionBox.region = region
-                    },
-                    onFinishFreehandStroke: { coords in
-                        iRelocTheme.hapticMedium()
-                        viewModel.commitFreehandStroke(mapCoordinates: coords)
-                    },
-                    onMoveRouteWaypoint: { index, coord in
-                        iRelocTheme.hapticMedium()
-                        viewModel.moveRouteWaypoint(at: index, toMapCoordinate: coord)
-                    }
-                )
-                .ignoresSafeArea()
+            TelemetryObserved(telemetryStore: viewModel.telemetryStore) { telemetry in
+                if viewModel.mapSource.isPureWGS84 {
+                    WebMercatorMapView(
+                        activeCoordinate: viewModel.activeMapCoordinate,
+                        activeHeadingDegrees: viewModel.activeHeadingDegrees,
+                        isSessionRunning: telemetry.snapshot.isRunning,
+                        pendingCoordinate: (isRouteMode || viewModel.isJoystickSessionActive) ? nil : viewModel.pendingMapCoordinate,
+                        realLocationCoordinate: telemetry.snapshot.isRunning ? nil : realLocationMapCoordinate,
+                        routePolyline: viewModel.routeMapPolylineCoordinates,
+                        routeWaypoints: viewModel.routeMapWaypointCoordinates,
+                        routeRevision: viewModel.routeRevision,
+                        showActivePin: !isRouteMode || viewModel.isRouteSessionActive || viewModel.routeStartPreviewCoordinate != nil,
+                        isFreehandDrawing: viewModel.isFreehandDrawing,
+                        freehandHeadCoordinate: viewModel.freehandContinuationHeadMapCoordinate,
+                        freehandTailCoordinate: viewModel.freehandContinuationTailMapCoordinate,
+                        canDragRouteWaypoints: viewModel.canDragRouteWaypoints,
+                        mapSource: viewModel.mapSource,
+                        cameraTarget: $cameraTarget,
+                        onTapCoordinate: { coord in
+                            handleMapTap(coord)
+                        },
+                        onRegionChange: { region in
+                            visibleMapRegionBox.region = region
+                        },
+                        onFinishFreehandStroke: { coords in
+                            iRelocTheme.hapticMedium()
+                            viewModel.commitFreehandStroke(mapCoordinates: coords)
+                        },
+                        onMoveRouteWaypoint: { index, coord in
+                            iRelocTheme.hapticMedium()
+                            viewModel.moveRouteWaypoint(at: index, toMapCoordinate: coord)
+                        }
+                    )
+                    .ignoresSafeArea()
+                } else {
+                    InteractiveMKMapView(
+                        activeCoordinate: viewModel.activeMapCoordinate,
+                        activeHeadingDegrees: viewModel.activeHeadingDegrees,
+                        isSessionRunning: telemetry.snapshot.isRunning,
+                        pendingCoordinate: (isRouteMode || viewModel.isJoystickSessionActive) ? nil : viewModel.pendingMapCoordinate,
+                        realLocationCoordinate: telemetry.snapshot.isRunning ? nil : realLocationMapCoordinate,
+                        routePolyline: viewModel.routeMapPolylineCoordinates,
+                        routeWaypoints: viewModel.routeMapWaypointCoordinates,
+                        routeRevision: viewModel.routeRevision,
+                        showActivePin: !isRouteMode || viewModel.isRouteSessionActive || viewModel.routeStartPreviewCoordinate != nil,
+                        isFreehandDrawing: viewModel.isFreehandDrawing,
+                        freehandHeadCoordinate: viewModel.freehandContinuationHeadMapCoordinate,
+                        freehandTailCoordinate: viewModel.freehandContinuationTailMapCoordinate,
+                        canDragRouteWaypoints: viewModel.canDragRouteWaypoints,
+                        mapStyle: viewModel.mapStyle,
+                        cameraTarget: $cameraTarget,
+                        onTapCoordinate: { coord in
+                            handleMapTap(coord)
+                        },
+                        onRegionChange: { region in
+                            visibleMapRegionBox.region = region
+                        },
+                        onFinishFreehandStroke: { coords in
+                            iRelocTheme.hapticMedium()
+                            viewModel.commitFreehandStroke(mapCoordinates: coords)
+                        },
+                        onMoveRouteWaypoint: { index, coord in
+                            iRelocTheme.hapticMedium()
+                            viewModel.moveRouteWaypoint(at: index, toMapCoordinate: coord)
+                        }
+                    )
+                    .ignoresSafeArea()
+                }
             }
 
-            VStack(spacing: 12) {
-                Spacer(minLength: 0)
+            TelemetryObserved(telemetryStore: viewModel.telemetryStore) { telemetry in
+                VStack(spacing: 12) {
+                    Spacer(minLength: 0)
 
-                if !viewModel.isFreehandDrawing && viewModel.isJoystickSessionActive {
-                    HStack(alignment: .bottom, spacing: 12) {
-                        JoystickPadView(
-                            headingDegrees: viewModel.joystickProgress?.headingDegrees ?? 0,
-                            isMoving: viewModel.joystickProgress?.isMoving ?? false,
-                            isCruiseLocked: viewModel.joystickCruiseLocked,
-                            isWaitingForLock: viewModel.joystickProgress?.isWaitingForStartLock ?? true,
-                            onVectorChange: { mag, heading in
-                                viewModel.updateJoystickInput(magnitude: mag, headingDegrees: heading)
-                            }
-                        )
-                        Spacer()
-                        joystickHeadingChip
+                    if !viewModel.isFreehandDrawing && viewModel.isJoystickSessionActive {
+                        HStack(alignment: .bottom, spacing: 12) {
+                            JoystickPadView(
+                                headingDegrees: telemetry.joystickProgress?.headingDegrees ?? 0,
+                                isMoving: telemetry.joystickProgress?.isMoving ?? false,
+                                isCruiseLocked: viewModel.joystickCruiseLocked,
+                                isWaitingForLock: telemetry.joystickProgress?.isWaitingForStartLock ?? true,
+                                onVectorChange: { mag, heading in
+                                    viewModel.updateJoystickInput(magnitude: mag, headingDegrees: heading)
+                                }
+                            )
+                            Spacer()
+                            joystickHeadingChip(telemetry: telemetry)
+                        }
+                        .frame(maxWidth: floatingCardMaxWidth)
+                        .padding(.horizontal, 4)
+                    }
+
+                    Group {
+                        if viewModel.isFreehandDrawing && !viewModel.isRouteSessionActive {
+                            compactFreehandDrawingCard
+                        } else if isRouteMode {
+                            routeControlCard
+                                .modifier(BottomDeckInteractiveModifier(dragOffset: bottomDeckDragOffset, isCollapsed: isBottomDeckCollapsed))
+                        } else if isJoystickMode {
+                            joystickControlCard
+                                .modifier(BottomDeckInteractiveModifier(dragOffset: bottomDeckDragOffset, isCollapsed: isBottomDeckCollapsed))
+                        } else {
+                            fixedLocationCard
+                                .modifier(BottomDeckInteractiveModifier(dragOffset: bottomDeckDragOffset, isCollapsed: isBottomDeckCollapsed))
+                        }
                     }
                     .frame(maxWidth: floatingCardMaxWidth)
-                    .padding(.horizontal, 4)
                 }
-
-                Group {
-                    if viewModel.isFreehandDrawing && !viewModel.isRouteSessionActive {
-                        compactFreehandDrawingCard
-                    } else if isRouteMode {
-                        routeControlCard
-                            .modifier(BottomDeckInteractiveModifier(dragOffset: bottomDeckDragOffset, isCollapsed: isBottomDeckCollapsed))
-                    } else if isJoystickMode {
-                        joystickControlCard
-                            .modifier(BottomDeckInteractiveModifier(dragOffset: bottomDeckDragOffset, isCollapsed: isBottomDeckCollapsed))
-                    } else {
-                        fixedLocationCard
-                            .modifier(BottomDeckInteractiveModifier(dragOffset: bottomDeckDragOffset, isCollapsed: isBottomDeckCollapsed))
-                    }
-                }
-                .frame(maxWidth: floatingCardMaxWidth)
+                .animation(statusBannerAnimation, value: activeStatusBannerAnimationKey)
             }
-            .animation(statusBannerAnimation, value: activeStatusBannerAnimationKey)
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
             .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -254,20 +263,24 @@ struct MapPickerView: View {
                             }
                         }
 
-                    HStack(alignment: .top, spacing: 12) {
-                        statusPillButton
-                        Spacer(minLength: 4)
-                        rightControlDock
-                    }
+                    TelemetryObserved(telemetryStore: viewModel.telemetryStore) { telemetry in
+                        VStack(spacing: 10) {
+                            HStack(alignment: .top, spacing: 12) {
+                                statusPillButton
+                                Spacer(minLength: 4)
+                                rightControlDock
+                            }
 
-                    if let interrupted = viewModel.interruptedSession, !viewModel.snapshot.isRunning {
-                        interruptedRecoveryBanner(interrupted)
-                            .transition(
-                                .asymmetric(
-                                    insertion: .move(edge: .top).combined(with: .opacity),
-                                    removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
-                                )
-                            )
+                            if let interrupted = viewModel.interruptedSession, !telemetry.snapshot.isRunning {
+                                interruptedRecoveryBanner(interrupted)
+                                    .transition(
+                                        .asymmetric(
+                                            insertion: .move(edge: .top).combined(with: .opacity),
+                                            removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
+                                        )
+                                    )
+                            }
+                        }
                     }
                 }
             }
@@ -354,7 +367,7 @@ struct MapPickerView: View {
                 viewModel.pendingCameraFocus = nil
             }
         }
-        .irelocOnChange(of: coreLocationMonitor.latest) { latest in
+        .onReceive(viewModel.coreLocation.$latest) { latest in
             guard !viewModel.snapshot.isRunning,
                   let latest, latest.isProducedByAccessory != true else { return }
             let wgsCoord = CLLocationCoordinate2D(latitude: latest.latitude, longitude: latest.longitude)
@@ -365,7 +378,7 @@ struct MapPickerView: View {
                 cachedRealLocationAt = latest.timestamp
             }
         }
-        .irelocOnChange(of: coreLocationMonitor.isRequestingOneShot) { requesting in
+        .onReceive(viewModel.coreLocation.$isRequestingOneShot) { requesting in
             guard !requesting, pendingFlyToRealLocation, !viewModel.snapshot.isRunning else { return }
             finishRealLocationFallbackIfNeeded()
         }
@@ -746,8 +759,8 @@ struct MapPickerView: View {
         .shadow(color: Color.black.opacity(0.08), radius: 10, y: 4)
     }
 
-    private var joystickHeadingChip: some View {
-        let rawDeg = Int((telemetryStore.joystickProgress?.headingDegrees ?? 0).rounded())
+    private func joystickHeadingChip(telemetry: LiveSessionTelemetryStore) -> some View {
+        let rawDeg = Int((telemetry.joystickProgress?.headingDegrees ?? 0).rounded())
         let headingDeg = ((rawDeg % 360) + 360) % 360
         return VStack(alignment: .trailing, spacing: 2) {
             Text(L10n.tr("joystick.heading.live"))

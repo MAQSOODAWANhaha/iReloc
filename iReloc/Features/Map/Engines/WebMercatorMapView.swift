@@ -865,7 +865,8 @@ final class WebMercatorCanvasView: UIView, UIGestureRecognizerDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        let pixelScale = max(1.0, Double(window?.screen.scale ?? UIScreen.main.scale))
+        let fallbackScale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2.0
+        let pixelScale = max(1.0, Double(window?.windowScene?.screen.scale ?? fallbackScale))
 
         for ty in minTileY...maxTileY {
             for rawTx in minTileX...maxTileX {

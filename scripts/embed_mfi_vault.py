@@ -351,6 +351,14 @@ def main():
     if not (has_cert and has_key):
         if os.environ.get("IRELOC_ALLOW_MISSING_MFI") == "YES":
             print("note: Building without MFi credentials. Accessory authentication is unavailable.")
+        elif is_release:
+            print(
+                f"error: MFi identity files not found in {mfi_dir}. "
+                "Release builds require certificate.p7b and identity.pk8 "
+                "(or set IRELOC_ALLOW_MISSING_MFI=YES for CI/test builds).",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         else:
             print(
                 f"warning: MFi identity files not found in {mfi_dir}; building without embedded MFi vault.",

@@ -19,10 +19,8 @@ struct AppReleaseInfo: Identifiable, Equatable, Sendable {
     let publishedAt: String?
     let fileSizeBytes: Int64?
 
-    private static let isoDateParser = ISO8601DateFormatter()
-
     var formattedPublishedDate: String? {
-        guard let publishedAt, let date = Self.isoDateParser.date(from: publishedAt) else { return nil }
+        guard let publishedAt, let date = try? Date(publishedAt, strategy: .iso8601) else { return nil }
         return date.formatted(date: .abbreviated, time: .omitted)
     }
 

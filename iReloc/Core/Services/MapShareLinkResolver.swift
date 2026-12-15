@@ -44,6 +44,22 @@ public enum MapShareLinkResolver {
         #"<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']"#,
         #"<title[^>]*>([^<]+)</title>"#,
     ].compactMap { try? NSRegularExpression(pattern: $0, options: .caseInsensitive) }
+    private static let osmMapFragmentRegex = try? NSRegularExpression(
+        pattern: #"map=\d+/(-?\d+(?:\.\d+)?)/(-?\d+(?:\.\d+)?)"#
+    )
+    private static let googlePinRegex = try? NSRegularExpression(
+        pattern: #"!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)"#
+    )
+    private static let googleViewportRegex = try? NSRegularExpression(
+        pattern: #"/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)"#
+    )
+    private static let htmlCoordRegexes: [NSRegularExpression] = [
+        #"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)"#,
+        #"\\u00213d(-?\d+\.\d+)\\u00214d(-?\d+\.\d+)"#,
+        #"center=(-?\d+\.\d+)(?:%2C|,)(-?\d+\.\d+)"#,
+        #"ll=(-?\d+\.\d+)(?:%2C|,)(-?\d+\.\d+)"#,
+        #"/@(-?\d+\.\d+),(-?\d+\.\d+),"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
 
     public static func isAllowedMapURL(_ url: URL) -> Bool {
         let scheme = (url.scheme ?? "").lowercased()
@@ -222,7 +238,8 @@ public enum MapShareLinkResolver {
                 return makeMapLinkResult(name: title, address: nil, rawLat: lat, rawLon: lon, datum: .wgs84, url: url)
             }
             if let fragment = comps?.fragment,
-               let (lat, lon) = firstMatchLatLon(in: fragment, pattern: #"map=\d+/(-?\d+(?:\.\d+)?)/(-?\d+(?:\.\d+)?)"#) {
+               let regex = Self.osmMapFragmentRegex,
+               let (lat, lon) = firstMatchLatLon(in: fragment, regex: regex) {
                 return makeMapLinkResult(name: title, address: nil, rawLat: lat, rawLon: lon, datum: .wgs84, url: url)
             }
             return nil
@@ -269,7 +286,8 @@ public enum MapShareLinkResolver {
 
         // Google Maps (exact !3d!4d pin takes priority over @lat,lon viewport center)
         let googleTitle = extractGooglePlaceName(from: url, queryValue: queryValue)
-        if let (lat, lon) = lastMatchLatLon(in: rawString, pattern: #"!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)"#) {
+        if let pinRegex = Self.googlePinRegex,
+           let (lat, lon) = lastMatchLatLon(in: rawString, regex: pinRegex) {
             return makeMapLinkResult(name: googleTitle, address: nil, rawLat: lat, rawLon: lon, datum: .gcj02IfChina, url: url)
         }
         for key in ["q", "ll", "query", "center", "destination", "daddr", "sll"] {
@@ -277,7 +295,8 @@ public enum MapShareLinkResolver {
                 return makeMapLinkResult(name: googleTitle, address: nil, rawLat: lat, rawLon: lon, datum: .gcj02IfChina, url: url)
             }
         }
-        if let (lat, lon) = firstMatchLatLon(in: rawString, pattern: #"/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)"#) {
+        if let viewportRegex = Self.googleViewportRegex,
+           let (lat, lon) = firstMatchLatLon(in: rawString, regex: viewportRegex) {
             return makeMapLinkResult(name: googleTitle, address: nil, rawLat: lat, rawLon: lon, datum: .gcj02IfChina, url: url)
         }
 
@@ -339,15 +358,8 @@ public enum MapShareLinkResolver {
     private static func parseFromHTML(_ html: String, sourceURL: URL) -> PlaceSearchResult? {
         let title = extractHTMLTitle(from: html)
         let datum = datumForHost(sourceURL.host)
-        let patterns: [String] = [
-            #"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)"#,
-            #"\\u00213d(-?\d+\.\d+)\\u00214d(-?\d+\.\d+)"#,
-            #"center=(-?\d+\.\d+)(?:%2C|,)(-?\d+\.\d+)"#,
-            #"ll=(-?\d+\.\d+)(?:%2C|,)(-?\d+\.\d+)"#,
-            #"/@(-?\d+\.\d+),(-?\d+\.\d+),"#,
-        ]
-        for pattern in patterns {
-            if let (lat, lon) = lastMatchLatLon(in: html, pattern: pattern) {
+        for regex in Self.htmlCoordRegexes {
+            if let (lat, lon) = lastMatchLatLon(in: html, regex: regex) {
                 return makeMapLinkResult(name: title, address: nil, rawLat: lat, rawLon: lon, datum: datum, url: sourceURL)
             }
         }
@@ -455,9 +467,8 @@ public enum MapShareLinkResolver {
         return isValidCoordinate(lat: v1, lon: v2) ? (v1, v2) : nil
     }
 
-    private static func firstMatchLatLon(in text: String, pattern: String) -> (Double, Double)? {
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+    private static func firstMatchLatLon(in text: String, regex: NSRegularExpression) -> (Double, Double)? {
+        guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let r1 = Range(match.range(at: 1), in: text),
               let r2 = Range(match.range(at: 2), in: text),
               let lat = Double(text[r1]),
@@ -468,8 +479,7 @@ public enum MapShareLinkResolver {
         return (lat, lon)
     }
 
-    private static func lastMatchLatLon(in text: String, pattern: String) -> (Double, Double)? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    private static func lastMatchLatLon(in text: String, regex: NSRegularExpression) -> (Double, Double)? {
         let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
         for match in matches.reversed() {
             guard let r1 = Range(match.range(at: 1), in: text),

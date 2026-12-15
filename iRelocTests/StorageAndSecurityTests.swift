@@ -148,6 +148,55 @@ final class StorageAndSecurityTests: XCTestCase {
         XCTAssertEqual(reloaded.first?.name, "Isolated Test Route")
     }
 
+    func testCredentialStoreLoadSavedRoutesNeverReturnsStaleDataDuringConcurrentWrites() throws {
+        let suiteName = "com.ireloc.tests.race.\(UUID().uuidString)"
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let routesURL = tempDir.appendingPathComponent("saved_routes.json", isDirectory: false)
+        addTeardownBlock {
+            suite.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let store = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL)
+        func makeRoute(index: Int) -> SavedRoute {
+            let offset = Double(index) * 0.001
+            return SavedRoute(
+                name: "Route \(index)",
+                waypoints: [
+                    RouteWaypoint(name: "A", latitude: 37.33 + offset, longitude: -122.01),
+                    RouteWaypoint(name: "B", latitude: 37.34 + offset, longitude: -122.00),
+                ],
+                points: [
+                    RoutePoint(latitude: 37.33 + offset, longitude: -122.01),
+                    RoutePoint(latitude: 37.34 + offset, longitude: -122.00),
+                ],
+                preset: .running,
+                speedMetersPerSecond: 3.0,
+                loopMode: .once,
+                totalDistanceMeters: 1500.0
+            )
+        }
+
+        // Seed disk with 1 route, then issue rapid async saves while reading immediately in between
+        var accumulated = [makeRoute(index: 0)]
+        store.saveSavedRoutes(accumulated)
+        store.flushSavedRoutesSync()
+
+        for i in 1...12 {
+            accumulated.append(makeRoute(index: i))
+            store.saveSavedRoutes(accumulated)
+            let observed = store.loadSavedRoutes()
+            XCTAssertEqual(observed.count, i + 1)
+            XCTAssertEqual(observed.last?.name, "Route \(i)")
+        }
+
+        store.flushSavedRoutesSync()
+        let onDisk = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL).loadSavedRoutes()
+        XCTAssertEqual(onDisk.count, 13)
+        XCTAssertEqual(onDisk.last?.name, "Route 12")
+    }
+
     func testSearchResponseCacheLRUPromotion() async {
         let cache = SearchResponseCache(maxEntries: 2, ttl: 60.0)
         func makeResult(_ name: String) -> [PlaceSearchResult] {

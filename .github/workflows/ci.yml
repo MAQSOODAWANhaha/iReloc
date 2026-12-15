@@ -5,7 +5,15 @@ on:
     branches:
       - main
       - master
+    paths-ignore:
+      - "README*.md"
+      - "docs/**"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "README*.md"
+      - "docs/**"
+      - "LICENSE"
   workflow_dispatch:
     inputs:
       runner:
@@ -44,8 +52,10 @@ jobs:
         run: |
           if [[ "${{ steps.cache-xcodegen.outputs.cache-hit }}" != "true" ]]; then
             curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
+            printf '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  /tmp/xcodegen.zip\n' | shasum -a 256 -c -
             rm -rf /tmp/xcodegen
             unzip -q /tmp/xcodegen.zip -d /tmp
+            rm -f /tmp/xcodegen.zip
             chmod +x /tmp/xcodegen/bin/xcodegen
           fi
           echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
@@ -78,6 +88,26 @@ jobs:
           brand_buf, item_count = embed_mfi_vault.pack_brand_strings()
           hdr = "\n".join(embed_mfi_vault.build_brand_header_lines(brand_buf, item_count))
           assert f"#define RL_BRAND_ITEM_COUNT {item_count}u" in hdr
+
+          # Verify embed_mfi_vault.py fails closed on Release when MFi creds are missing
+          import os, subprocess, tempfile
+          with tempfile.TemporaryDirectory() as tmp:
+              empty_mfi = os.path.join(tmp, "empty_mfi")
+              out_hdr = os.path.join(tmp, "RLMFiVaultData.h")
+              os.makedirs(empty_mfi)
+              env_strict = dict(os.environ)
+              env_strict.pop("IRELOC_ALLOW_MISSING_MFI", None)
+              fail_proc = subprocess.run(
+                  [sys.executable, str(ROOT / "scripts/embed_mfi_vault.py"), empty_mfi, out_hdr, "Release"],
+                  env=env_strict, capture_output=True, text=True
+              )
+              assert fail_proc.returncode != 0, "Expected Release without MFi creds to fail closed"
+              env_allow = dict(env_strict, IRELOC_ALLOW_MISSING_MFI="YES")
+              ok_proc = subprocess.run(
+                  [sys.executable, str(ROOT / "scripts/embed_mfi_vault.py"), empty_mfi, out_hdr, "Release"],
+                  env=env_allow, capture_output=True, text=True
+              )
+              assert ok_proc.returncode == 0 and "#define RL_MFI_VAULT_PRESENT 0" in pathlib.Path(out_hdr).read_text(encoding="utf-8")
 
           # Synthetic 64-bit Mach-O seal + verify + bounds check
           text_payload = b"\xC0\x03\x5F\xD6" * 8
@@ -191,6 +221,7 @@ jobs:
             exit 1
           fi
           echo "Using iPhone Simulator UDID: $SIM_UDID"
+          xcrun simctl boot "$SIM_UDID" || true
           xcodebuild build-for-testing \
             -project iReloc.xcodeproj \
             -scheme iReloc \
@@ -204,7 +235,6 @@ jobs:
             IRELOC_ALLOW_MISSING_MFI=YES \
             CODE_SIGNING_ALLOWED=NO \
             -quiet
-          xcrun simctl boot "$SIM_UDID" || true
           xcodebuild test-without-building \
             -project iReloc.xcodeproj \
             -scheme iReloc \
