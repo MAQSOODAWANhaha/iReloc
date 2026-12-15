@@ -219,7 +219,7 @@ xcodebuild build \
 
 ### 4. GitHub Actions 自动化构建与发版
 
-- **日常 CI 验证（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）**：无需配置任何 Apple 开发者签名证书或 GitHub Secrets，每次 `push`/`pull_request` 自动在 `macos-15` 上校验脚本、多语言文件、生成工程、运行 `iRelocTests`，并验证 arm64 Release 编译与封签。
+- **日常 CI 验证（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）**：无需配置任何 Apple 开发者签名证书或 GitHub Secrets，每次 `push`/`pull_request` 自动在 `macos-15-intel` 上校验脚本、多语言文件、生成工程、运行 `iRelocTests`，并验证 arm64 Release 编译与封签。
 - **正式打包与发版（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）**：同样使用 `CODE_SIGNING_ALLOWED=NO` 输出未签名 IPA，**无需 Apple `.p12` 签名证书**；仅需在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中配置以下两项 MFi-v3 凭据 Secret（支持单行 Base64）：
   - `MFI_CERTIFICATE_P7B_B64`：`certificate.p7b` 的 Base64 内容
   - `MFI_IDENTITY_PK8_B64`：`identity.pk8` 的 Base64 内容

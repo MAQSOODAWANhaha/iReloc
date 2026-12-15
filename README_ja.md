@@ -219,7 +219,7 @@ Xcode でご自身の署名を設定して直接インストールするか、�
 
 ### 4. GitHub Actions 自動ビルド＆リリース
 
-- **CI 検証（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）**：**Apple 署名証明書や GitHub Secrets 一切不要**で `macos-15` 上にて毎回スクリプト検証、多言語ファイル検証、プロジェクト生成、`iRelocTests` 実行、および arm64 Release ビルド＆シール検証を行います。
+- **CI 検証（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）**：**Apple 署名証明書や GitHub Secrets 一切不要**で `macos-15-intel` 上にて毎回スクリプト検証、多言語ファイル検証、プロジェクト生成、`iRelocTests` 実行、および arm64 Release ビルド＆シール検証を行います。
 - **リリースビルド（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）**：同じく `CODE_SIGNING_ALLOWED=NO` で未署名 IPA を生成するため **Apple `.p12` 証明書は不要**です。リポジトリの **Settings → Secrets and variables → Actions** に次の 2 つの MFi-v3 Secrets のみ登録してください：
   - `MFI_CERTIFICATE_P7B_B64`：`certificate.p7b` の Base64 文字列
   - `MFI_IDENTITY_PK8_B64`：`identity.pk8` の Base64 文字列

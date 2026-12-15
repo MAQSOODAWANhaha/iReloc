@@ -219,7 +219,7 @@ Configure your own signing identity in Xcode to install directly, or sign `build
 
 ### 4. GitHub Actions CI & Automated Releases
 
-- **CI Verification ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))**: Runs on `macos-15` for every `push` and `pull_request` with **zero Apple signing certificates or GitHub Secrets required** — checks build scripts and localization files, generates the Xcode project, runs `iRelocTests`, and verifies arm64 Release compilation & Mach-O sealing.
+- **CI Verification ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))**: Runs on `macos-15-intel` for every `push` and `pull_request` with **zero Apple signing certificates or GitHub Secrets required** — checks build scripts and localization files, generates the Xcode project, runs `iRelocTests`, and verifies arm64 Release compilation & Mach-O sealing.
 - **Release Packaging ([`.github/workflows/release.yml`](./.github/workflows/release.yml))**: Also builds an unsigned IPA with `CODE_SIGNING_ALLOWED=NO` (**no Apple `.p12` signing certificate needed**); configure only the two MFi-v3 Repository Secrets under **Settings → Secrets and variables → Actions**:
   - `MFI_CERTIFICATE_P7B_B64`: base64-encoded `certificate.p7b`
   - `MFI_IDENTITY_PK8_B64`: base64-encoded `identity.pk8`

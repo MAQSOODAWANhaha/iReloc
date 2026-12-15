@@ -219,7 +219,7 @@ xcodebuild build \
 
 ### 4. البناء والإصدار التلقائي عبر GitHub Actions
 
-- **التحقق المستمر CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))**: يعمل على `macos-15` مع كل `push` أو `pull_request` **دون الحاجة إلى أي شهادات توقيع Apple أو Secrets** — يفحص السكربتات وملفات الترجمة، ويولّد المشروع، ويشغّل `iRelocTests`، ويتحقق من بناء arm64 Release.
+- **التحقق المستمر CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))**: يعمل على `macos-15-intel` مع كل `push` أو `pull_request` **دون الحاجة إلى أي شهادات توقيع Apple أو Secrets** — يفحص السكربتات وملفات الترجمة، ويولّد المشروع، ويشغّل `iRelocTests`، ويتحقق من بناء arm64 Release.
 - **بناء الإصدارات ([`.github/workflows/release.yml`](./.github/workflows/release.yml))**: يُنتج أيضًا حزمة IPA غير موقّعة عبر `CODE_SIGNING_ALLOWED=NO` (**لا حاجة لشهادة `.p12` من Apple**)، ويكفي إضافة سرّي MFi-v3 فقط ضمن **Settings ← Secrets and variables ← Actions**:
   - `MFI_CERTIFICATE_P7B_B64`: محتوى `certificate.p7b` بترميز Base64
   - `MFI_IDENTITY_PK8_B64`: محتوى `identity.pk8` بترميز Base64

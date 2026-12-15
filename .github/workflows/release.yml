@@ -12,13 +12,13 @@ on:
         default: false
         type: boolean
       runner:
-        description: "macOS runner label (use macos-15-intel only if macos-15 is queued out)"
+        description: "macOS runner (Intel by default, macos-15 for Apple Silicon)"
         required: false
-        default: "macos-15"
+        default: "macos-15-intel"
         type: choice
         options:
-          - macos-15
           - macos-15-intel
+          - macos-15
 
 permissions:
   contents: write
@@ -30,7 +30,7 @@ concurrency:
 jobs:
   build-and-release:
     name: Build Unsigned iOS IPA
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
 
     steps:
       - name: Checkout repository
