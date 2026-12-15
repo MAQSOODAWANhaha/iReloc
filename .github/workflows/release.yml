@@ -34,11 +34,11 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Cache XcodeGen
         id: cache-xcodegen
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: /tmp/xcodegen
           key: xcodegen-2.49.1-${{ runner.os }}-${{ runner.arch }}
@@ -90,7 +90,7 @@ jobs:
         run: rm -f iReloc/Resources/MFi/certificate.p7b iReloc/Resources/MFi/identity.pk8
 
       - name: Upload IPA workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: iReloc-IPA
           path: |
@@ -100,7 +100,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             build/iReloc-v*.ipa

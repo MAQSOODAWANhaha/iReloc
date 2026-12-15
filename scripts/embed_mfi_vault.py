@@ -349,10 +349,13 @@ def main():
     lines.extend(build_brand_header_lines(brand_buf, brand_item_count))
 
     if not (has_cert and has_key):
-        print(
-            f"warning: MFi identity files not found in {mfi_dir}; building without embedded MFi vault.",
-            file=sys.stderr,
-        )
+        if os.environ.get("IRELOC_ALLOW_MISSING_MFI") == "YES":
+            print("note: Building without MFi credentials. Accessory authentication is unavailable.")
+        else:
+            print(
+                f"warning: MFi identity files not found in {mfi_dir}; building without embedded MFi vault.",
+                file=sys.stderr,
+            )
         lines.append("#define RL_MFI_VAULT_PRESENT 0")
         lines.append("")
     else:

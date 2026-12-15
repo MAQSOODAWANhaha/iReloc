@@ -2,13 +2,6 @@ name: iReloc
 options:
   bundleIdPrefix: com.ireloc
   developmentLanguage: en
-  knownRegions:
-    - en
-    - zh-Hans
-    - zh-Hant
-    - ja
-    - ko
-    - ar
   deploymentTarget:
     iOS: "16.0"
   xcodeVersion: "15.0"

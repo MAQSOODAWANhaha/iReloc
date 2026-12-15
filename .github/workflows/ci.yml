@@ -31,11 +31,11 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Cache XcodeGen
         id: cache-xcodegen
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: /tmp/xcodegen
           key: xcodegen-2.49.1-${{ runner.os }}-${{ runner.arch }}
@@ -191,7 +191,6 @@ jobs:
             exit 1
           fi
           echo "Using iPhone Simulator UDID: $SIM_UDID"
-          xcrun simctl boot "$SIM_UDID" || true
           xcodebuild build-for-testing \
             -project iReloc.xcodeproj \
             -scheme iReloc \
@@ -202,8 +201,10 @@ jobs:
             -skipPackagePluginValidation \
             -skipMacroValidation \
             COMPILER_INDEX_STORE_ENABLE=NO \
+            IRELOC_ALLOW_MISSING_MFI=YES \
             CODE_SIGNING_ALLOWED=NO \
             -quiet
+          xcrun simctl boot "$SIM_UDID" || true
           xcodebuild test-without-building \
             -project iReloc.xcodeproj \
             -scheme iReloc \
@@ -226,6 +227,7 @@ jobs:
             -skipMacroValidation \
             COMPILER_INDEX_STORE_ENABLE=NO \
             DEBUG_INFORMATION_FORMAT=dwarf \
+            IRELOC_ALLOW_MISSING_MFI=YES \
             CODE_SIGNING_ALLOWED=NO \
             -quiet
           RELEASE_BIN="build/DerivedDataRelease/Build/Products/Release-iphoneos/iReloc.app/iReloc"
