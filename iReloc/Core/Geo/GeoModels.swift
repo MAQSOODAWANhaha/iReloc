@@ -161,6 +161,12 @@ public enum CoordinateTransform {
               lat >= 17.9, lat <= 53.7 else {
             return CLLocationCoordinate2D(latitude: lat, longitude: lon)
         }
+        // Check Mainland China membership in canonical WGS-84 space so HK/Macau/Taiwan/Korea/Japan
+        // are never shifted by ~900 m.
+        let wgs = gcj02ToWGS84(lat: lat, lon: lon)
+        guard isInMainlandChina(lat: wgs.latitude, lon: wgs.longitude) else {
+            return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        }
         let z = sqrt(lon * lon + lat * lat) + 0.00002 * sin(lat * bdXPi)
         let theta = atan2(lat, lon) + 0.000003 * cos(lon * bdXPi)
         return CLLocationCoordinate2D(
@@ -171,17 +177,21 @@ public enum CoordinateTransform {
 
     public static func bd09ToGCJ02(lat: Double, lon: Double) -> CLLocationCoordinate2D {
         guard lat.isFinite, lon.isFinite,
-              !isOutsideChina(lat: lat, lon: lon) else {
+              lon >= 73.2, lon <= 135.3,
+              lat >= 17.8, lat <= 53.8 else {
             return CLLocationCoordinate2D(latitude: lat, longitude: lon)
         }
         let x = lon - 0.0065
         let y = lat - 0.006
         let z = sqrt(x * x + y * y) - 0.00002 * sin(y * bdXPi)
         let theta = atan2(y, x) - 0.000003 * cos(x * bdXPi)
-        return CLLocationCoordinate2D(
-            latitude: z * sin(theta),
-            longitude: z * cos(theta)
-        )
+        let gcjLat = z * sin(theta)
+        let gcjLon = z * cos(theta)
+        let wgs = gcj02ToWGS84(lat: gcjLat, lon: gcjLon)
+        guard isInMainlandChina(lat: wgs.latitude, lon: wgs.longitude) else {
+            return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        }
+        return CLLocationCoordinate2D(latitude: gcjLat, longitude: gcjLon)
     }
 
     public static func wgs84ToBD09(lat: Double, lon: Double) -> CLLocationCoordinate2D {
@@ -193,8 +203,7 @@ public enum CoordinateTransform {
     }
 
     public static func bd09ToWGS84(lat: Double, lon: Double) -> CLLocationCoordinate2D {
-        guard lat.isFinite, lon.isFinite,
-              !isOutsideChina(lat: lat, lon: lon) else {
+        guard lat.isFinite, lon.isFinite else {
             return CLLocationCoordinate2D(latitude: lat, longitude: lon)
         }
         let gcj = bd09ToGCJ02(lat: lat, lon: lon)

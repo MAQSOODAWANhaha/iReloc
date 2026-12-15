@@ -7,6 +7,7 @@ struct ConfigurationView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @State private var copiedPrefsURL = false
+    @State private var copiedPrefsTask: Task<Void, Never>?
     @State private var showProxyRulesSheet = false
     @State private var sharedFileItem: SharedFileItem?
     @State private var presentedRelease: AppReleaseInfo?
@@ -62,7 +63,7 @@ struct ConfigurationView: View {
                 currentVersion: AppUpdateChecker.currentAppVersion,
                 release: release,
                 onDownload: { url in
-                    openURL(url)
+                    openURL(AppUpdateChecker.validatedReleasePageURL(from: url.absoluteString))
                 }
             )
         }
@@ -112,6 +113,7 @@ struct ConfigurationView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(viewModel.intervalSeconds <= 1.0)
+                        .accessibilityLabel(L10n.tr("accessibility.decrease_interval"))
 
                         Rectangle()
                             .fill(iRelocTheme.outlineVariant.opacity(0.50))
@@ -130,6 +132,7 @@ struct ConfigurationView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(viewModel.intervalSeconds >= 10.0)
+                        .accessibilityLabel(L10n.tr("accessibility.increase_interval"))
                     }
                     .background(iRelocTheme.surfaceLowest, in: Capsule())
                     .overlay(Capsule().strokeBorder(iRelocTheme.outlineVariant.opacity(0.60), lineWidth: 0.8))
@@ -371,7 +374,10 @@ struct ConfigurationView: View {
                     UIPasteboard.general.string = "prefs:root=Privacy&path=LOCATION"
                     iRelocTheme.hapticLight()
                     copiedPrefsURL = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                    copiedPrefsTask?.cancel()
+                    copiedPrefsTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_600_000_000)
+                        guard !Task.isCancelled else { return }
                         copiedPrefsURL = false
                     }
                 } label: {

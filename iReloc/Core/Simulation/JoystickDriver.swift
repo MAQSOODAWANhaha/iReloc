@@ -183,16 +183,13 @@ public final class JoystickDriver: @unchecked Sendable {
 
         if isWaitingForStartLock {
             currentSpeedMps = 0.0
-            var loc = TargetLocation(
+            let loc = TargetLocation(
                 latitude: currentLat,
                 longitude: currentLon,
                 altitude: currentAlt,
                 speedKnots: 0.0,
                 courseDegrees: 0.0
             )
-            if stationaryJitter {
-                loc = CoordinateTransform.applyMicroJitter(to: loc)
-            }
             lastEmittedLocation = loc
             return (loc, makeProgressLocked(location: loc))
         }
@@ -244,16 +241,13 @@ public final class JoystickDriver: @unchecked Sendable {
         }
 
         let isMoving = currentSpeedMps >= 0.05
-        var loc = TargetLocation(
+        let loc = TargetLocation(
             latitude: currentLat,
             longitude: currentLon,
             altitude: min(50_000.0, max(-500.0, currentAlt + (isMoving && realisticMotionEnabled ? altitudeNoiseMeters : 0.0))),
             speedKnots: isMoving ? (currentSpeedMps * RouteGeometry.mpsToKnots) : 0.0,
             courseDegrees: isMoving ? emittedHeading : 0.0
         )
-        if !isMoving && stationaryJitter {
-            loc = CoordinateTransform.applyMicroJitter(to: loc)
-        }
         lastEmittedLocation = loc
         return (loc, makeProgressLocked(location: loc))
     }

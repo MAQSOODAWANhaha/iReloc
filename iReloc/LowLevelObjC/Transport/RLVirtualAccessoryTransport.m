@@ -84,16 +84,23 @@ static NSString *RLVirtualLocalized(NSString *key) {
     return [bundle localizedStringForKey:key value:nil table:nil];
 }
 
-static const NSInteger RLVirtualErrorCodeTransient = 1;
-static const NSInteger RLVirtualErrorCodeIncompatible = 2;
+NSErrorDomain const RLVirtualAccessoryErrorDomain = @"dev.ireloc.virtual-accessory";
 
 static NSError *VirtualErrorWithCode(NSInteger code, NSString *detail) {
-    return [NSError errorWithDomain:@"dev.ireloc.virtual-accessory" code:code
+    return [NSError errorWithDomain:RLVirtualAccessoryErrorDomain code:code
                           userInfo:@{NSLocalizedDescriptionKey: detail}];
 }
 
 static NSError *VirtualError(NSString *detail) {
-    return VirtualErrorWithCode(RLVirtualErrorCodeTransient, detail);
+    return VirtualErrorWithCode(RLVirtualAccessoryErrorCodeTransient, detail);
+}
+
+static NSString *RLVirtualErrnoString(int errnum) {
+    char errBuf[128] = {0};
+    if (strerror_r(errnum, errBuf, sizeof(errBuf)) == 0 && errBuf[0] != '\0') {
+        return [NSString stringWithUTF8String:errBuf] ?: @"unknown";
+    }
+    return [NSString stringWithFormat:@"errno %d", errnum];
 }
 
 /// Validate each ABI before making calls into a version-specific private interface.
@@ -102,13 +109,26 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
     if (!signature || strcmp(signature.methodReturnType, result.UTF8String) ||
         signature.numberOfArguments != arguments.count + 2) return NO;
     for (NSUInteger i = 0; i < arguments.count; i++) {
-        if (strcmp([signature getArgumentTypeAtIndex:i + 2], arguments[i].UTF8String)) return NO;
+        const char *expected = arguments[i].UTF8String;
+        const char *actual = [signature getArgumentTypeAtIndex:i + 2];
+        if (!actual) return NO;
+        if (strcmp(expected, "@?") == 0) {
+            if (strncmp(actual, "@?", 2) != 0) return NO;
+        } else if (strcmp(actual, expected) != 0) {
+            return NO;
+        }
     }
     return YES;
 }
 
 @implementation RLVirtualAccessoryTransport
 - (instancetype)initWithEventHandler:(void (^ _Nullable)(NSString *, NSDictionary<NSString *, id> *))handler error:(NSError **)error {
+    return [self initWithEventHandler:handler shouldCancel:nil error:error];
+}
+
+- (instancetype)initWithEventHandler:(void (^ _Nullable)(NSString *, NSDictionary<NSString *, id> *))handler
+                        shouldCancel:(BOOL (^ _Nullable)(void))shouldCancel
+                               error:(NSError **)error {
     self = [super init];
     if (!self) return nil;
     atomic_init(&_bridgeFD, -1);
@@ -120,43 +140,48 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
     BOOL initialized = NO;
     if (error) *error = nil;
     @try {
+        if (shouldCancel && shouldCancel()) {
+            if (error) *error = VirtualErrorWithCode(RLVirtualAccessoryErrorCodeCancelled, @"Cancelled");
+            return nil;
+        }
         static void *framework;
         static dispatch_once_t once;
         dispatch_once(&once, ^{
             framework = dlopen("/System/Library/PrivateFrameworks/CoreAccessories.framework/CoreAccessories", RTLD_NOW | RTLD_LOCAL);
         });
         if (!framework) {
-            if (error) *error = VirtualErrorWithCode(RLVirtualErrorCodeIncompatible, RLVirtualLocalized(@"error.virtual.no_framework"));
+            if (error) *error = VirtualErrorWithCode(RLVirtualAccessoryErrorCodeIncompatible, RLVirtualLocalized(@"error.virtual.no_framework"));
             return nil;
         }
         Class cls = NSClassFromString(@"ACCTransportClient");
         if (!HasSignature(cls, @"sharedClient", @"@", @[])) {
-            if (error) *error = VirtualErrorWithCode(RLVirtualErrorCodeIncompatible, RLVirtualLocalized(@"error.virtual.no_client"));
+            if (error) *error = VirtualErrorWithCode(RLVirtualAccessoryErrorCodeIncompatible, RLVirtualLocalized(@"error.virtual.no_client"));
             return nil;
         }
         _client = ((id (*)(id, SEL))objc_msgSend)(cls, NSSelectorFromString(@"sharedClient"));
         if (!_client) {
-            if (error) *error = VirtualErrorWithCode(RLVirtualErrorCodeTransient, RLVirtualLocalized(@"error.virtual.no_client"));
+            if (error) *error = VirtualErrorWithCode(RLVirtualAccessoryErrorCodeTransient, RLVirtualLocalized(@"error.virtual.no_client"));
             return nil;
         }
+        NSString *boolType = @(@encode(BOOL));
         NSArray *signatures = @[
             @[@"createConnectionWithType:andIdentifier:", @"@", @[@"i", @"@"]],
             @[@"createEndpointWithTransportType:andProtocol:andIdentifier:andDataOutHandler:forConnectionWithUUID:publishConnection:",
-              @"@", @[@"i", @"i", @"@", @"@?", @"@", @"B"]],
-            @[@"publishConnectionWithUUID:", @"B", @[@"@"]],
-            @[@"processIncomingData:forEndpointWithUUID:", @"B", @[@"@", @"@"]],
-            @[@"destroyEndpointWithUUID:", @"B", @[@"@"]],
-            @[@"destroyConnectionWithUUID:", @"B", @[@"@"]],
+              @"@", @[@"i", @"i", @"@", @"@?", @"@", boolType]],
+            @[@"publishConnectionWithUUID:", boolType, @[@"@"]],
+            @[@"processIncomingData:forEndpointWithUUID:", boolType, @[@"@", @"@"]],
+            @[@"destroyEndpointWithUUID:", boolType, @[@"@"]],
+            @[@"destroyConnectionWithUUID:", boolType, @[@"@"]],
         ];
         for (NSArray *signature in signatures) {
             if (!HasSignature(_client, signature[0], signature[1], signature[2])) {
-                if (error) *error = VirtualErrorWithCode(RLVirtualErrorCodeIncompatible, [NSString stringWithFormat:RLVirtualLocalized(@"error.virtual.incompatible_abi"), signature[0]]);
+                if (error) *error = VirtualErrorWithCode(RLVirtualAccessoryErrorCodeIncompatible, [NSString stringWithFormat:RLVirtualLocalized(@"error.virtual.incompatible_abi"), signature[0]]);
                 return nil;
             }
         }
         int pair[2];
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
-            if (error) *error = VirtualError([NSString stringWithFormat:RLVirtualLocalized(@"error.virtual.socketpair"), strerror(errno)]);
+            if (error) *error = VirtualError([NSString stringWithFormat:RLVirtualLocalized(@"error.virtual.socketpair"), RLVirtualErrnoString(errno)]);
             return nil;
         }
         _socket = [[RLStreamSocket alloc] initWithFileDescriptor:pair[0]];
@@ -222,6 +247,10 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
         BOOL detectionConfirmed = NO;
         NSError *lastDetectionError = nil;
         for (int attempt = 1; attempt <= 3; attempt++) {
+            if (shouldCancel && shouldCancel()) {
+                lastDetectionError = VirtualErrorWithCode(RLVirtualAccessoryErrorCodeCancelled, @"Cancelled");
+                break;
+            }
             lastDetectionError = nil;
             // Send on attempt 1, allow a quiet extra wait on attempt 2 to avoid duplicate late echoes,
             // and resend once on attempt 3 if accessoryd never answered.
@@ -230,21 +259,27 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
                     break;
                 }
             }
-            BOOL timedOut = NO;
-            NSData *echo = [_socket readExactLength:detection.length timeout:1.2 timedOut:&timedOut error:&lastDetectionError];
-            if ([echo isEqualToData:detection]) {
-                detectionConfirmed = YES;
+            for (int slice = 0; slice < 4; slice++) {
+                if (shouldCancel && shouldCancel()) {
+                    lastDetectionError = VirtualErrorWithCode(RLVirtualAccessoryErrorCodeCancelled, @"Cancelled");
+                    break;
+                }
+                BOOL timedOut = NO;
+                NSData *echo = [_socket readExactLength:detection.length timeout:0.3 timedOut:&timedOut error:&lastDetectionError];
+                if ([echo isEqualToData:detection]) {
+                    detectionConfirmed = YES;
+                    break;
+                }
+                if (timedOut) {
+                    lastDetectionError = nil;
+                    continue;
+                }
+                if (echo != nil) {
+                    lastDetectionError = VirtualError(RLVirtualLocalized(@"error.virtual.no_detection"));
+                }
                 break;
             }
-            if (timedOut) {
-                lastDetectionError = nil;
-                continue;
-            }
-            if (echo != nil) {
-                lastDetectionError = VirtualError(RLVirtualLocalized(@"error.virtual.no_detection"));
-                break;
-            }
-            if (lastDetectionError) {
+            if (detectionConfirmed || lastDetectionError || (shouldCancel && shouldCancel())) {
                 break;
             }
         }
@@ -272,7 +307,14 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
 
 - (BOOL)forwardData:(NSData *)data {
     if (atomic_load(&_closed)) return NO;
-    BOOL accepted = [_client processIncomingData:data forEndpointWithUUID:_endpointUUID];
+    BOOL accepted = NO;
+    @try {
+        accepted = [_client processIncomingData:data forEndpointWithUUID:_endpointUUID];
+    } @catch (NSException *exception) {
+        [self emit:@"virtual_accessory_input_rejected" fields:@{@"detail": exception.reason ?: exception.name}];
+        [_socket close];
+        return NO;
+    }
     if (!accepted) {
         [self emit:@"virtual_accessory_input_rejected" fields:@{}];
         [_socket close];
@@ -291,7 +333,7 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
         NSUInteger offset = 0;
         double deadline = RLVirtualMonotonicNow() + 1.5;
         while (offset < data.length && !atomic_load(&_closed)) {
-            ssize_t count = send(fd, bytes + offset, data.length - offset, 0);
+            ssize_t count = send(fd, bytes + offset, data.length - offset, MSG_DONTWAIT);
             if (count > 0) {
                 offset += (NSUInteger)count;
                 continue;
@@ -381,7 +423,7 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
 
     if (fd >= 0) {
         dispatch_group_notify(pump, RLVirtualAccessoryLifecycleQueue(), teardownBlock);
-    } else {
+    } else if (hasCoreAccessoriesResources) {
         dispatch_async(RLVirtualAccessoryLifecycleQueue(), teardownBlock);
     }
 }

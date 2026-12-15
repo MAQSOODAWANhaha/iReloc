@@ -54,6 +54,7 @@ final class LocationSearchCompleter: NSObject, ObservableObject, MKLocalSearchCo
     private var debounceTask: Task<Void, Never>?
     private var photonTask: Task<Void, Never>?
     private var fallbackTask: Task<Void, Never>?
+    private var geocodeTask: Task<Void, Never>?
     private var fallbackSearch: MKLocalSearch?
     private var activeQuery = ""
     private var activeScope: PlaceSearchScope = .global
@@ -94,6 +95,8 @@ final class LocationSearchCompleter: NSObject, ObservableObject, MKLocalSearchCo
         photonTask?.cancel()
         photonTask = nil
         fallbackTask?.cancel()
+        geocodeTask?.cancel()
+        geocodeTask = nil
         fallbackSearch?.cancel()
         fallbackSearch = nil
 
@@ -125,6 +128,8 @@ final class LocationSearchCompleter: NSObject, ObservableObject, MKLocalSearchCo
         photonTask = nil
         fallbackTask?.cancel()
         fallbackTask = nil
+        geocodeTask?.cancel()
+        geocodeTask = nil
         fallbackSearch?.cancel()
         fallbackSearch = nil
         activeQuery = ""
@@ -209,7 +214,8 @@ final class LocationSearchCompleter: NSObject, ObservableObject, MKLocalSearchCo
                     }
                     self.publishMergedSuggestions()
                 } else if SearchQueryNormalizer.stripLeadingHouseNumber(effectiveQuery) != nil {
-                    Task { @MainActor [weak self] in
+                    self.geocodeTask?.cancel()
+                    self.geocodeTask = Task { @MainActor [weak self] in
                         let geocoded = await GlobalPlaceSearchService.geocodeAddress(effectiveQuery)
                         guard !Task.isCancelled,
                               let self,

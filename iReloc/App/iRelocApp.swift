@@ -74,5 +74,36 @@ struct ContentView: View {
         } message: {
             Text(chromeState.alertMessage ?? "")
         }
+        .alert(
+            externalActionAlertTitle,
+            isPresented: Binding(
+                get: { chromeState.pendingExternalAction != nil },
+                set: { if !$0 { viewModel.cancelPendingExternalAction() } }
+            ),
+            presenting: chromeState.pendingExternalAction
+        ) { _ in
+            Button(L10n.tr("external.confirm.allow")) {
+                viewModel.confirmPendingExternalAction()
+            }
+            Button(L10n.tr("common.cancel"), role: .cancel) {
+                viewModel.cancelPendingExternalAction()
+            }
+        } message: { action in
+            switch action {
+            case .urlCommand(_, let summary):
+                Text(summary)
+            case .incomingFile(_, let fileName):
+                Text(L10n.format("external.confirm.file_import", fileName))
+            }
+        }
+    }
+
+    private var externalActionAlertTitle: String {
+        switch chromeState.pendingExternalAction {
+        case .incomingFile:
+            return L10n.tr("external.confirm.file_title")
+        case .urlCommand, .none:
+            return L10n.tr("external.confirm.url_title")
+        }
     }
 }

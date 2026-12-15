@@ -52,8 +52,8 @@ public struct iRelocBackupArchive: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.schema = try c.decodeIfPresent(String.self, forKey: .schema) ?? Self.currentSchema
-        self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion
+        self.schema = try c.decode(String.self, forKey: .schema)
+        self.version = try c.decode(Int.self, forKey: .version)
         self.exportedAt = try c.decodeIfPresent(Date.self, forKey: .exportedAt) ?? Date()
         self.favorites = try c.decodeIfPresent([FavoriteLocation].self, forKey: .favorites) ?? []
         self.savedRoutes = try c.decodeIfPresent([SavedRoute].self, forKey: .savedRoutes) ?? []
@@ -69,6 +69,38 @@ public struct iRelocBackupImportSummary: Equatable, Sendable {
 
 public enum iRelocBackupCodec {
     public static let maxImportBytes = 20 * 1024 * 1024 // 20 MB
+    public static let maxFavoritesCount = 2_000
+    public static let maxRoutesCount = 500
+    public static let maxRouteVertices = 2_000
+    public static let maxTextLength = 512
+
+    private static func cleanBoundedText(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return String(trimmed.prefix(maxTextLength))
+    }
+
+    private static func simplifyPoints(_ points: [RoutePoint], maxVertices: Int) -> [RoutePoint] {
+        guard points.count > maxVertices else { return points }
+        var tol = 4.0
+        var simplified = points
+        for _ in 0..<6 {
+            simplified = RouteGeometry.rdp(simplified, epsilonMeters: tol)
+            if simplified.count <= maxVertices {
+                return simplified
+            }
+            tol *= 1.8
+        }
+        let step = Double(simplified.count - 1) / Double(maxVertices - 1)
+        var out: [RoutePoint] = []
+        out.reserveCapacity(maxVertices)
+        for i in 0..<(maxVertices - 1) {
+            out.append(simplified[Int((Double(i) * step).rounded())])
+        }
+        out.append(simplified[simplified.count - 1])
+        return out
+    }
 
     public static func encode(
         favorites: [FavoriteLocation],
@@ -113,9 +145,8 @@ public enum iRelocBackupCodec {
             throw iRelocBackupError.invalidFormat("Unsupported backup version: \(raw.version)")
         }
 
-        let validFavorites: [FavoriteLocation] = raw.favorites.compactMap { fav in
-            let name = fav.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty,
+        let validFavorites: [FavoriteLocation] = raw.favorites.prefix(maxFavoritesCount).compactMap { fav in
+            guard let name = cleanBoundedText(fav.name),
                   fav.latitude.isFinite, fav.longitude.isFinite,
                   (-90.0...90.0).contains(fav.latitude),
                   (-180.0...180.0).contains(fav.longitude) else {
@@ -125,18 +156,18 @@ public enum iRelocBackupCodec {
             return FavoriteLocation(
                 id: fav.id,
                 name: name,
-                subtitle: fav.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-                group: fav.group,
-                note: fav.note,
+                subtitle: cleanBoundedText(fav.subtitle),
+                group: cleanBoundedText(fav.group),
+                note: cleanBoundedText(fav.note),
                 latitude: fav.latitude,
                 longitude: fav.longitude,
                 altitude: alt
             )
         }
 
-        let validRoutes: [SavedRoute] = raw.savedRoutes.compactMap { route in
-            let name = route.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanPoints: [RoutePoint] = route.points.compactMap { pt in
+        let validRoutes: [SavedRoute] = raw.savedRoutes.prefix(maxRoutesCount).compactMap { route in
+            guard let name = cleanBoundedText(route.name) else { return nil }
+            let rawCleanPoints: [RoutePoint] = route.points.compactMap { pt in
                 guard pt.latitude.isFinite, pt.longitude.isFinite,
                       (-90.0...90.0).contains(pt.latitude),
                       (-180.0...180.0).contains(pt.longitude) else {
@@ -145,8 +176,9 @@ public enum iRelocBackupCodec {
                 let alt = pt.altitude.isFinite ? min(50_000.0, max(-500.0, pt.altitude)) : 10.0
                 return RoutePoint(latitude: pt.latitude, longitude: pt.longitude, altitude: alt)
             }
-            guard !name.isEmpty, cleanPoints.count >= 2 else { return nil }
-            let cleanWaypoints: [RouteWaypoint] = route.waypoints.compactMap { wp in
+            guard rawCleanPoints.count >= 2 else { return nil }
+            let cleanPoints = simplifyPoints(rawCleanPoints, maxVertices: maxRouteVertices)
+            let cleanWaypoints: [RouteWaypoint] = route.waypoints.prefix(128).compactMap { wp in
                 guard wp.latitude.isFinite, wp.longitude.isFinite,
                       (-90.0...90.0).contains(wp.latitude),
                       (-180.0...180.0).contains(wp.longitude) else {
@@ -155,7 +187,7 @@ public enum iRelocBackupCodec {
                 let alt = wp.altitude.isFinite ? min(50_000.0, max(-500.0, wp.altitude)) : 10.0
                 return RouteWaypoint(
                     id: wp.id,
-                    name: wp.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                    name: cleanBoundedText(wp.name) ?? "",
                     latitude: wp.latitude,
                     longitude: wp.longitude,
                     altitude: alt

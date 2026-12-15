@@ -14,11 +14,26 @@ public enum InjectionPhase: Equatable, Sendable {
     case activeConfirmed
 }
 
+public enum PendingExternalAction: Identifiable, Equatable {
+    case urlCommand(url: URL, summary: String)
+    case incomingFile(url: URL, fileName: String)
+
+    public var id: String {
+        switch self {
+        case .urlCommand(let url, _):
+            return "url:\(url.absoluteString)"
+        case .incomingFile(let url, _):
+            return "file:\(url.resolvingSymlinksInPath().standardizedFileURL.path)"
+        }
+    }
+}
+
 @MainActor
 public final class AppChromeState: ObservableObject {
     @Published public var appLanguage: AppLanguage
     @Published public var appearanceMode: AppAppearanceMode
     @Published public var alertMessage: String?
+    @Published public var pendingExternalAction: PendingExternalAction?
 
     public init(appLanguage: AppLanguage, appearanceMode: AppAppearanceMode) {
         self.appLanguage = appLanguage
@@ -50,6 +65,7 @@ public final class iRelocViewModel: ObservableObject {
     public let coreLocation = LiveCoreLocationMonitor()
     public let chromeState: AppChromeState
     public let logStore = ProtocolLogStore()
+    public let telemetryStore = LiveSessionTelemetryStore()
     private let keepAlive = BackgroundKeepAlive()
     private let geocoder = CLGeocoder()
     private var cancellables = Set<AnyCancellable>()
@@ -266,7 +282,11 @@ public final class iRelocViewModel: ObservableObject {
         }
     }
     @Published public var routeStartProgress: Double = 0.0
-    @Published public var trajectoryProgress: TrajectoryProgress?
+    @Published public private(set) var routeRevision: UInt64 = 0
+    public var trajectoryProgress: TrajectoryProgress? {
+        get { telemetryStore.trajectoryProgress }
+        set { telemetryStore.trajectoryProgress = newValue }
+    }
     @Published public var isRouteSessionActive = false
 
     // MARK: - Joystick (Free-Roam) Simulation State
@@ -278,15 +298,31 @@ public final class iRelocViewModel: ObservableObject {
     }
     @Published public var joystickCruiseLocked = false
     @Published public var isJoystickSessionActive = false
-    @Published public var joystickProgress: JoystickProgress?
+    public var joystickProgress: JoystickProgress? {
+        get { telemetryStore.joystickProgress }
+        set { telemetryStore.joystickProgress = newValue }
+    }
 
     // MARK: - Altitude Resolution
     @Published public var isResolvingAltitude = false
 
-    // MARK: - Session & Diagnostics
-    @Published public var snapshot = SessionSnapshot()
-    @Published public var injectionPhase: InjectionPhase = .idle
-    @Published public var isAccessoryLocationConfirmed = false
+    // MARK: - Session & Diagnostics (Forwarded to LiveSessionTelemetryStore)
+    public var snapshot: SessionSnapshot {
+        get { telemetryStore.snapshot }
+        set { telemetryStore.snapshot = newValue }
+    }
+    public var injectionPhase: InjectionPhase {
+        get { telemetryStore.injectionPhase }
+        set { telemetryStore.injectionPhase = newValue }
+    }
+    public var isAccessoryLocationConfirmed: Bool {
+        get { telemetryStore.isAccessoryLocationConfirmed }
+        set { telemetryStore.isAccessoryLocationConfirmed = newValue }
+    }
+    public var isStoppingSession: Bool {
+        get { telemetryStore.isStoppingSession }
+        set { telemetryStore.isStoppingSession = newValue }
+    }
     @Published public var needsLocationServiceRefresh = false
     @Published public var isLocationRefreshGuideActive = false
     @Published public var isRestoringRealLocation = false
@@ -321,6 +357,9 @@ public final class iRelocViewModel: ObservableObject {
     private var suppressRouteReplan = false
     private var speedPersistTask: Task<Void, Never>?
     private var incomingURLTask: Task<Void, Never>?
+    private var pendingStopTask: Task<Void, Never>?
+    private var inFlightImportPaths = Set<String>()
+    private var pendingExternalQueue: [PendingExternalAction] = []
     private var subscriptionPulseTask: Task<Void, Never>?
     private var lockWatchdogTask: Task<Void, Never>?
     private var postRefreshRecoveryTask: Task<Void, Never>?
@@ -657,6 +696,7 @@ public final class iRelocViewModel: ObservableObject {
     private func rebuildCachedRouteMapCoordinates() {
         cachedRouteMapPolyline = plannedRoutePoints.map { toMapCoordinate($0.coordinate) }
         cachedRouteMapWaypoints = routeWaypoints.map { toMapCoordinate($0.coordinate) }
+        routeRevision &+= 1
     }
 
     public var activeMapCoordinate: CLLocationCoordinate2D {
@@ -1257,23 +1297,6 @@ public final class iRelocViewModel: ObservableObject {
 
     // MARK: - GPX Import & Export
 
-    /// Imports a `.gpx` file (track, route, or waypoint) into iReloc without overwriting coordinates via road routing.
-    @discardableResult
-    public func importGPXFile(from url: URL) -> Bool {
-        defer { cleanupImportedCopyIfOwned(url) }
-        guard !isRouteSessionActive && !isJoystickSessionActive else {
-            alertMessage = L10n.tr("gpx.error.stop_session_first")
-            return false
-        }
-        do {
-            let result = try GPXCodec.parse(fileURL: url, defaultAltitude: inspectedLocation.altitude)
-            return applyParsedGPXResult(result)
-        } catch {
-            alertMessage = error.localizedDescription
-            return false
-        }
-    }
-
     @discardableResult
     public func importGPXFileAsync(from url: URL) async -> Bool {
         defer { cleanupImportedCopyIfOwned(url) }
@@ -1439,19 +1462,6 @@ public final class iRelocViewModel: ObservableObject {
         }
     }
 
-    /// Imports a iReloc JSON backup archive, merging favorites and routes non-destructively without duplicates.
-    @discardableResult
-    public func importBackupArchive(from url: URL) -> iRelocBackupImportSummary? {
-        defer { cleanupImportedCopyIfOwned(url) }
-        do {
-            let archive = try iRelocBackupCodec.decode(fileURL: url)
-            return applyBackupArchive(archive)
-        } catch {
-            alertMessage = error.localizedDescription
-            return nil
-        }
-    }
-
     @discardableResult
     public func importBackupArchiveAsync(from url: URL) async -> iRelocBackupImportSummary? {
         defer { cleanupImportedCopyIfOwned(url) }
@@ -1538,22 +1548,6 @@ public final class iRelocViewModel: ObservableObject {
         return summary
     }
 
-    /// Auto-dispatches an imported file URL to JSON backup restore or GPX import based on extension and content sniffing.
-    @discardableResult
-    public func importDataFile(from url: URL) -> Bool {
-        let ext = url.pathExtension.lowercased()
-        if ext == "json" {
-            return importBackupArchive(from: url) != nil
-        }
-        if ext == "gpx" {
-            return importGPXFile(from: url)
-        }
-        if Self.looksLikeJSONFile(url) {
-            return importBackupArchive(from: url) != nil
-        }
-        return importGPXFile(from: url)
-    }
-
     @discardableResult
     public func importDataFileAsync(from url: URL) async -> Bool {
         let ext = url.pathExtension.lowercased()
@@ -1572,8 +1566,8 @@ public final class iRelocViewModel: ObservableObject {
         return await importGPXFileAsync(from: url)
     }
 
-    /// Imports any pending files that iOS copied into `Documents/Inbox` (e.g. via Share Sheet / "Open in iReloc")
-    /// including cold launches before SwiftUI attaches `.onOpenURL`.
+    /// Queues any pending files that iOS copied into `Documents/Inbox` (e.g. via Share Sheet / "Open in iReloc")
+    /// through the user-confirmed import flow, deduplicating against `.onOpenURL`.
     public func processPendingInboxFiles() {
         let fm = FileManager.default
         guard let docsDir = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
@@ -1592,18 +1586,72 @@ public final class iRelocViewModel: ObservableObject {
                 let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 return da < db
             }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            for fileURL in files {
-                await self.importIncomingFileAsync(from: fileURL)
-            }
+        for fileURL in files {
+            enqueueIncomingFileConfirmation(from: fileURL)
+        }
+    }
+
+    private func canonicalImportPath(for url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private func enqueueIncomingFileConfirmation(from url: URL) {
+        let stdPath = canonicalImportPath(for: url)
+        guard !inFlightImportPaths.contains(stdPath) else { return }
+        if isOwnedInboxOrStagingFile(url) && !FileManager.default.fileExists(atPath: url.path) {
+            return
+        }
+        let action = PendingExternalAction.incomingFile(url: url, fileName: url.lastPathComponent)
+        enqueueExternalAction(action)
+    }
+
+    private func enqueueExternalAction(_ action: PendingExternalAction) {
+        if chromeState.pendingExternalAction?.id == action.id ||
+            pendingExternalQueue.contains(where: { $0.id == action.id }) {
+            return
+        }
+        if chromeState.pendingExternalAction == nil {
+            chromeState.pendingExternalAction = action
+        } else {
+            pendingExternalQueue.append(action)
+        }
+    }
+
+    public func confirmPendingExternalAction() {
+        guard let action = chromeState.pendingExternalAction else { return }
+        advancePendingExternalActionQueue()
+        switch action {
+        case .incomingFile(let url, _):
+            importIncomingFile(from: url)
+        case .urlCommand(let url, _):
+            executeConfirmedIncomingURL(url)
+        }
+    }
+
+    public func cancelPendingExternalAction() {
+        guard let action = chromeState.pendingExternalAction else { return }
+        advancePendingExternalActionQueue()
+        if case .incomingFile(let url, _) = action {
+            cleanupImportedCopyIfOwned(url)
+        }
+    }
+
+    private func advancePendingExternalActionQueue() {
+        if pendingExternalQueue.isEmpty {
+            chromeState.pendingExternalAction = nil
+        } else {
+            chromeState.pendingExternalAction = pendingExternalQueue.removeFirst()
         }
     }
 
     private func importIncomingFileAsync(from url: URL) async {
+        let stdPath = canonicalImportPath(for: url)
+        guard !inFlightImportPaths.contains(stdPath) else { return }
         if isOwnedInboxOrStagingFile(url) && !FileManager.default.fileExists(atPath: url.path) {
             return
         }
+        inFlightImportPaths.insert(stdPath)
+        defer { inFlightImportPaths.remove(stdPath) }
         if await importDataFileAsync(from: url) {
             iRelocTheme.hapticSuccess()
         }
@@ -1792,10 +1840,7 @@ public final class iRelocViewModel: ObservableObject {
                 }
             }
 
-            var resolved = await self.fetchElevationWithOpenMeteo(latitude: lat, longitude: lon)
-            if resolved == nil && !Task.isCancelled {
-                resolved = await self.fetchElevationWithOpenTopoData(latitude: lat, longitude: lon)
-            }
+            let resolved = await ElevationService.fetchSingleElevation(latitude: lat, longitude: lon)
             guard !Task.isCancelled, self.elevationGeneration == gen, let altitude = resolved else { return }
             let rounded = (min(50_000.0, max(-500.0, altitude)) * 10.0).rounded() / 10.0
             self.applyResolvedAltitude(rounded, forLatitude: lat, longitude: lon)
@@ -1824,57 +1869,6 @@ public final class iRelocViewModel: ObservableObject {
         }
     }
 
-    private func fetchElevationWithOpenMeteo(latitude: Double, longitude: Double) async -> Double? {
-        let latStr = String(format: "%.6f", latitude)
-        let lonStr = String(format: "%.6f", longitude)
-        guard let url = URL(string: "https://api.open-meteo.com/v1/elevation?latitude=\(latStr)&longitude=\(lonStr)") else {
-            return nil
-        }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 3.0
-        req.setValue("iReloc/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let values = json["elevation"] as? [NSNumber],
-                  let first = values.first else {
-                return nil
-            }
-            let alt = first.doubleValue
-            return alt.isFinite ? alt : nil
-        } catch {
-            return nil
-        }
-    }
-
-    private func fetchElevationWithOpenTopoData(latitude: Double, longitude: Double) async -> Double? {
-        let latStr = String(format: "%.6f", latitude)
-        let lonStr = String(format: "%.6f", longitude)
-        guard let url = URL(string: "https://api.opentopodata.org/v1/aster30m?locations=\(latStr),\(lonStr)") else {
-            return nil
-        }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 3.0
-        req.setValue("iReloc/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let results = json["results"] as? [[String: Any]],
-                  let first = results.first,
-                  let elev = first["elevation"] as? NSNumber else {
-                return nil
-            }
-            let alt = elev.doubleValue
-            return alt.isFinite ? alt : nil
-        } catch {
-            return nil
-        }
-    }
-
     private func reverseGeocode(wgsLocation: TargetLocation) {
         geocoder.cancelGeocode()
         geocodeTask?.cancel()
@@ -1894,8 +1888,13 @@ public final class iRelocViewModel: ObservableObject {
             }
             guard !Task.isCancelled, self.geocodeGeneration == gen else { return }
 
-            // 2. Fallback to free keyless OpenStreetMap Nominatim (pure WGS-84, street-level detail).
-            if let resolved = await self.reverseGeocodeWithNominatim(wgsLocation: wgsLocation) {
+            // 2. Fallback to shared rate-limited OSM Nominatim + BigDataCloud reverse geocoder.
+            if let resolved = await ReverseGeocodingService.reverseGeocodeFallback(
+                latitude: wgsLocation.latitude,
+                longitude: wgsLocation.longitude,
+                acceptLanguage: L10n.nominatimAcceptLanguage,
+                bigDataCloudLanguage: L10n.bigDataCloudLanguage
+            ) {
                 guard !Task.isCancelled, self.geocodeGeneration == gen else { return }
                 self.selectedPlaceName = resolved.title
                 self.selectedPlaceAddress = resolved.address
@@ -1903,16 +1902,7 @@ public final class iRelocViewModel: ObservableObject {
             }
             guard !Task.isCancelled, self.geocodeGeneration == gen else { return }
 
-            // 3. Fallback to free keyless BigDataCloud reverse geocoder (CDN-backed, works reliably in China & globally).
-            if let resolved = await self.reverseGeocodeWithBigDataCloud(wgsLocation: wgsLocation) {
-                guard !Task.isCancelled, self.geocodeGeneration == gen else { return }
-                self.selectedPlaceName = resolved.title
-                self.selectedPlaceAddress = resolved.address
-                return
-            }
-            guard !Task.isCancelled, self.geocodeGeneration == gen else { return }
-
-            // 4. Final fallback: never leave geocoding placeholder stuck on screen.
+            // 3. Final fallback: never leave geocoding placeholder stuck on screen.
             self.selectedPlaceName = coordText
             self.selectedPlaceAddress = L10n.tr("map.wgs84_coord")
         }
@@ -1971,111 +1961,6 @@ public final class iRelocViewModel: ObservableObject {
         }
     }
 
-    private static func cleanGeocodeComponent(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        // OSM Nominatim occasionally returns semicolon-delimited multi-script variants.
-        let primary = raw
-            .split(separator: ";")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty })
-        return primary
-    }
-
-    private func reverseGeocodeWithNominatim(
-        wgsLocation: TargetLocation
-    ) async -> (title: String, address: String)? {
-        let latStr = String(format: "%.6f", wgsLocation.latitude)
-        let lonStr = String(format: "%.6f", wgsLocation.longitude)
-        let acceptLang = L10n.nominatimAcceptLanguage
-        guard let url = URL(string: "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=\(latStr)&lon=\(lonStr)&zoom=18&addressdetails=1&accept-language=\(acceptLang)") else {
-            return nil
-        }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 3.0
-        req.setValue("iReloc/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return nil
-            }
-            let addrDict = json["address"] as? [String: Any] ?? [:]
-            let name = Self.cleanGeocodeComponent(json["name"] as? String)
-                ?? Self.cleanGeocodeComponent(addrDict["road"] as? String)
-                ?? Self.cleanGeocodeComponent(addrDict["neighbourhood"] as? String)
-                ?? Self.cleanGeocodeComponent(addrDict["suburb"] as? String)
-                ?? Self.cleanGeocodeComponent(addrDict["city"] as? String)
-                ?? Self.cleanGeocodeComponent(addrDict["town"] as? String)
-                ?? Self.cleanGeocodeComponent(addrDict["county"] as? String)
-                ?? Self.cleanGeocodeComponent(addrDict["state"] as? String)
-
-            let rawDisplay = (json["display_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayName = rawDisplay.map { text in
-                text.split(separator: ",")
-                    .compactMap { Self.cleanGeocodeComponent(String($0)) }
-                    .joined(separator: ", ")
-            }
-            let parts = [
-                addrDict["country"] as? String,
-                addrDict["state"] as? String,
-                (addrDict["city"] as? String) ?? (addrDict["town"] as? String) ?? (addrDict["county"] as? String),
-                (addrDict["suburb"] as? String) ?? (addrDict["neighbourhood"] as? String),
-                addrDict["road"] as? String,
-                addrDict["house_number"] as? String,
-            ].compactMap { Self.cleanGeocodeComponent($0) }.reduce(into: [String]()) { acc, item in
-                if !acc.contains(item) { acc.append(item) }
-            }
-
-            let resolvedTitle = name ?? displayName ?? String(format: "%.5f, %.5f", wgsLocation.latitude, wgsLocation.longitude)
-            let resolvedAddress = !parts.isEmpty
-                ? parts.joined(separator: " ")
-                : (displayName ?? String(format: "%.5f, %.5f", wgsLocation.latitude, wgsLocation.longitude))
-            return (resolvedTitle, resolvedAddress)
-        } catch {
-            return nil
-        }
-    }
-
-    private func reverseGeocodeWithBigDataCloud(
-        wgsLocation: TargetLocation
-    ) async -> (title: String, address: String)? {
-        let latStr = String(format: "%.6f", wgsLocation.latitude)
-        let lonStr = String(format: "%.6f", wgsLocation.longitude)
-        let lang = L10n.bigDataCloudLanguage
-        guard let url = URL(string: "https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=\(latStr)&longitude=\(lonStr)&localityLanguage=\(lang)") else {
-            return nil
-        }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 3.0
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return nil
-            }
-            let country = json["countryName"] as? String
-            let subdivision = json["principalSubdivision"] as? String
-            let city = json["city"] as? String
-            let locality = json["locality"] as? String
-
-            let parts = [country, subdivision, city, locality]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .reduce(into: [String]()) { acc, item in
-                    if !item.isEmpty && !acc.contains(item) { acc.append(item) }
-                }
-            guard !parts.isEmpty else { return nil }
-            let title = locality.flatMap { $0.isEmpty ? nil : $0 }
-                ?? city.flatMap { $0.isEmpty ? nil : $0 }
-                ?? subdivision.flatMap { $0.isEmpty ? nil : $0 }
-                ?? parts.last!
-            return (title, parts.joined(separator: " "))
-        } catch {
-            return nil
-        }
-    }
-
     // MARK: - Live Coordinate Sync
 
     private func pushLocationToSession() {
@@ -2112,7 +1997,7 @@ public final class iRelocViewModel: ObservableObject {
     // MARK: - Session Readiness
 
     public var canStartSession: Bool {
-        !isIntegrityCompromised && mfiSigner != nil && !snapshot.isRunning
+        !isIntegrityCompromised && mfiSigner != nil && !snapshot.isRunning && !isStoppingSession
     }
 
     // MARK: - Location Injection Session
@@ -2230,7 +2115,7 @@ public final class iRelocViewModel: ObservableObject {
         joystickDriver: JoystickDriver?,
         durationOverrideSeconds: TimeInterval? = nil
     ) {
-        guard !snapshot.isRunning else { return }
+        guard !snapshot.isRunning && !isStoppingSession else { return }
         guard refreshIntegrityState() else {
             isRouteSessionActive = false
             trajectoryProgress = nil
@@ -2343,7 +2228,11 @@ public final class iRelocViewModel: ObservableObject {
                                 self.interruptedSession = self.store.loadInterruptedSession()
                             }
                             if !self.isRestoringRealLocation {
-                                self.coreLocation.stop()
+                                if snap.lastError == nil {
+                                    self.beginRealLocationRecovery()
+                                } else {
+                                    self.coreLocation.stop()
+                                }
                             }
                             self.isAccessoryLocationConfirmed = false
                             self.needsLocationServiceRefresh = false
@@ -2439,6 +2328,7 @@ public final class iRelocViewModel: ObservableObject {
 
     public func stopAndRestore() {
         cancelTriggerTasks()
+        pendingStopTask?.cancel()
         let activeSession = session
         session = nil
         pendingBackgroundSnapshot = nil
@@ -2449,7 +2339,13 @@ public final class iRelocViewModel: ObservableObject {
         isJoystickSessionActive = false
         joystickProgress = nil
         joystickCruiseLocked = false
-        activeSession?.stop()
+        if let activeSession {
+            isStoppingSession = true
+            pendingStopTask = Task { @MainActor [weak self] in
+                await activeSession.stopAndWait()
+                self?.isStoppingSession = false
+            }
+        }
         keepAlive.stop()
         coreLocation.setExternalFeedActive(false)
         snapshot.isRunning = false
@@ -3284,24 +3180,53 @@ public final class iRelocViewModel: ObservableObject {
         iRelocAppShortcuts.updateAppShortcutParameters()
     }
 
-    public func saveCurrentAsFavorite(name: String, group: String? = nil, note: String? = nil) {
+    public func addFavorite(
+        name: String,
+        subtitle: String? = nil,
+        group: String? = nil,
+        note: String? = nil,
+        location: TargetLocation
+    ) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let loc = inspectedLocation
+        guard !trimmed.isEmpty,
+              location.latitude.isFinite, location.longitude.isFinite,
+              (-90.0...90.0).contains(location.latitude),
+              (-180.0...180.0).contains(location.longitude) else {
+            return
+        }
+        let cleanAlt = location.altitude.isFinite ? min(50_000.0, max(-500.0, location.altitude)) : 10.0
+        let cleanSub = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanGrp = group?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let existingIdx = favorites.firstIndex(where: {
+            abs($0.latitude - location.latitude) < 1e-4 && abs($0.longitude - location.longitude) < 1e-4
+        }) {
+            favorites.remove(at: existingIdx)
+        }
         favorites.insert(
             FavoriteLocation(
                 name: trimmed,
-                subtitle: selectedPlaceAddress,
-                group: group,
-                note: note,
-                latitude: loc.latitude,
-                longitude: loc.longitude,
-                altitude: loc.altitude
+                subtitle: (cleanSub?.isEmpty == false) ? cleanSub : nil,
+                group: (cleanGrp?.isEmpty == false) ? cleanGrp : nil,
+                note: (cleanNote?.isEmpty == false) ? cleanNote : nil,
+                latitude: location.latitude,
+                longitude: location.longitude,
+                altitude: cleanAlt
             ),
             at: 0
         )
         store.saveFavorites(favorites)
         iRelocAppShortcuts.updateAppShortcutParameters()
+    }
+
+    public func saveCurrentAsFavorite(name: String, group: String? = nil, note: String? = nil) {
+        addFavorite(
+            name: name,
+            subtitle: selectedPlaceAddress,
+            group: group,
+            note: note,
+            location: inspectedLocation
+        )
     }
 
     public func updateFavorite(
@@ -3425,10 +3350,17 @@ public final class iRelocViewModel: ObservableObject {
         mfiSigner != nil
     }
 
-    /// Tears down an active session cleanly without launching real-GPS recovery so a Shortcut
-    /// can immediately switch from a route/joystick session to a fixed favorite or another route.
+    /// Tears down an active session cleanly and awaits complete transport release before
+    /// starting a replacement session (prevents concurrent endpoint overlap).
     private func stopSessionForImmediateSwitch() async {
-        guard snapshot.isRunning else { return }
+        pendingStopTask?.cancel()
+        if isStoppingSession {
+            // Wait if an earlier stopAndRestore() is still draining.
+            for _ in 0..<25 where isStoppingSession {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        guard snapshot.isRunning || session != nil else { return }
         cancelTriggerTasks()
         if isLocationRefreshGuideActive || isRestoreRefreshGuideActive {
             isLocationRefreshGuideActive = false
@@ -3445,7 +3377,6 @@ public final class iRelocViewModel: ObservableObject {
         isJoystickSessionActive = false
         joystickProgress = nil
         joystickCruiseLocked = false
-        activeSession?.stop()
         keepAlive.stop()
         coreLocation.setExternalFeedActive(false)
         snapshot.isRunning = false
@@ -3455,7 +3386,11 @@ public final class iRelocViewModel: ObservableObject {
         resetDeadReckoningTracker()
         needsLocationServiceRefresh = false
         injectionPhase = .idle
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        if let activeSession {
+            isStoppingSession = true
+            await activeSession.stopAndWait()
+            isStoppingSession = false
+        }
     }
 
     /// Starts fixed-pin location injection (or live-updates coordinates if fixed mode is already active).
@@ -3556,11 +3491,44 @@ public final class iRelocViewModel: ObservableObject {
     /// - `ireloc://refresh`
     public func handleIncomingURL(_ url: URL) {
         if url.isFileURL {
-            Task { @MainActor [weak self] in
-                self?.importIncomingFile(from: url)
-            }
+            enqueueIncomingFileConfirmation(from: url)
             return
         }
+        guard url.scheme?.lowercased() == "ireloc" else { return }
+        let action = (url.host ?? "").lowercased()
+        let allowedActions: Set<String> = ["start", "stop", "route", "favorite", "refresh"]
+        guard allowedActions.contains(action) else { return }
+
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let queryItems = components?.queryItems ?? []
+        func param(_ key: String) -> String? {
+            queryItems.first(where: { $0.name.lowercased() == key })?.value
+        }
+
+        let summary: String
+        switch action {
+        case "stop":
+            summary = L10n.tr("external.confirm.url_stop")
+        case "refresh":
+            summary = L10n.tr("external.confirm.url_refresh")
+        case "start":
+            let label = param("name")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let coord = "\(param("lat") ?? "?"), \(param("lon") ?? "?")"
+            let targetDesc = (label?.isEmpty == false) ? "\(label!) (\(coord))" : coord
+            summary = L10n.format("external.confirm.url_start", targetDesc)
+        case "route":
+            let targetDesc = param("name") ?? param("id") ?? L10n.tr("route.saved.default_name")
+            summary = L10n.format("external.confirm.url_route", targetDesc)
+        case "favorite":
+            let targetDesc = param("name") ?? param("id") ?? L10n.tr("places.tab.favorites")
+            summary = L10n.format("external.confirm.url_favorite", targetDesc)
+        default:
+            return
+        }
+        enqueueExternalAction(.urlCommand(url: url, summary: summary))
+    }
+
+    private func executeConfirmedIncomingURL(_ url: URL) {
         guard url.scheme?.lowercased() == "ireloc" else { return }
         let action = (url.host ?? "").lowercased()
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)

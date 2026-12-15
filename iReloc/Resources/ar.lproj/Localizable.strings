@@ -325,7 +325,7 @@
 "error.virtual.no_framework" = "تعذّر تحميل CoreAccessories على إصدار iOS هذا.";
 "error.virtual.no_client" = "لم يُعثر على ACCTransportClient متوافق مع إصدار iOS هذا.";
 "error.virtual.incompatible_abi" = "واجهة الإكسسوار الافتراضي غير متوافقة: %@";
-"error.virtual.socketpair" = "فشل socketpair الإكسسوار الافتراضي: %s";
+"error.virtual.socketpair" = "فشل socketpair الإكسسوار الافتراضي: %@";
 "error.virtual.create_conn" = "رفض النظام إنشاء اتصال الإكسسوار الافتراضي. تحقق من سجلات البروتوكول.";
 "error.virtual.create_endpoint" = "رفض النظام إنشاء أو نشر نقطة iAP2 الافتراضية.";
 "error.virtual.no_detection" = "لم تُعِد نقطة النهاية الافتراضية استجابة اكتشاف iAP2.";
@@ -526,3 +526,24 @@
 "settings.update.error_title" = "فشل التحقق من التحديثات";
 "settings.update.no_release" = "لم يتم نشر أي إصدار بعد.";
 "settings.update.open_releases" = "فتح صفحة الإصدارات";
+
+"route.saved.default_name" = "مسار محفوظ";
+
+"external.confirm.url_title" = "تأكيد إجراء الرابط الخارجي";
+"external.confirm.file_title" = "تأكيد استيراد الملف";
+"external.confirm.allow" = "تأكيد";
+"external.confirm.file_import" = "هل تريد استيراد الملف الخارجي \"%@\" إلى iReloc؟";
+"external.confirm.url_start" = "هل تريد التبديل إلى الموقع \"%@\"؟";
+"external.confirm.url_route" = "هل تريد تحميل المسار المحفوظ \"%@\"؟";
+"external.confirm.url_favorite" = "هل تريد إضافة \"%@\" إلى المفضلة؟";
+"external.confirm.url_stop" = "هل تريد إيقاف جلسة الموقع النشطة؟";
+"external.confirm.url_refresh" = "هل تريد فتح دليل تحديث خدمات الموقع؟";
+
+"accessibility.decrease_interval" = "تقليل الفاصل الزمني للتحديث";
+"accessibility.increase_interval" = "زيادة الفاصل الزمني للتحديث";
+"accessibility.decrease_speed" = "تقليل السرعة";
+"accessibility.increase_speed" = "زيادة السرعة";
+"accessibility.move_up" = "نقل نقطة المرور للأعلى";
+"accessibility.move_down" = "نقل نقطة المرور للأسفل";
+"accessibility.undo" = "تراجع";
+"accessibility.save_route" = "حفظ المسار";

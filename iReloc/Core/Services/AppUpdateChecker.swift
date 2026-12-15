@@ -11,7 +11,7 @@ enum AppUpdateCheckResult: Equatable, Sendable {
 }
 
 struct AppReleaseInfo: Identifiable, Equatable, Sendable {
-    let id = UUID()
+    var id: String { version }
     let version: String
     let title: String?
     let body: String
@@ -20,16 +20,10 @@ struct AppReleaseInfo: Identifiable, Equatable, Sendable {
     let fileSizeBytes: Int64?
 
     private static let isoDateParser = ISO8601DateFormatter()
-    private static let mediumDateFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateStyle = .medium
-        df.timeStyle = .none
-        return df
-    }()
 
     var formattedPublishedDate: String? {
         guard let publishedAt, let date = Self.isoDateParser.date(from: publishedAt) else { return nil }
-        return Self.mediumDateFormatter.string(from: date)
+        return date.formatted(date: .abbreviated, time: .omitted)
     }
 
     var formattedFileSize: String? {
@@ -125,7 +119,7 @@ final class AppUpdateChecker: ObservableObject {
             let ipaSize = decoded.assets?
                 .first(where: { $0.name.lowercased().hasSuffix(".ipa") })?
                 .size
-            let pageURL = URL(string: decoded.htmlURL) ?? Self.githubReleasesPageURL
+            let pageURL = Self.validatedReleasePageURL(from: decoded.htmlURL)
             let trimmedTitle = decoded.name?.trimmingCharacters(in: .whitespacesAndNewlines)
             let info = AppReleaseInfo(
                 version: remoteVersion,
@@ -139,6 +133,21 @@ final class AppUpdateChecker: ObservableObject {
         } catch {
             return .failed(error.localizedDescription)
         }
+    }
+
+    nonisolated static func validatedReleasePageURL(from raw: String) -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "github.com" else {
+            return githubReleasesPageURL
+        }
+        let expectedPrefix = "/\(githubOwner)/\(githubRepo)/releases".lowercased()
+        let pathLower = url.path.lowercased()
+        guard pathLower == expectedPrefix || pathLower.hasPrefix(expectedPrefix + "/") else {
+            return githubReleasesPageURL
+        }
+        return url
     }
 
     nonisolated static func normalizedVersion(_ raw: String) -> String {

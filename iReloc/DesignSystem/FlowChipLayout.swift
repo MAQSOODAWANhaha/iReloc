@@ -26,7 +26,12 @@ struct FlowChipLayout: Layout {
         var rowHeight: CGFloat = 0
         var totalWidth: CGFloat = 0
 
-        for size in cache.sizes {
+        for (index, subview) in subviews.enumerated() {
+            var size = cache.sizes[index]
+            if maxWidth.isFinite && size.width > maxWidth {
+                size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+                size.width = min(size.width, maxWidth)
+            }
             if currentX > 0 && currentX + size.width > maxWidth {
                 currentX = 0
                 currentY += rowHeight + verticalSpacing
@@ -43,12 +48,17 @@ struct FlowChipLayout: Layout {
         if cache.sizes.count != subviews.count {
             cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
         }
+        let maxWidth = bounds.width
         var currentX = bounds.minX
         var currentY = bounds.minY
         var rowHeight: CGFloat = 0
 
         for (index, subview) in subviews.enumerated() {
-            let size = cache.sizes[index]
+            var size = cache.sizes[index]
+            if size.width > maxWidth {
+                size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+                size.width = min(size.width, maxWidth)
+            }
             if currentX > bounds.minX && currentX + size.width > bounds.maxX {
                 currentX = bounds.minX
                 currentY += rowHeight + verticalSpacing

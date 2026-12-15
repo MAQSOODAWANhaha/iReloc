@@ -183,7 +183,10 @@ BOOL RLDERUnwrapPKCS8PrivateKey(NSData *pkcs8Data,
     }
 
     RLDERElement version, algSeq, keyOctet;
-    if (!RLDERReadElement(bytes, root.endOffset, root.valueOffset, &version, error) || version.tag != 0x02) {
+    if (!RLDERReadElement(bytes, root.endOffset, root.valueOffset, &version, error) ||
+        version.tag != 0x02 ||
+        version.valueLength != 1 ||
+        bytes[version.valueOffset] != 0) {
         if (error && !*error) *error = RLMakeError(RLErrorInvalidIdentity, @"Invalid PKCS#8 version");
         return NO;
     }
@@ -271,7 +274,18 @@ NSData * _Nullable RLDERExtractECP256PrivateScalar(NSData *sec1DER,
 static BOOL RLCopyDERIntegerTo32Bytes(const uint8_t *bytes,
                                       NSUInteger length,
                                       uint8_t out32[32]) {
-    while (length > 0 && bytes[0] == 0x00) {
+    if (!bytes || length == 0 || (bytes[0] & 0x80) != 0) {
+        return NO;
+    }
+    if (bytes[0] == 0x00) {
+        if (length == 1) {
+            memset(out32, 0, 32);
+            return YES;
+        }
+        // In minimal DER INTEGER encoding, a single leading 0x00 is valid only when MSB of next byte is 1.
+        if ((bytes[1] & 0x80) == 0) {
+            return NO;
+        }
         bytes++;
         length--;
     }

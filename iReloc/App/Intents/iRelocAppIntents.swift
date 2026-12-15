@@ -174,11 +174,38 @@ public struct SavedRouteQuery: EntityStringQuery {
 // MARK: - Shared Shortcut Handoff Helper
 
 @MainActor
-private func waitForForegroundWindow(timeoutSeconds: TimeInterval = 1.5) async {
+private func waitForForegroundWindow(timeoutSeconds: TimeInterval = 1.5) async throws {
     let activeDeadline = Date().addingTimeInterval(timeoutSeconds)
     while UIApplication.shared.applicationState != .active && Date() < activeDeadline {
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(nanoseconds: 50_000_000)
     }
+}
+
+@MainActor
+private func performLocationRefreshHandoff(
+    vm: iRelocViewModel,
+    isRestore: Bool,
+    autoJump: Bool,
+    showGuide: Bool
+) async throws -> URL? {
+    guard showGuide || autoJump else { return nil }
+    try await waitForForegroundWindow()
+    try Task.checkCancellation()
+
+    if showGuide {
+        // Keep the shortcut in control of the jump even if PiP fails to start.
+        if isRestore {
+            vm.launchOneTapRestoreRefresh(skipAutoSettingsJump: true)
+        } else {
+            vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
+        }
+        try await Task.sleep(nanoseconds: 500_000_000)
+    }
+
+    guard autoJump else { return nil }
+    try Task.checkCancellation()
+    vm.openLocationServicesSettings()
+    return systemLocationServicesPrefsURL
 }
 
 // MARK: - 1. Start Virtual Location (Favorite Place)
@@ -213,7 +240,7 @@ public struct StartFavoriteLocationIntent: AppIntent {
     }
 
     @MainActor
-    public func perform() async throws -> some IntentResult & ReturnsValue<URL> & OpensIntent {
+    public func perform() async throws -> some IntentResult & ReturnsValue<URL?> {
         let vm = iRelocViewModel.shared
         guard vm.isMFiSignerReady else {
             throw iRelocIntentError.mfiUnavailable
@@ -235,33 +262,13 @@ public struct StartFavoriteLocationIntent: AppIntent {
             throw iRelocIntentError.sessionFailed(err)
         }
 
-        if showRefreshGuide || autoJumpToLocationServices {
-            await waitForForegroundWindow()
-        }
-
-        if autoJumpToLocationServices {
-            if #available(iOS 18.2, *) {
-                if showRefreshGuide {
-                    vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                }
-                return .result(
-                    value: systemLocationServicesPrefsURL,
-                    opensIntent: OpenURLIntent(systemLocationServicesPrefsURL)
-                )
-            }
-            if showRefreshGuide {
-                vm.launchOneTapLocationRefresh(skipAutoSettingsJump: false)
-                try? await Task.sleep(nanoseconds: 550_000_000)
-            } else {
-                vm.openLocationServicesSettings()
-            }
-        } else if showRefreshGuide {
-            vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
-            try? await Task.sleep(nanoseconds: 450_000_000)
-        }
-
-        return .result(value: systemLocationServicesPrefsURL)
+        let settingsURL = try await performLocationRefreshHandoff(
+            vm: vm,
+            isRestore: false,
+            autoJump: autoJumpToLocationServices,
+            showGuide: showRefreshGuide
+        )
+        return .result(value: settingsURL)
     }
 }
 
@@ -291,7 +298,7 @@ public struct StartSavedRouteIntent: AppIntent {
     public init() {}
 
     @MainActor
-    public func perform() async throws -> some IntentResult & ReturnsValue<URL> & OpensIntent {
+    public func perform() async throws -> some IntentResult & ReturnsValue<URL?> {
         let vm = iRelocViewModel.shared
         guard vm.isMFiSignerReady else {
             throw iRelocIntentError.mfiUnavailable
@@ -311,33 +318,13 @@ public struct StartSavedRouteIntent: AppIntent {
             throw iRelocIntentError.sessionFailed(err)
         }
 
-        if showRefreshGuide || autoJumpToLocationServices {
-            await waitForForegroundWindow()
-        }
-
-        if autoJumpToLocationServices {
-            if #available(iOS 18.2, *) {
-                if showRefreshGuide {
-                    vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                }
-                return .result(
-                    value: systemLocationServicesPrefsURL,
-                    opensIntent: OpenURLIntent(systemLocationServicesPrefsURL)
-                )
-            }
-            if showRefreshGuide {
-                vm.launchOneTapLocationRefresh(skipAutoSettingsJump: false)
-                try? await Task.sleep(nanoseconds: 550_000_000)
-            } else {
-                vm.openLocationServicesSettings()
-            }
-        } else if showRefreshGuide {
-            vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
-            try? await Task.sleep(nanoseconds: 450_000_000)
-        }
-
-        return .result(value: systemLocationServicesPrefsURL)
+        let settingsURL = try await performLocationRefreshHandoff(
+            vm: vm,
+            isRestore: false,
+            autoJump: autoJumpToLocationServices,
+            showGuide: showRefreshGuide
+        )
+        return .result(value: settingsURL)
     }
 }
 
@@ -382,7 +369,7 @@ public struct StartCoordinateIntent: AppIntent {
     public init() {}
 
     @MainActor
-    public func perform() async throws -> some IntentResult & ReturnsValue<URL> & OpensIntent {
+    public func perform() async throws -> some IntentResult & ReturnsValue<URL?> {
         let vm = iRelocViewModel.shared
         guard vm.isMFiSignerReady else {
             throw iRelocIntentError.mfiUnavailable
@@ -415,33 +402,13 @@ public struct StartCoordinateIntent: AppIntent {
             throw iRelocIntentError.sessionFailed(err)
         }
 
-        if showRefreshGuide || autoJumpToLocationServices {
-            await waitForForegroundWindow()
-        }
-
-        if autoJumpToLocationServices {
-            if #available(iOS 18.2, *) {
-                if showRefreshGuide {
-                    vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                }
-                return .result(
-                    value: systemLocationServicesPrefsURL,
-                    opensIntent: OpenURLIntent(systemLocationServicesPrefsURL)
-                )
-            }
-            if showRefreshGuide {
-                vm.launchOneTapLocationRefresh(skipAutoSettingsJump: false)
-                try? await Task.sleep(nanoseconds: 550_000_000)
-            } else {
-                vm.openLocationServicesSettings()
-            }
-        } else if showRefreshGuide {
-            vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
-            try? await Task.sleep(nanoseconds: 450_000_000)
-        }
-
-        return .result(value: systemLocationServicesPrefsURL)
+        let settingsURL = try await performLocationRefreshHandoff(
+            vm: vm,
+            isRestore: false,
+            autoJump: autoJumpToLocationServices,
+            showGuide: showRefreshGuide
+        )
+        return .result(value: settingsURL)
     }
 }
 
@@ -468,43 +435,23 @@ public struct StopLocationIntent: AppIntent {
     public init() {}
 
     @MainActor
-    public func perform() async throws -> some IntentResult & ReturnsValue<URL> & OpensIntent {
+    public func perform() async throws -> some IntentResult & ReturnsValue<URL?> {
         let vm = iRelocViewModel.shared
         let wasRunning = vm.snapshot.isRunning
         if wasRunning {
             vm.stopAndRestore()
         }
         guard wasRunning || vm.isRestoringRealLocation || vm.needsRestoreLocationRefresh else {
-            return .result(value: systemLocationServicesPrefsURL)
+            return .result(value: URL?.none)
         }
 
-        if showRefreshGuide || autoJumpToLocationServices {
-            await waitForForegroundWindow()
-        }
-
-        if autoJumpToLocationServices {
-            if #available(iOS 18.2, *) {
-                if showRefreshGuide {
-                    vm.launchOneTapRestoreRefresh(skipAutoSettingsJump: true)
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                }
-                return .result(
-                    value: systemLocationServicesPrefsURL,
-                    opensIntent: OpenURLIntent(systemLocationServicesPrefsURL)
-                )
-            }
-            if showRefreshGuide {
-                vm.launchOneTapRestoreRefresh(skipAutoSettingsJump: false)
-                try? await Task.sleep(nanoseconds: 550_000_000)
-            } else {
-                vm.openLocationServicesSettings()
-            }
-        } else if showRefreshGuide {
-            vm.launchOneTapRestoreRefresh(skipAutoSettingsJump: true)
-            try? await Task.sleep(nanoseconds: 450_000_000)
-        }
-
-        return .result(value: systemLocationServicesPrefsURL)
+        let settingsURL = try await performLocationRefreshHandoff(
+            vm: vm,
+            isRestore: true,
+            autoJump: autoJumpToLocationServices,
+            showGuide: showRefreshGuide
+        )
+        return .result(value: settingsURL)
     }
 }
 

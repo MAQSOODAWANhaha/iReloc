@@ -55,7 +55,7 @@ struct ManualCoordinateSheet: View {
         case lat, lon, alt, favorite
     }
 
-    @ObservedObject var viewModel: iRelocViewModel
+    let viewModel: iRelocViewModel
     let onApply: (CLLocationCoordinate2D) -> Void
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focusedField: Field?
@@ -397,8 +397,11 @@ struct ManualCoordinateSheet: View {
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         .frame(width: 24, height: 24)
                         .background(iRelocTheme.cardSurface, in: Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr("common.clear"))
             }
         }
         .padding(.horizontal, 16)
@@ -483,8 +486,11 @@ struct ManualCoordinateSheet: View {
                             .foregroundStyle(iRelocTheme.onSurfaceVariant)
                             .frame(width: 24, height: 24)
                             .background(iRelocTheme.cardSurface, in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.tr("common.clear"))
                 }
             }
             .padding(.horizontal, 16)
@@ -586,13 +592,16 @@ struct ManualCoordinateSheet: View {
         feedbackNotice = (L10n.tr("manual.valid.pasted"), false)
     }
 
+    private static let coordinatePairRegex = try? NSRegularExpression(
+        pattern: #"([NSEWnsew])?\s*([+-]?\d+(?:\.\d+)?)\s*(?:°|deg)?\s*([NSEWnsew])?"#
+    )
+
     private func parseAndFillCoordinatePair(_ raw: String) -> Bool {
         let normalized = L10n.normalizeNumericString(raw)
             .replacingOccurrences(of: "，", with: ",")
             .replacingOccurrences(of: "،", with: ",")
         let nsRange = NSRange(normalized.startIndex..., in: normalized)
-        let pattern = #"([NSEWnsew])?\s*([+-]?\d+(?:\.\d+)?)\s*(?:°|deg)?\s*([NSEWnsew])?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+        guard let regex = Self.coordinatePairRegex else {
             return false
         }
         let matches = regex.matches(in: normalized, range: nsRange)
@@ -665,15 +674,10 @@ struct ManualCoordinateSheet: View {
                 }
             }
             if !trimmedName.isEmpty {
-                let fav = FavoriteLocation(
+                viewModel.addFavorite(
                     name: trimmedName,
-                    latitude: wgs.latitude,
-                    longitude: wgs.longitude,
-                    altitude: parsed.alt
+                    location: TargetLocation(latitude: wgs.latitude, longitude: wgs.longitude, altitude: parsed.alt)
                 )
-                viewModel.favorites.insert(fav, at: 0)
-                viewModel.store.saveFavorites(viewModel.favorites)
-                iRelocAppShortcuts.updateAppShortcutParameters()
             }
         } else if viewModel.isJoystickSessionActive || viewModel.isRouteSessionActive {
             onApply(viewModel.toMapCoordinate(wgs))
@@ -690,23 +694,4 @@ struct ManualCoordinateSheet: View {
         }
         dismiss()
     }
-}
-
-struct SharedFileItem: Identifiable {
-    let id = UUID()
-    let url: URL
-}
-
-struct ActivityShareSheet: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        if let popover = controller.popoverPresentationController {
-            popover.permittedArrowDirections = []
-        }
-        return controller
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

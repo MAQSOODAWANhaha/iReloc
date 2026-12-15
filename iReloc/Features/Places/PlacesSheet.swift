@@ -2,121 +2,6 @@ import CoreLocation
 import SwiftUI
 import UIKit
 
-/// Deterministic, harmonious accent color for a user-defined favorite group tag.
-enum FavoriteGroupColor {
-    private static let palette: [Color] = [
-        iRelocTheme.cobaltBlue,
-        iRelocTheme.routeGreen,
-        Color(red: 0.94, green: 0.52, blue: 0.14),
-        Color(red: 0.56, green: 0.34, blue: 0.92),
-        Color(red: 0.88, green: 0.28, blue: 0.52),
-        iRelocTheme.routeCyan,
-        iRelocTheme.primary,
-    ]
-
-    static func color(for group: String?) -> Color {
-        guard let trimmed = group?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return iRelocTheme.primary
-        }
-        var hash: UInt64 = 5381
-        for byte in trimmed.utf8 {
-            hash = ((hash &<< 5) &+ hash) &+ UInt64(byte)
-        }
-        return palette[Int(hash % UInt64(palette.count))]
-    }
-}
-
-/// Crisp miniature vector preview of a saved or planned route polyline (with start/finish markers).
-struct RoutePolylineThumbnail: View {
-    let points: [RoutePoint]
-    let isFreehand: Bool
-    let isClosedLoop: Bool
-    var size: CGFloat = 46
-
-    private var normalizedPoints: [CGPoint] {
-        guard points.count >= 2 else { return [] }
-        let strideStep = max(1, points.count / 48)
-        var sampled: [RoutePoint] = []
-        var i = 0
-        while i < points.count {
-            sampled.append(points[i])
-            i += strideStep
-        }
-        if let last = points.last, sampled.last != last {
-            sampled.append(last)
-        }
-
-        let minLat = sampled.map(\.latitude).min() ?? 0
-        let maxLat = sampled.map(\.latitude).max() ?? 0
-        let minLon = sampled.map(\.longitude).min() ?? 0
-        let maxLon = sampled.map(\.longitude).max() ?? 0
-
-        let latSpan = max(1e-6, maxLat - minLat)
-        let lonSpan = max(1e-6, maxLon - minLon)
-        let inset: CGFloat = 7
-        let drawW = max(1, size - inset * 2)
-        let drawH = max(1, size - inset * 2)
-
-        return sampled.map { pt in
-            let nx = (pt.longitude - minLon) / lonSpan
-            let ny = 1.0 - ((pt.latitude - minLat) / latSpan)
-            return CGPoint(
-                x: inset + CGFloat(nx) * drawW,
-                y: inset + CGFloat(ny) * drawH
-            )
-        }
-    }
-
-    var body: some View {
-        let pts = normalizedPoints
-        ZStack {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(iRelocTheme.skyBlue.opacity(0.12))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(iRelocTheme.outlineVariant.opacity(0.45), lineWidth: 0.7)
-                )
-
-            if pts.count >= 2 {
-                Canvas { context, _ in
-                    var path = Path()
-                    path.move(to: pts[0])
-                    for pt in pts.dropFirst() {
-                        path.addLine(to: pt)
-                    }
-                    if isClosedLoop, let first = pts.first {
-                        path.addLine(to: first)
-                    }
-                    context.stroke(
-                        path,
-                        with: .linearGradient(
-                            Gradient(colors: [iRelocTheme.routeGreen, iRelocTheme.routeCyan, iRelocTheme.cobaltBlue]),
-                            startPoint: .zero,
-                            endPoint: CGPoint(x: size, y: size)
-                        ),
-                        style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round)
-                    )
-
-                    if let start = pts.first {
-                        let startRect = CGRect(x: start.x - 3, y: start.y - 3, width: 6, height: 6)
-                        context.fill(Path(ellipseIn: startRect), with: .color(iRelocTheme.routeGreen))
-                    }
-                    if let end = pts.last, !isClosedLoop {
-                        let endRect = CGRect(x: end.x - 3, y: end.y - 3, width: 6, height: 6)
-                        context.fill(Path(ellipseIn: endRect), with: .color(iRelocTheme.cobaltBlue))
-                    }
-                }
-            } else {
-                Image(systemName: isFreehand ? "scribble.variable" : "point.topleft.down.curvedto.point.bottomright.up")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(iRelocTheme.primary)
-            }
-        }
-        .frame(width: size, height: size)
-        .environment(\.layoutDirection, .leftToRight)
-    }
-}
-
 private enum RouteTypeFilter: String, CaseIterable, Identifiable {
     case all
     case planned
@@ -159,6 +44,7 @@ struct PlacesSheet: View {
     @State private var renamingRoute: SavedRoute?
     @State private var renameText = ""
     @State private var copiedItemID: UUID?
+    @State private var copiedResetTask: Task<Void, Never>?
     @State private var pendingStopAndLoadRoute: SavedRoute?
 
     private var filteredFavorites: [FavoriteLocation] {
@@ -364,7 +250,10 @@ struct PlacesSheet: View {
 
     @ViewBuilder
     private func favoritesTabContent(scrollProxy: ScrollViewProxy) -> some View {
-        if !viewModel.favoriteGroups.isEmpty {
+        let groups = viewModel.favoriteGroups
+        let favs = filteredFavorites
+
+        if !groups.isEmpty {
             HStack(spacing: 8) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -373,7 +262,7 @@ struct PlacesSheet: View {
                             dotColor: nil,
                             value: nil
                         )
-                        ForEach(viewModel.favoriteGroups, id: \.self) { grp in
+                        ForEach(groups, id: \.self) { grp in
                             groupFilterPill(
                                 title: grp,
                                 dotColor: FavoriteGroupColor.color(for: grp),
@@ -391,7 +280,7 @@ struct PlacesSheet: View {
                     }
                 }
 
-                Text(L10n.format("places.count.items", filteredFavorites.count))
+                Text(L10n.format("places.count.items", favs.count))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
                     .fixedSize()
@@ -408,21 +297,21 @@ struct PlacesSheet: View {
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(iRelocTheme.onSurface)
                 Spacer()
-                if viewModel.favoriteGroups.isEmpty {
-                    Text(L10n.format("places.count.items", filteredFavorites.count))
+                if groups.isEmpty {
+                    Text(L10n.format("places.count.items", favs.count))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 }
             }
 
-            if filteredFavorites.isEmpty {
+            if favs.isEmpty {
                 emptyStateCard(
                     icon: "star",
                     title: L10n.tr("places.favorites.empty")
                 )
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(filteredFavorites.enumerated()), id: \.element.id) { idx, fav in
+                    ForEach(Array(favs.enumerated()), id: \.element.id) { idx, fav in
                         if idx > 0 {
                             Divider()
                                 .overlay(iRelocTheme.outlineVariant.opacity(0.35))
@@ -651,7 +540,15 @@ struct PlacesSheet: View {
             }
             .buttonStyle(.plain)
 
-            HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                if copiedItemID == fav.id {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(iRelocTheme.tertiary)
+                        .padding(.trailing, 4)
+                        .transition(.scale.combined(with: .opacity))
+                }
+
                 Button {
                     beginInlineEditFavorite(fav, scrollProxy: scrollProxy)
                 } label: {
@@ -669,8 +566,11 @@ struct PlacesSheet: View {
                                 lineWidth: 0.8
                             )
                         )
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr("places.action.edit"))
 
                 Button {
                     iRelocTheme.hapticLight()
@@ -685,8 +585,11 @@ struct PlacesSheet: View {
                         .frame(width: 32, height: 32)
                         .background(iRelocTheme.surfaceLowest, in: Circle())
                         .overlay(Circle().strokeBorder(iRelocTheme.error.opacity(0.40), lineWidth: 0.8))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr("common.delete"))
             }
         }
         .padding(.horizontal, 16)
@@ -774,6 +677,8 @@ struct PlacesSheet: View {
             quickSaveCurrentRouteCard
         }
 
+        let routes = filteredRoutes
+
         // Route Filter Pills + Count
         HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -807,7 +712,7 @@ struct PlacesSheet: View {
                 }
             }
 
-            Text(L10n.format("places.count.items", filteredRoutes.count))
+            Text(L10n.format("places.count.items", routes.count))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 .fixedSize()
@@ -821,14 +726,14 @@ struct PlacesSheet: View {
                 Spacer()
             }
 
-            if filteredRoutes.isEmpty {
+            if routes.isEmpty {
                 emptyStateCard(
                     icon: "point.topleft.down.curvedto.point.bottomright.up",
                     title: L10n.tr("places.routes.empty")
                 )
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(filteredRoutes.enumerated()), id: \.element.id) { idx, route in
+                    ForEach(Array(routes.enumerated()), id: \.element.id) { idx, route in
                         if idx > 0 {
                             Divider()
                                 .overlay(iRelocTheme.outlineVariant.opacity(0.35))
@@ -956,7 +861,7 @@ struct PlacesSheet: View {
 
             Spacer(minLength: 4)
 
-            HStack(spacing: 6) {
+            HStack(spacing: 2) {
                 Button {
                     loadRoute(route)
                 } label: {
@@ -966,8 +871,11 @@ struct PlacesSheet: View {
                         .frame(width: 32, height: 32)
                         .background(iRelocTheme.surfaceLowest, in: Circle())
                         .overlay(Circle().strokeBorder(iRelocTheme.outlineVariant.opacity(0.60), lineWidth: 0.8))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr("places.action.load_route"))
 
                 Button {
                     iRelocTheme.hapticLight()
@@ -979,8 +887,11 @@ struct PlacesSheet: View {
                         .frame(width: 32, height: 32)
                         .background(iRelocTheme.surfaceLowest, in: Circle())
                         .overlay(Circle().strokeBorder(iRelocTheme.error.opacity(0.40), lineWidth: 0.8))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr("common.delete"))
             }
         }
         .padding(.horizontal, 16)
@@ -1090,10 +1001,17 @@ struct PlacesSheet: View {
     private func copyCoordinates(id: UUID, name: String, lat: Double, lon: Double, alt: Double) {
         UIPasteboard.general.string = "\(name) (\(String(format: "%.6f, %.6f, %.1fm", lat, lon, alt)))"
         iRelocTheme.hapticSuccess()
-        copiedItemID = id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        withAnimation(.easeInOut(duration: 0.15)) {
+            copiedItemID = id
+        }
+        copiedResetTask?.cancel()
+        copiedResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
             if copiedItemID == id {
-                copiedItemID = nil
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    copiedItemID = nil
+                }
             }
         }
     }

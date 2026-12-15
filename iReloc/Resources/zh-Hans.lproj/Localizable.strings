@@ -325,7 +325,7 @@
 "error.virtual.no_framework" = "当前系统无法加载虚拟外设接口 CoreAccessories。";
 "error.virtual.no_client" = "当前系统没有兼容的 ACCTransportClient。";
 "error.virtual.incompatible_abi" = "虚拟外设接口不兼容：%@";
-"error.virtual.socketpair" = "虚拟外设 socketpair 失败：%s";
+"error.virtual.socketpair" = "虚拟外设 socketpair 失败：%@";
 "error.virtual.create_conn" = "系统未允许创建虚拟外设连接，请查看协议日志。";
 "error.virtual.create_endpoint" = "系统未允许创建或发布 iAP2 虚拟端点。";
 "error.virtual.no_detection" = "虚拟端点未返回 iAP2 检测响应。";
@@ -526,3 +526,24 @@
 "settings.update.error_title" = "检查更新失败";
 "settings.update.no_release" = "仓库暂未发布正式 Release 版本。";
 "settings.update.open_releases" = "打开 Releases 页面";
+
+"route.saved.default_name" = "已保存路线";
+
+"external.confirm.url_title" = "确认外部链接操作";
+"external.confirm.file_title" = "确认导入文件";
+"external.confirm.allow" = "确认";
+"external.confirm.file_import" = "是否将外部文件“%@”导入 iReloc？";
+"external.confirm.url_start" = "是否切换到位置“%@”？";
+"external.confirm.url_route" = "是否加载已保存路线“%@”？";
+"external.confirm.url_favorite" = "是否将“%@”添加到收藏夹？";
+"external.confirm.url_stop" = "是否停止当前虚拟定位会话？";
+"external.confirm.url_refresh" = "是否打开定位服务刷新引导？";
+
+"accessibility.decrease_interval" = "缩短刷新间隔";
+"accessibility.increase_interval" = "延长刷新间隔";
+"accessibility.decrease_speed" = "降低速度";
+"accessibility.increase_speed" = "提高速度";
+"accessibility.move_up" = "上移途经点";
+"accessibility.move_down" = "下移途经点";
+"accessibility.undo" = "撤销";
+"accessibility.save_route" = "保存路线";

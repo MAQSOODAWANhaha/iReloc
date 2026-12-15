@@ -6,6 +6,7 @@ struct AntiSnapbackRulesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedFormat: ProxyRuleFormat = .surge
     @State private var copiedToast = false
+    @State private var copiedToastTask: Task<Void, Never>?
     @State private var sharedFileItem: SharedFileItem?
     @State private var exportError: String?
 
@@ -263,7 +264,10 @@ struct AntiSnapbackRulesSheet: View {
         UIPasteboard.general.string = selectedFormat.content
         iRelocTheme.hapticSuccess()
         copiedToast = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+        copiedToastTask?.cancel()
+        copiedToastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
             copiedToast = false
         }
     }

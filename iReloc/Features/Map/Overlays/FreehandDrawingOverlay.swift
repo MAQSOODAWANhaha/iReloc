@@ -203,13 +203,17 @@ final class FreehandDrawingOverlayView: UIView, UIGestureRecognizerDelegate {
 
     private let casingLayer = CAShapeLayer()
     private let strokeLayer = CAShapeLayer()
+    private let snapCasingLayer = CAShapeLayer()
+    private let snapStrokeLayer = CAShapeLayer()
     private let startHaloLayer = CAShapeLayer()
     private let startDotLayer = CAShapeLayer()
     private let tailHaloLayer = CAShapeLayer()
     private let tailDotLayer = CAShapeLayer()
 
+    private static let maxStrokePoints = 4_000
     private var screenPoints: [CGPoint] = []
     private var coordinates: [CLLocationCoordinate2D] = []
+    private var draftSmoothPath = CGMutablePath()
     private var screenLengthPt: CGFloat = 0
     private var lastTwoFingerInteractionAt: CFTimeInterval = 0
 
@@ -246,6 +250,20 @@ final class FreehandDrawingOverlayView: UIView, UIGestureRecognizerDelegate {
         strokeLayer.lineCap = .round
         strokeLayer.lineJoin = .round
         layer.addSublayer(strokeLayer)
+
+        snapCasingLayer.fillColor = UIColor.clear.cgColor
+        snapCasingLayer.strokeColor = UIColor.white.withAlphaComponent(0.95).cgColor
+        snapCasingLayer.lineWidth = 9.0
+        snapCasingLayer.lineCap = .round
+        snapCasingLayer.lineJoin = .round
+        layer.addSublayer(snapCasingLayer)
+
+        snapStrokeLayer.fillColor = UIColor.clear.cgColor
+        snapStrokeLayer.strokeColor = UIColor(iRelocTheme.accent).cgColor
+        snapStrokeLayer.lineWidth = 5.5
+        snapStrokeLayer.lineCap = .round
+        snapStrokeLayer.lineJoin = .round
+        layer.addSublayer(snapStrokeLayer)
 
         startHaloLayer.fillColor = UIColor(iRelocTheme.emerald).withAlphaComponent(0.24).cgColor
         startHaloLayer.strokeColor = UIColor.clear.cgColor
@@ -314,6 +332,8 @@ final class FreehandDrawingOverlayView: UIView, UIGestureRecognizerDelegate {
         CATransaction.setDisableActions(true)
         casingLayer.frame = bounds
         strokeLayer.frame = bounds
+        snapCasingLayer.frame = bounds
+        snapStrokeLayer.frame = bounds
         startHaloLayer.frame = bounds
         startDotLayer.frame = bounds
         tailHaloLayer.frame = bounds
@@ -413,12 +433,40 @@ final class FreehandDrawingOverlayView: UIView, UIGestureRecognizerDelegate {
             coordinates = [coord]
         }
         screenLengthPt = 0
+        rebuildIncrementalBasePath()
         renderDraftStroke(snappedToStart: false)
+    }
+
+    private func rebuildIncrementalBasePath() {
+        draftSmoothPath = CGMutablePath()
+        guard let first = screenPoints.first else { return }
+        draftSmoothPath.move(to: first)
+        if screenPoints.count >= 3 {
+            for i in 1..<(screenPoints.count - 1) {
+                let prev = screenPoints[i]
+                let next = screenPoints[i + 1]
+                let mid = CGPoint(x: (prev.x + next.x) * 0.5, y: (prev.y + next.y) * 0.5)
+                draftSmoothPath.addQuadCurve(to: mid, control: prev)
+            }
+        }
+    }
+
+    private func appendPointToIncrementalPath(_ pt: CGPoint) {
+        let count = screenPoints.count
+        if count == 1 {
+            draftSmoothPath = CGMutablePath()
+            draftSmoothPath.move(to: pt)
+        } else if count >= 3 {
+            let prev = screenPoints[count - 2]
+            let mid = CGPoint(x: (prev.x + pt.x) * 0.5, y: (prev.y + pt.y) * 0.5)
+            draftSmoothPath.addQuadCurve(to: mid, control: prev)
+        }
     }
 
     private func appendStrokePoints(_ pts: [CGPoint]) {
         guard let convert = convertPointToCoordinate else { return }
         for pt in pts {
+            guard screenPoints.count < Self.maxStrokePoints else { break }
             if let last = screenPoints.last {
                 let step = hypot(pt.x - last.x, pt.y - last.y)
                 if step >= 3.5 {
@@ -427,12 +475,14 @@ final class FreehandDrawingOverlayView: UIView, UIGestureRecognizerDelegate {
                     screenPoints.append(pt)
                     coordinates.append(coord)
                     screenLengthPt += step
+                    appendPointToIncrementalPath(pt)
                 }
             } else {
                 let coord = convert(pt)
                 guard CLLocationCoordinate2DIsValid(coord) else { continue }
                 screenPoints = [pt]
                 coordinates = [coord]
+                appendPointToIncrementalPath(pt)
             }
         }
         let loopTargetPt: CGPoint? = {
@@ -478,11 +528,14 @@ final class FreehandDrawingOverlayView: UIView, UIGestureRecognizerDelegate {
     func clearDraftStroke() {
         screenPoints.removeAll(keepingCapacity: true)
         coordinates.removeAll(keepingCapacity: true)
+        draftSmoothPath = CGMutablePath()
         screenLengthPt = 0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         casingLayer.path = nil
         strokeLayer.path = nil
+        snapCasingLayer.path = nil
+        snapStrokeLayer.path = nil
         startHaloLayer.path = nil
         startHaloLayer.isHidden = true
         startDotLayer.path = nil
@@ -492,32 +545,36 @@ final class FreehandDrawingOverlayView: UIView, UIGestureRecognizerDelegate {
 
     private func renderDraftStroke(snappedToStart: Bool, loopTargetPoint: CGPoint? = nil) {
         let anchorStart = loopTargetPoint ?? screenPoints.first
+        let strokeColor = (snappedToStart ? UIColor(iRelocTheme.emerald) : UIColor(iRelocTheme.accent)).cgColor
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if screenPoints.count >= 2 {
-            let path = CGMutablePath()
-            path.move(to: screenPoints[0])
+            casingLayer.path = draftSmoothPath
+            strokeLayer.path = draftSmoothPath
+            strokeLayer.strokeColor = strokeColor
+
+            let tailPath = CGMutablePath()
             if screenPoints.count == 2 {
-                path.addLine(to: screenPoints[1])
+                tailPath.move(to: screenPoints[0])
+                tailPath.addLine(to: screenPoints[1])
             } else {
-                // Smooth quadratic midpoint interpolation for crisp live finger preview.
-                for i in 1..<(screenPoints.count - 1) {
-                    let prev = screenPoints[i]
-                    let next = screenPoints[i + 1]
-                    let mid = CGPoint(x: (prev.x + next.x) * 0.5, y: (prev.y + next.y) * 0.5)
-                    path.addQuadCurve(to: mid, control: prev)
-                }
-                path.addLine(to: screenPoints[screenPoints.count - 1])
+                let prev = screenPoints[screenPoints.count - 2]
+                let last = screenPoints[screenPoints.count - 1]
+                let mid = CGPoint(x: (prev.x + last.x) * 0.5, y: (prev.y + last.y) * 0.5)
+                tailPath.move(to: mid)
+                tailPath.addLine(to: last)
             }
             if snappedToStart, let anchorStart {
-                path.addLine(to: anchorStart)
+                tailPath.addLine(to: anchorStart)
             }
-            casingLayer.path = path
-            strokeLayer.path = path
-            strokeLayer.strokeColor = (snappedToStart ? UIColor(iRelocTheme.emerald) : UIColor(iRelocTheme.accent)).cgColor
+            snapCasingLayer.path = tailPath
+            snapStrokeLayer.path = tailPath
+            snapStrokeLayer.strokeColor = strokeColor
         } else {
             casingLayer.path = nil
             strokeLayer.path = nil
+            snapCasingLayer.path = nil
+            snapStrokeLayer.path = nil
         }
         if let dotCenter = anchorStart {
             let radius: CGFloat = snappedToStart ? 9.5 : 6.5

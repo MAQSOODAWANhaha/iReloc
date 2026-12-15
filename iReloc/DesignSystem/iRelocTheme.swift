@@ -97,16 +97,20 @@ enum iRelocTheme {
         )
     }
 
-    static func hapticLight() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    @MainActor private static let lightImpactGenerator = UIImpactFeedbackGenerator(style: .light)
+    @MainActor private static let mediumImpactGenerator = UIImpactFeedbackGenerator(style: .medium)
+    @MainActor private static let notificationGenerator = UINotificationFeedbackGenerator()
+
+    @MainActor static func hapticLight() {
+        lightImpactGenerator.impactOccurred()
     }
 
-    static func hapticMedium() {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    @MainActor static func hapticMedium() {
+        mediumImpactGenerator.impactOccurred()
     }
 
-    static func hapticSuccess() {
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    @MainActor static func hapticSuccess() {
+        notificationGenerator.notificationOccurred(.success)
     }
 }
 

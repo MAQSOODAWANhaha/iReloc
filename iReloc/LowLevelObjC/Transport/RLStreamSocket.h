@@ -18,8 +18,8 @@ NS_ASSUME_NONNULL_BEGIN
             error:(NSError * _Nullable * _Nullable)error;
 
 /// Reads exactly `length` bytes within `timeout` seconds.
-/// On timeout, sets `*timedOut = YES`, `*error = nil`, returns `nil`, and preserves any
-/// partially received bytes in an internal buffer for the next read.
+/// On timeout, sets `*timedOut = YES`, sets `*error` to `RLErrorSocketTimeout`, returns `nil`,
+/// and preserves any partially received bytes in an internal buffer for the next read.
 - (nullable NSData *)readExactLength:(NSUInteger)length
                              timeout:(NSTimeInterval)timeout
                             timedOut:(BOOL * _Nullable)timedOut

@@ -52,6 +52,11 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
         accuracyAuthorization = manager.accuracyAuthorization
     }
 
+    deinit {
+        manager.delegate = nil
+        manager.stopUpdatingLocation()
+    }
+
     /// Switches between consuming `BackgroundKeepAlive`'s single `CLLocationManager` feed
     /// (zero duplicate GPS consumer during active sessions) and running our own standalone manager.
     public func setExternalFeedActive(_ active: Bool) {
@@ -100,23 +105,33 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     }
 
     public func requestAndStart() {
-        authorizationStatus = manager.authorizationStatus
+        let status = manager.authorizationStatus
+        authorizationStatus = status
         accuracyAuthorization = manager.accuracyAuthorization
-        if manager.authorizationStatus == .notDetermined {
+        if status == .notDetermined {
             manager.requestAlwaysAuthorization()
         }
+        guard status != .denied && status != .restricted else {
+            isMonitoring = externalFeedActive
+            ownManagerRunning = false
+            return
+        }
         isMonitoring = true
-        guard !externalFeedActive else { return }
+        guard !externalFeedActive,
+              status == .authorizedAlways || status == .authorizedWhenInUse else {
+            return
+        }
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         manager.startUpdatingLocation()
         ownManagerRunning = true
     }
 
     public func pulseForAccessoryLock(requestSingleFix: Bool = false) {
-        _ = requestSingleFix
-        authorizationStatus = manager.authorizationStatus
+        let status = manager.authorizationStatus
+        authorizationStatus = status
         accuracyAuthorization = manager.accuracyAuthorization
-        guard !externalFeedActive else { return }
+        guard !externalFeedActive,
+              status == .authorizedAlways || status == .authorizedWhenInUse else { return }
         lockGeneration &+= 1
         let gen = lockGeneration
         manager.stopUpdatingLocation()
@@ -126,6 +141,9 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
             self.manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
             self.manager.startUpdatingLocation()
             self.ownManagerRunning = true
+            if requestSingleFix {
+                self.manager.requestLocation()
+            }
         }
     }
 
@@ -179,10 +197,21 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
         )
     }
 
+    private nonisolated func runOnMainActor(_ work: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(work)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(work)
+            }
+        }
+    }
+
     public nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
         let accuracy = manager.accuracyAuthorization
-        Task { @MainActor in
+        runOnMainActor { [weak self] in
+            guard let self else { return }
             self.authorizationStatus = status
             self.accuracyAuthorization = accuracy
             if status == .authorizedAlways || status == .authorizedWhenInUse {
@@ -196,6 +225,13 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
             } else if status == .denied || status == .restricted {
                 self.pendingOneShot = false
                 self.isRequestingOneShot = false
+                if self.ownManagerRunning {
+                    self.manager.stopUpdatingLocation()
+                    self.ownManagerRunning = false
+                }
+                if !self.externalFeedActive {
+                    self.isMonitoring = false
+                }
             }
         }
     }
@@ -203,8 +239,8 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     public nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
         let snap = Self.makeTelemetry(from: loc)
-        Task { @MainActor in
-            guard !self.externalFeedActive else { return }
+        runOnMainActor { [weak self] in
+            guard let self, !self.externalFeedActive else { return }
             self.isRequestingOneShot = false
             self.latestRaw = snap
             self.latest = snap
@@ -213,8 +249,8 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     }
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        Task { @MainActor in
-            self.isRequestingOneShot = false
+        runOnMainActor { [weak self] in
+            self?.isRequestingOneShot = false
         }
     }
 }

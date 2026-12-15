@@ -2,7 +2,8 @@ import CoreLocation
 import Foundation
 import MapKit
 
-private actor NominatimRateLimiter {
+actor NominatimRateLimiter {
+    static let shared = NominatimRateLimiter()
     private var nextAllowedTime: TimeInterval = 0
     private var blockedUntil: TimeInterval = 0
 
@@ -208,7 +209,7 @@ public enum PhotonSearchClient {
 /// (rate-limited & cached per OSM Nominatim usage policy).
 public enum NominatimSearchClient {
     private static let cache = SearchResponseCache(maxEntries: 64, ttl: 600.0)
-    private static let rateLimiter = NominatimRateLimiter()
+    private static let rateLimiter = NominatimRateLimiter.shared
 
     public static func search(
         query: String,
@@ -467,51 +468,49 @@ public enum GlobalPlaceSearchService {
     }
 
     private static func geocodeWithApple(query: String) async -> [PlaceSearchResult] {
+        guard !Task.isCancelled else { return [] }
         let geocoder = CLGeocoder()
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                geocoder.geocodeAddressString(query) { placemarks, _ in
-                    guard let placemarks, !placemarks.isEmpty else {
-                        continuation.resume(returning: [])
-                        return
-                    }
-                    let mapped: [PlaceSearchResult] = placemarks.enumerated().compactMap { idx, pm in
-                        guard let loc = pm.location else { return nil }
-                        let coord = loc.coordinate
-                        guard coord.latitude.isFinite, coord.longitude.isFinite else { return nil }
-                        let street = [pm.subThoroughfare, pm.thoroughfare]
-                            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                            .filter { !$0.isEmpty }
-                            .joined(separator: " ")
-                        let nameCandidate = pm.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let primaryName = (nameCandidate?.isEmpty == false ? nameCandidate : nil)
-                            ?? (!street.isEmpty ? street : nil)
-                            ?? pm.locality
-                            ?? String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
-                        let addrParts = [
-                            !street.isEmpty && street != primaryName ? street : nil,
-                            pm.locality,
-                            pm.administrativeArea,
-                            pm.postalCode,
-                            pm.country,
-                        ]
+            do {
+                let placemarks = try await geocoder.geocodeAddressString(query)
+                guard !Task.isCancelled, !placemarks.isEmpty else { return [] }
+                return placemarks.enumerated().compactMap { idx, pm in
+                    guard let loc = pm.location else { return nil }
+                    let coord = loc.coordinate
+                    guard coord.latitude.isFinite, coord.longitude.isFinite else { return nil }
+                    let street = [pm.subThoroughfare, pm.thoroughfare]
                         .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
-                        let addr = addrParts.isEmpty ? nil : addrParts.joined(separator: ", ")
-                        return PlaceSearchResult(
-                            id: "clg-\(idx)-\(coord.latitude)-\(coord.longitude)",
-                            name: primaryName,
-                            address: addr,
-                            latitude: coord.latitude,
-                            longitude: coord.longitude,
-                            isoCountryCode: pm.isoCountryCode,
-                            isPureWGS84: false,
-                            isOSMResult: false,
-                            source: .apple
-                        )
-                    }
-                    continuation.resume(returning: mapped)
+                        .joined(separator: " ")
+                    let nameCandidate = pm.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let primaryName = (nameCandidate?.isEmpty == false ? nameCandidate : nil)
+                        ?? (!street.isEmpty ? street : nil)
+                        ?? pm.locality
+                        ?? String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
+                    let addrParts = [
+                        !street.isEmpty && street != primaryName ? street : nil,
+                        pm.locality,
+                        pm.administrativeArea,
+                        pm.postalCode,
+                        pm.country,
+                    ]
+                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    let addr = addrParts.isEmpty ? nil : addrParts.joined(separator: ", ")
+                    return PlaceSearchResult(
+                        id: "clg-\(idx)-\(coord.latitude)-\(coord.longitude)",
+                        name: primaryName,
+                        address: addr,
+                        latitude: coord.latitude,
+                        longitude: coord.longitude,
+                        isoCountryCode: pm.isoCountryCode,
+                        isPureWGS84: false,
+                        isOSMResult: false,
+                        source: .apple
+                    )
                 }
+            } catch {
+                return []
             }
         } onCancel: {
             geocoder.cancelGeocode()
@@ -522,50 +521,52 @@ public enum GlobalPlaceSearchService {
         query: String,
         region: MKCoordinateRegion
     ) async -> ([PlaceSearchResult], Error?) {
+        guard !Task.isCancelled else { return ([], nil) }
         let req = MKLocalSearch.Request()
         req.naturalLanguageQuery = query
         req.region = region
         let search = MKLocalSearch(request: req)
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                search.start { response, error in
-                    let items = response?.mapItems ?? []
-                    let mapped = items.enumerated().map { idx, item in
-                        let coord = item.placemark.coordinate
-                        let title = item.name ?? L10n.tr("map.unknown_place")
-                        let formattedAddr: String? = {
-                            if let pTitle = item.placemark.title?.trimmingCharacters(in: .whitespacesAndNewlines),
-                               !pTitle.isEmpty, pTitle != item.name {
-                                return pTitle
-                            }
-                            let parts = [
-                                item.placemark.administrativeArea,
-                                item.placemark.locality,
-                                item.placemark.subLocality,
-                                item.placemark.thoroughfare,
-                                item.placemark.subThoroughfare,
-                            ]
-                            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                            .filter { !$0.isEmpty }
-                            if !parts.isEmpty {
-                                return parts.joined(separator: " ")
-                            }
-                            return String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
-                        }()
-                        return PlaceSearchResult(
-                            id: "mk-\(idx)-\(title)-\(coord.latitude)-\(coord.longitude)",
-                            name: title,
-                            address: formattedAddr,
-                            latitude: coord.latitude,
-                            longitude: coord.longitude,
-                            isoCountryCode: item.placemark.isoCountryCode,
-                            isPureWGS84: false,
-                            isOSMResult: false,
-                            source: .apple
-                        )
-                    }
-                    continuation.resume(returning: (mapped, error))
+            do {
+                let response = try await search.start()
+                let items = response.mapItems
+                let mapped = items.enumerated().map { idx, item in
+                    let coord = item.placemark.coordinate
+                    let title = item.name ?? L10n.tr("map.unknown_place")
+                    let formattedAddr: String? = {
+                        if let pTitle = item.placemark.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !pTitle.isEmpty, pTitle != item.name {
+                            return pTitle
+                        }
+                        let parts = [
+                            item.placemark.administrativeArea,
+                            item.placemark.locality,
+                            item.placemark.subLocality,
+                            item.placemark.thoroughfare,
+                            item.placemark.subThoroughfare,
+                        ]
+                        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                        if !parts.isEmpty {
+                            return parts.joined(separator: " ")
+                        }
+                        return String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
+                    }()
+                    return PlaceSearchResult(
+                        id: "mk-\(idx)-\(title)-\(coord.latitude)-\(coord.longitude)",
+                        name: title,
+                        address: formattedAddr,
+                        latitude: coord.latitude,
+                        longitude: coord.longitude,
+                        isoCountryCode: item.placemark.isoCountryCode,
+                        isPureWGS84: false,
+                        isOSMResult: false,
+                        source: .apple
+                    )
                 }
+                return (mapped, nil)
+            } catch {
+                return ([], error)
             }
         } onCancel: {
             search.cancel()

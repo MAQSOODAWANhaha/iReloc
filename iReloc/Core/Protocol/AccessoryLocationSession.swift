@@ -75,7 +75,7 @@ public final class LiveLocationBox: @unchecked Sendable {
 /// Runs iAP2 / MFi / NMEA through a software-only local accessory endpoint, hardened for
 /// multi-hour continuous background operation (monotonic clocks, zero busy-wait polling,
 /// background micro-jitter, and endless capped exponential backoff for transient disruptions).
-public final class AccessoryLocationSession {
+public final class AccessoryLocationSession: @unchecked Sendable {
     public typealias EventCallback = @Sendable (ProtocolEvent) -> Void
     public typealias SnapshotCallback = @Sendable (SessionSnapshot) -> Void
 
@@ -86,6 +86,8 @@ public final class AccessoryLocationSession {
     private var cancelled = false
     private var wakeReconnectRequested = false
     private var runGeneration: UInt64 = 0
+    private var isLoopActive = false
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     private var activeLink: IAP2Link?
     private var activeSocket: RLStreamSocket?
     private var activeVirtualTransport: RLVirtualAccessoryTransport?
@@ -329,9 +331,10 @@ public final class AccessoryLocationSession {
 
     /// Uses the same MFi / NMEA session and refresh workflow over a software-only endpoint.
     public func start(configuration: SessionConfiguration, mfiSigner: RLMFiSigner) {
-        resetCancellation()
+        let myGeneration = resetCancellation(markLoopActive: true)
         queue.async { [weak self] in
             guard let self else { return }
+            defer { self.markLoopFinished(forGeneration: myGeneration) }
             // Wall-clock deadline respects real elapsed time across device sleep / screen lock.
             let wallDeadline = configuration.durationSeconds > 0
                 ? Date().addingTimeInterval(configuration.durationSeconds) : nil
@@ -341,19 +344,21 @@ public final class AccessoryLocationSession {
             self.onSnapshot(finalSnapshot)
             var shouldReconnect = true
             var consecutiveFailures = 0
-            while shouldReconnect && !self.isCancelled() {
+            while shouldReconnect && !self.isCancelled(forGeneration: myGeneration) {
                 if let wallDeadline, Date() >= wallDeadline { break }
-                self.sleepCondition.lock()
-                self.wakeReconnectRequested = false
-                self.sleepCondition.unlock()
                 var reconnectDelay: TimeInterval = 0.5
                 do {
-                    let transport = try RLVirtualAccessoryTransport { [weak self] event, details in
-                        self?.emitEvent(event, details: details)
-                    }
+                    let transport = try RLVirtualAccessoryTransport(
+                        eventHandler: { [weak self] event, details in
+                            self?.emitEvent(event, details: details)
+                        },
+                        shouldCancel: { [weak self] in
+                            self?.isCancelled(forGeneration: myGeneration) ?? true
+                        }
+                    )
                     self.stateLock.lock()
                     self.activeVirtualTransport = transport
-                    let cancelled = self.cancelled
+                    let cancelled = self.cancelled || self.runGeneration != myGeneration
                     self.stateLock.unlock()
                     defer {
                         transport.close()
@@ -364,7 +369,8 @@ public final class AccessoryLocationSession {
                     if cancelled { break }
                     let outcome = self.runOnSocket(
                         socket: transport.socket, configuration: configuration, mfiSigner: mfiSigner,
-                        initialSnapshot: finalSnapshot, overallWallDeadline: wallDeadline, keepRunningOnExit: true
+                        initialSnapshot: finalSnapshot, overallWallDeadline: wallDeadline,
+                        keepRunningOnExit: true, generation: myGeneration
                     )
                     switch outcome {
                     case .completed(let count):
@@ -395,12 +401,18 @@ public final class AccessoryLocationSession {
                         ])
                     }
                 } catch {
-                    let message = error.localizedDescription
                     let nsError = error as NSError
-                    // Only stop permanently for incompatible framework/ABI errors (code == 2).
+                    if nsError.domain == RLVirtualAccessoryErrorDomain &&
+                        nsError.code == RLVirtualAccessoryErrorCode.cancelled.rawValue {
+                        shouldReconnect = false
+                        break
+                    }
+                    let message = error.localizedDescription
+                    // Only stop permanently for incompatible framework/ABI errors.
                     // Transient failures (e.g. accessoryd restart / screen-lock transition) keep retrying
                     // with capped exponential backoff so multi-hour sessions self-heal automatically.
-                    let isPermanent = nsError.domain == "dev.ireloc.virtual-accessory" && nsError.code == 2
+                    let isPermanent = nsError.domain == RLVirtualAccessoryErrorDomain &&
+                        nsError.code == RLVirtualAccessoryErrorCode.incompatible.rawValue
                     consecutiveFailures += 1
                     self.emitEvent("virtual_accessory_error", details: [
                         "detail": message,
@@ -416,8 +428,11 @@ public final class AccessoryLocationSession {
                         reconnectDelay = min(30.0, 0.5 * pow(2.0, Double(min(consecutiveFailures - 1, 6))))
                     }
                 }
-                if shouldReconnect {
-                    self.sleepCancellable(reconnectDelay, wallDeadline: wallDeadline)
+                if shouldReconnect && !self.isCancelled(forGeneration: myGeneration) {
+                    self.sleepCondition.lock()
+                    self.wakeReconnectRequested = false
+                    self.sleepCondition.unlock()
+                    self.sleepCancellable(reconnectDelay, wallDeadline: wallDeadline, generation: myGeneration)
                 }
             }
             finalSnapshot.isRunning = false
@@ -432,14 +447,18 @@ public final class AccessoryLocationSession {
         mfiSigner: RLMFiSigner,
         completion: (() -> Void)? = nil
     ) {
-        resetCancellation()
+        let myGeneration = resetCancellation(markLoopActive: true)
         queue.async { [weak self] in
-            defer { completion?() }
+            defer {
+                self?.markLoopFinished(forGeneration: myGeneration)
+                completion?()
+            }
             _ = self?.runOnSocket(
                 socket: socket,
                 configuration: configuration,
                 mfiSigner: mfiSigner,
-                initialSnapshot: SessionSnapshot()
+                initialSnapshot: SessionSnapshot(),
+                generation: myGeneration
             )
         }
     }
@@ -473,6 +492,37 @@ public final class AccessoryLocationSession {
         }
     }
 
+    /// Stops the session and awaits until `runOnSocket` and `RLVirtualAccessoryTransport.close()`
+    /// have completely exited so a replacement session never overlaps with teardown.
+    public func stopAndWait() async {
+        stop()
+        await withCheckedContinuation { continuation in
+            stateLock.lock()
+            if !isLoopActive {
+                stateLock.unlock()
+                continuation.resume()
+                return
+            }
+            stopWaiters.append(continuation)
+            stateLock.unlock()
+        }
+    }
+
+    private func markLoopFinished(forGeneration generation: UInt64) {
+        stateLock.lock()
+        guard runGeneration == generation else {
+            stateLock.unlock()
+            return
+        }
+        isLoopActive = false
+        let waiters = stopWaiters
+        stopWaiters.removeAll()
+        stateLock.unlock()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
     private func forceCloseActiveTransports() {
         stateLock.lock()
         let link = activeLink
@@ -483,18 +533,24 @@ public final class AccessoryLocationSession {
         virtualTransport?.close()
     }
 
-    private func resetCancellation() {
+    @discardableResult
+    private func resetCancellation(markLoopActive: Bool = false) -> UInt64 {
         stateLock.lock()
         cancelled = false
         pendingKalmanReset = false
         burstMotionPacketsRemaining = 0
         pendingReconnectReason = nil
         runGeneration &+= 1
+        let gen = runGeneration
+        if markLoopActive {
+            isLoopActive = true
+        }
         stateLock.unlock()
 
         sleepCondition.lock()
         wakeReconnectRequested = false
         sleepCondition.unlock()
+        return gen
     }
 
     private func isCancelled() -> Bool {
@@ -503,10 +559,16 @@ public final class AccessoryLocationSession {
         return cancelled
     }
 
-    private func shouldInterruptLink() -> Bool {
+    private func isCancelled(forGeneration generation: UInt64) -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return cancelled || pendingReconnectReason != nil
+        return cancelled || runGeneration != generation
+    }
+
+    private func shouldInterruptLink(forGeneration generation: UInt64) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return cancelled || runGeneration != generation || pendingReconnectReason != nil
     }
 
     private static func sanitizeJSONValue(_ value: Any) -> Any {
@@ -557,7 +619,7 @@ public final class AccessoryLocationSession {
     }
 
     /// Zero-CPU-wakeup condition wait for reconnect backoff; wakes immediately on cancel or resume.
-    private func sleepCancellable(_ seconds: TimeInterval, wallDeadline: Date?) {
+    private func sleepCancellable(_ seconds: TimeInterval, wallDeadline: Date?, generation: UInt64) {
         let nowDate = Date()
         var targetDate = nowDate.addingTimeInterval(max(0.01, seconds))
         if let wallDeadline, wallDeadline < targetDate {
@@ -565,7 +627,7 @@ public final class AccessoryLocationSession {
         }
         sleepCondition.lock()
         defer { sleepCondition.unlock() }
-        while !isCancelled() && !wakeReconnectRequested {
+        while !isCancelled(forGeneration: generation) && !wakeReconnectRequested {
             if Date() >= targetDate { break }
             _ = sleepCondition.wait(until: targetDate)
         }
@@ -578,7 +640,8 @@ public final class AccessoryLocationSession {
         mfiSigner: RLMFiSigner,
         initialSnapshot: SessionSnapshot,
         overallWallDeadline: Date? = nil,
-        keepRunningOnExit: Bool = false
+        keepRunningOnExit: Bool = false,
+        generation: UInt64
     ) -> SocketRunOutcome {
         var snapshot = initialSnapshot
         snapshot.isRunning = true
@@ -588,7 +651,7 @@ public final class AccessoryLocationSession {
 
         let link = IAP2Link(
             socket: socket,
-            shouldCancel: { [weak self] in self?.shouldInterruptLink() ?? true }
+            shouldCancel: { [weak self] in self?.shouldInterruptLink(forGeneration: generation) ?? true }
         ) { [weak self] event, details in
             self?.emitEvent(event, details: details)
         }
@@ -629,7 +692,7 @@ public final class AccessoryLocationSession {
             var sawLocationStopped = false
             var reachedNaturalExpiry = false
 
-            while !isCancelled() {
+            while !isCancelled(forGeneration: generation) {
                 if let reconnectReason = consumeReconnectReason() {
                     if snapshot.authenticated {
                         // Avoid emitting void NMEA before a reconnect so `locationd` doesn't
@@ -691,7 +754,7 @@ public final class AccessoryLocationSession {
 
                 var incomingTimeout = pollSlice
                 var processedCount = 0
-                while !isCancelled(), processedCount < 16, let message = try link.receive(timeout: incomingTimeout) {
+                while !isCancelled(forGeneration: generation), processedCount < 16, let message = try link.receive(timeout: incomingTimeout) {
                     processedCount += 1
                     incomingTimeout = 0.001
                     let fields = try RLIAP2Parameter.parseParameters(from: message.body)
@@ -712,7 +775,7 @@ public final class AccessoryLocationSession {
 
                     case 0x1D03: // IdentificationRejected
                         let rejectedIds = fields.map { Int($0.identifier) }
-                        throw IAP2LinkError.protocolError("Identification rejected: \(rejectedIds)")
+                        throw IAP2LinkError.identificationRejected("Identification rejected: \(rejectedIds)")
 
                     case 0xAA00: // RequestAuthenticationCertificate
                         let certBody = RLIAP2Parameter.encode(0, data: mfiSigner.certificateContainerData)
@@ -735,7 +798,7 @@ public final class AccessoryLocationSession {
                         onAuthenticated?()
 
                     case 0xAA04: // AuthenticationFailed
-                        throw IAP2LinkError.protocolError("Accessory authentication failed (0xAA04)")
+                        throw IAP2LinkError.authenticationFailed("Accessory authentication failed (0xAA04)")
 
                     case 0xFFFA: // StartLocationInformation
                         activeSentences = Set(
@@ -789,7 +852,7 @@ public final class AccessoryLocationSession {
                    snapshot.identified,
                    snapshot.authenticated,
                    !activeSentences.isEmpty,
-                   !isCancelled() {
+                   !isCancelled(forGeneration: generation) {
                     stateLock.lock()
                     let shouldResetKalman = pendingKalmanReset
                     pendingKalmanReset = false
@@ -797,6 +860,7 @@ public final class AccessoryLocationSession {
 
                     if shouldResetKalman {
                         lastSent.removeAll()
+                        telemetrySynthesizer.resetStationaryDrift()
                         let voidMap = NMEAGenerator.voidLocationSentences()
                         let voidOutgoing = activeSentences.sorted().compactMap { voidMap[$0] }
                         if !voidOutgoing.isEmpty, let voidMsg = try? NMEAGenerator.locationMessage(sentences: voidOutgoing) {
@@ -834,6 +898,7 @@ public final class AccessoryLocationSession {
                             target = step.location
                             locationBox.set(target)
                             if step.didTeleportLap {
+                                telemetrySynthesizer.resetStationaryDrift()
                                 let voidMap = NMEAGenerator.voidLocationSentences()
                                 let voidOutgoing = activeSentences.sorted().compactMap { voidMap[$0] }
                                 if !voidOutgoing.isEmpty, let voidMsg = try? NMEAGenerator.locationMessage(sentences: voidOutgoing) {
@@ -863,14 +928,14 @@ public final class AccessoryLocationSession {
                                 lon2: target.longitude
                             ) > 15_000.0
                         }()
-                        let useSmoothFixedJitter = (trajectoryDriver == nil && joystickDriver == nil && effectiveStationaryJitter)
+                        let useSmoothStationaryJitter = effectiveStationaryJitter && target.speedKnots <= 0.01
 
                         var frame = telemetrySynthesizer.synthesize(
                             for: target,
                             confirmed: confirmed,
                             microJitterEnabled: jitter,
                             highAuthority: !confirmed || burstActive || isDistantTarget,
-                            applySmoothStationaryJitter: useSmoothFixedJitter
+                            applySmoothStationaryJitter: useSmoothStationaryJitter
                         )
 
                         stateLock.lock()
@@ -925,7 +990,7 @@ public final class AccessoryLocationSession {
                 }
             }
 
-            if (isCancelled() || reachedNaturalExpiry) && snapshot.authenticated {
+            if (isCancelled(forGeneration: generation) || reachedNaturalExpiry) && snapshot.authenticated {
                 performGracefulTeardown(link: link, activeSentences: activeSentences)
             }
 
@@ -940,7 +1005,7 @@ public final class AccessoryLocationSession {
             }
             return .completed(packetCount: snapshot.packetsAcknowledged)
         } catch {
-            if isCancelled() {
+            if isCancelled(forGeneration: generation) {
                 if snapshot.authenticated {
                     performGracefulTeardown(link: link, activeSentences: Set(snapshot.activeSentences))
                 }
@@ -960,7 +1025,11 @@ public final class AccessoryLocationSession {
                 return .reconnectRequested(reconnectReason, packetCount: snapshot.packetsAcknowledged)
             }
             let message = error.localizedDescription
-            let isFatal = message.contains("0xAA04") || message.contains("Identification rejected")
+            let isFatal: Bool = {
+                if case IAP2LinkError.authenticationFailed = error { return true }
+                if case IAP2LinkError.identificationRejected = error { return true }
+                return false
+            }()
             if isFatal || !keepRunningOnExit {
                 snapshot.lastError = message
                 emitEvent("error", details: ["detail": message], isError: true)

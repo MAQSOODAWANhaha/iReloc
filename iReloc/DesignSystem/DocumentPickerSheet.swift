@@ -2,35 +2,6 @@ import Foundation
 import UIKit
 import UniformTypeIdentifiers
 
-/// File categories selectable via the native UIKit `UIDocumentPickerViewController`.
-enum DocumentImportKind: Sendable {
-    case gpx
-    case backupOrGPX
-
-    var contentTypes: [UTType] {
-        var types: [UTType] = []
-        func appendUnique(_ type: UTType?) {
-            guard let type, !types.contains(type) else { return }
-            types.append(type)
-        }
-        switch self {
-        case .gpx:
-            appendUnique(.irelocGPX)
-            appendUnique(UTType(filenameExtension: "gpx"))
-            appendUnique(.xml)
-            appendUnique(.data)
-        case .backupOrGPX:
-            appendUnique(.json)
-            appendUnique(UTType(filenameExtension: "json"))
-            appendUnique(.irelocGPX)
-            appendUnique(UTType(filenameExtension: "gpx"))
-            appendUnique(.xml)
-            appendUnique(.data)
-        }
-        return types
-    }
-}
-
 /// Presents native UIKit `UIDocumentPickerViewController(asCopy: true)` directly from the active
 /// key window's topmost view controller, avoiding SwiftUI `.fileImporter` multi-modifier conflicts,
 /// sheet dismissal races, and external security-scoped file read failures.
@@ -48,10 +19,14 @@ final class iRelocDocumentPicker: NSObject, UIDocumentPickerDelegate, UIAdaptive
     }
 
     static func present(
-        kind: DocumentImportKind,
+        contentTypes: [UTType],
         onPick: @escaping (URL) -> Void,
         onCancel: (() -> Void)? = nil
     ) {
+        guard Self.activeSession == nil else {
+            onCancel?()
+            return
+        }
         guard let presenter = topmostPresenter() else {
             onCancel?()
             return
@@ -62,12 +37,12 @@ final class iRelocDocumentPicker: NSObject, UIDocumentPickerDelegate, UIAdaptive
             if let coordinator = dismissing.transitionCoordinator {
                 coordinator.animate(alongsideTransition: nil) { _ in
                     Task { @MainActor in
-                        Self.present(kind: kind, onPick: onPick, onCancel: onCancel)
+                        Self.present(contentTypes: contentTypes, onPick: onPick, onCancel: onCancel)
                     }
                 }
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    Self.present(kind: kind, onPick: onPick, onCancel: onCancel)
+                    Self.present(contentTypes: contentTypes, onPick: onPick, onCancel: onCancel)
                 }
             }
             return
@@ -76,7 +51,7 @@ final class iRelocDocumentPicker: NSObject, UIDocumentPickerDelegate, UIAdaptive
         let session = iRelocDocumentPicker(onPick: onPick, onCancel: onCancel)
         Self.activeSession = session
 
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: kind.contentTypes, asCopy: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
         picker.delegate = session
         picker.allowsMultipleSelection = false
         picker.shouldShowFileExtensions = true
@@ -94,21 +69,30 @@ final class iRelocDocumentPicker: NSObject, UIDocumentPickerDelegate, UIAdaptive
             return
         }
 
-        // Copy synchronously while the picker's `asCopy` temp file is guaranteed alive.
-        let stagedURL = Self.stageTemporaryCopy(from: pickedURL) ?? pickedURL
-        Task { @MainActor in
-            guard let session = Self.activeSession else { return }
-            Self.activeSession = nil
-            // Wait for UIKit's picker dismissal animation to complete so any SwiftUI alert presents cleanly.
-            if let coordinator = controller.transitionCoordinator {
-                coordinator.animate(alongsideTransition: nil) { _ in
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+        let accessed = pickedURL.startAccessingSecurityScopedResource()
+        Task.detached(priority: .userInitiated) {
+            let stagedURL = Self.stageTemporaryCopy(from: pickedURL)
+            if accessed {
+                pickedURL.stopAccessingSecurityScopedResource()
+            }
+            await MainActor.run {
+                guard let session = Self.activeSession else { return }
+                Self.activeSession = nil
+                guard let stagedURL else {
+                    session.onCancel?()
+                    return
+                }
+                // Wait for UIKit's picker dismissal animation to complete so any SwiftUI alert presents cleanly.
+                if let coordinator = controller.transitionCoordinator {
+                    coordinator.animate(alongsideTransition: nil) { _ in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                            session.onPick(stagedURL)
+                        }
+                    }
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
                         session.onPick(stagedURL)
                     }
-                }
-            } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
-                    session.onPick(stagedURL)
                 }
             }
         }
@@ -135,14 +119,7 @@ final class iRelocDocumentPicker: NSObject, UIDocumentPickerDelegate, UIAdaptive
     }
 
     private static func topmostPresenter() -> UIViewController? {
-        let keyWindow = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-            ?? UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first
+        let keyWindow = UIApplication.shared.irelocActiveKeyWindow
         guard var top = keyWindow?.rootViewController else { return nil }
         while let presented = top.presentedViewController, !presented.isBeingDismissed {
             top = presented
@@ -151,13 +128,6 @@ final class iRelocDocumentPicker: NSObject, UIDocumentPickerDelegate, UIAdaptive
     }
 
     private nonisolated static func stageTemporaryCopy(from sourceURL: URL) -> URL? {
-        let accessed = sourceURL.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                sourceURL.stopAccessingSecurityScopedResource()
-            }
-        }
-
         let fm = FileManager.default
         let stagingDir = fm.temporaryDirectory.appendingPathComponent("iRelocImport", isDirectory: true)
         do {

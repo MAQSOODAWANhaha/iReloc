@@ -66,6 +66,9 @@ public enum GPXCodec {
         parser.shouldResolveExternalEntities = false
 
         guard parser.parse() else {
+            if delegate.didExceedPointLimit {
+                throw GPXCodecError.fileTooLarge
+            }
             let reason = parser.parserError?.localizedDescription ?? "parse error"
             throw GPXCodecError.invalidXML(reason)
         }
@@ -251,6 +254,11 @@ public enum GPXCodec {
         lines.append("  </metadata>")
 
         for wp in waypoints {
+            guard wp.latitude.isFinite, wp.longitude.isFinite,
+                  (-90.0...90.0).contains(wp.latitude),
+                  (-180.0...180.0).contains(wp.longitude) else {
+                continue
+            }
             let latStr = String(format: "%.6f", wp.latitude)
             let lonStr = String(format: "%.6f", wp.longitude)
             let altStr = String(format: "%.1f", clampAltitude(wp.altitude))
@@ -260,16 +268,20 @@ public enum GPXCodec {
             lines.append("  </wpt>")
         }
 
-        if !points.isEmpty {
+        let validPoints = points.filter {
+            $0.latitude.isFinite && $0.longitude.isFinite &&
+            (-90.0...90.0).contains($0.latitude) && (-180.0...180.0).contains($0.longitude)
+        }
+        if !validPoints.isEmpty {
             lines.append("  <trk>")
             lines.append("    <name>\(escapeXML(safeName))</name>")
             lines.append("    <trkseg>")
             let safeSpeed = max(0.3, speedMetersPerSecond.isFinite ? speedMetersPerSecond : 3.0)
             var elapsed: TimeInterval = 0
-            for idx in points.indices {
-                let pt = points[idx]
+            for idx in validPoints.indices {
+                let pt = validPoints[idx]
                 if idx > 0 {
-                    let dist = RouteGeometry.distanceMeters(from: points[idx - 1], to: pt)
+                    let dist = RouteGeometry.distanceMeters(from: validPoints[idx - 1], to: pt)
                     elapsed += dist / safeSpeed
                 }
                 let latStr = String(format: "%.6f", pt.latitude)
@@ -392,6 +404,7 @@ public enum GPXCodec {
         private var currentPoint: ParsedPoint?
         private var currentPointKind: String?
         private var totalParsedPoints = 0
+        var didExceedPointLimit = false
         private static let maxTextLength = 16_384
         private static let maxTotalPoints = 250_000
 
@@ -500,6 +513,7 @@ public enum GPXCodec {
                 }
             } else if (tag == "trkpt" || tag == "rtept" || tag == "wpt"), let pt = currentPoint, currentPointKind == tag {
                 if totalParsedPoints >= Self.maxTotalPoints {
+                    didExceedPointLimit = true
                     currentPoint = nil
                     currentPointKind = nil
                     parser.abortParsing()

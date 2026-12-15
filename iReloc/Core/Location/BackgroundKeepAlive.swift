@@ -483,10 +483,21 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
 
     // MARK: - CLLocationManagerDelegate
 
+    private nonisolated func runOnMainActor(_ work: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(work)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(work)
+            }
+        }
+    }
+
     public nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let newStatus = manager.authorizationStatus
         let newAccuracy = manager.accuracyAuthorization
-        Task { @MainActor in
+        runOnMainActor { [weak self] in
+            guard let self else { return }
             self.onAuthorizationChange?(newStatus, newAccuracy)
             guard self.isActive else { return }
             let recovered = (self.lastAuthStatus == .denied || self.lastAuthStatus == .restricted)
@@ -504,8 +515,8 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     public nonisolated func locationManagerDidPauseLocationUpdates(_ manager: CLLocationManager) {
-        Task { @MainActor in
-            guard self.isActive, self.locationSubscriptionActive else { return }
+        runOnMainActor { [weak self] in
+            guard let self, self.isActive, self.locationSubscriptionActive else { return }
             self.isLocationUpdating = false
             self.startBackgroundLocation(forceRestart: false)
             self.emitStatus("keepalive_location_resumed_after_pause")
@@ -514,8 +525,8 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
-        Task { @MainActor in
-            guard self.isActive else { return }
+        runOnMainActor { [weak self] in
+            guard let self, self.isActive else { return }
             self.lastLocationCallbackAt = Self.monotonicNow
             if !self.keepTransientTaskActive && self.backgroundTaskID != .invalid {
                 self.endBackgroundTask()

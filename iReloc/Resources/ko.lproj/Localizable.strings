@@ -325,7 +325,7 @@
 "error.virtual.no_framework" = "이 iOS 버전에서 CoreAccessories를 로드할 수 없습니다.";
 "error.virtual.no_client" = "이 iOS 버전에서 호환되는 ACCTransportClient를 찾지 못했습니다.";
 "error.virtual.incompatible_abi" = "호환되지 않는 가상 액세서리 인터페이스: %@";
-"error.virtual.socketpair" = "가상 액세서리 socketpair 실패: %s";
+"error.virtual.socketpair" = "가상 액세서리 socketpair 실패: %@";
 "error.virtual.create_conn" = "시스템이 가상 액세서리 연결 생성을 거부했습니다. 프로토콜 로그를 확인하세요.";
 "error.virtual.create_endpoint" = "시스템이 iAP2 가상 엔드포인트 생성 또는 게시를 거부했습니다.";
 "error.virtual.no_detection" = "가상 엔드포인트가 iAP2 감지 응답을 반환하지 않았습니다.";
@@ -526,3 +526,24 @@
 "settings.update.error_title" = "업데이트 확인 실패";
 "settings.update.no_release" = "아직 게시된 릴리스가 없습니다.";
 "settings.update.open_releases" = "Releases 페이지 열기";
+
+"route.saved.default_name" = "저장된 경로";
+
+"external.confirm.url_title" = "외부 링크 동작 확인";
+"external.confirm.file_title" = "파일 가져오기 확인";
+"external.confirm.allow" = "확인";
+"external.confirm.file_import" = "외부 파일 \"%@\"을(를) iReloc로 가져오시겠습니까?";
+"external.confirm.url_start" = "위치를 \"%@\"(으)로 전환하시겠습니까?";
+"external.confirm.url_route" = "저장된 경로 \"%@\"을(를) 불러오시겠습니까?";
+"external.confirm.url_favorite" = "\"%@\"을(를) 즐겨찾기에 추가하시겠습니까?";
+"external.confirm.url_stop" = "진행 중인 위치 세션을 중지하시겠습니까?";
+"external.confirm.url_refresh" = "위치 서비스 새로고침 가이드를 여시겠습니까?";
+
+"accessibility.decrease_interval" = "새로고침 간격 줄이기";
+"accessibility.increase_interval" = "새로고침 간격 늘리기";
+"accessibility.decrease_speed" = "속도 줄이기";
+"accessibility.increase_speed" = "속도 높이기";
+"accessibility.move_up" = "경유지 위로 이동";
+"accessibility.move_down" = "경유지 아래로 이동";
+"accessibility.undo" = "실행 취소";
+"accessibility.save_route" = "경로 저장";

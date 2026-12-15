@@ -325,7 +325,7 @@
 "error.virtual.no_framework" = "このiOSバージョンではCoreAccessoriesを読み込めません。";
 "error.virtual.no_client" = "このiOSバージョンでは互換性のあるACCTransportClientが見つかりません。";
 "error.virtual.incompatible_abi" = "仮想アクセサリのインターフェースに互換性がありません：%@";
-"error.virtual.socketpair" = "仮想アクセサリのsocketpairの作成に失敗しました：%s";
+"error.virtual.socketpair" = "仮想アクセサリのsocketpairの作成に失敗しました：%@";
 "error.virtual.create_conn" = "仮想アクセサリ接続の作成がシステムにより拒否されました。プロトコルログを確認してください。";
 "error.virtual.create_endpoint" = "iAP2仮想エンドポイントの作成または公開がシステムにより拒否されました。";
 "error.virtual.no_detection" = "仮想エンドポイントからiAP2検出応答が返されませんでした。";
@@ -526,3 +526,24 @@
 "settings.update.error_title" = "アップデート確認に失敗しました";
 "settings.update.no_release" = "まだリリースが公開されていません。";
 "settings.update.open_releases" = "Releases ページを開く";
+
+"route.saved.default_name" = "保存済みルート";
+
+"external.confirm.url_title" = "外部リンク操作の確認";
+"external.confirm.file_title" = "ファイル読み込みの確認";
+"external.confirm.allow" = "確認";
+"external.confirm.file_import" = "外部ファイル「%@」を iReloc に読み込みますか？";
+"external.confirm.url_start" = "位置を「%@」に切り替えますか？";
+"external.confirm.url_route" = "保存済みルート「%@」を読み込みますか？";
+"external.confirm.url_favorite" = "「%@」をお気に入りに追加しますか？";
+"external.confirm.url_stop" = "実行中の位置シミュレーションを停止しますか？";
+"external.confirm.url_refresh" = "位置情報サービスの更新ガイドを開きますか？";
+
+"accessibility.decrease_interval" = "更新間隔を短くする";
+"accessibility.increase_interval" = "更新間隔を長くする";
+"accessibility.decrease_speed" = "速度を下げる";
+"accessibility.increase_speed" = "速度を上げる";
+"accessibility.move_up" = "経由地を上に移動";
+"accessibility.move_down" = "経由地を下に移動";
+"accessibility.undo" = "元に戻す";
+"accessibility.save_route" = "ルートを保存";

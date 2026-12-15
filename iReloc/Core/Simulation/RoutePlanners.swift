@@ -171,6 +171,7 @@ public enum RoadRoutePlanner {
         to end: CLLocationCoordinate2D,
         transportType: MKDirectionsTransportType
     ) async -> [CLLocationCoordinate2D]? {
+        guard !Task.isCancelled else { return nil }
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: start))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: end))
@@ -179,21 +180,16 @@ public enum RoadRoutePlanner {
 
         let directions = MKDirections(request: request)
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                directions.calculate { response, _ in
-                    guard let route = response?.routes.first else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    let count = route.polyline.pointCount
-                    guard count >= 2 else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    var coords = [CLLocationCoordinate2D](repeating: kCLLocationCoordinate2DInvalid, count: count)
-                    route.polyline.getCoordinates(&coords, range: NSRange(location: 0, length: count))
-                    continuation.resume(returning: coords)
-                }
+            do {
+                let response = try await directions.calculate()
+                guard let route = response.routes.first else { return nil }
+                let count = route.polyline.pointCount
+                guard count >= 2 else { return nil }
+                var coords = [CLLocationCoordinate2D](repeating: kCLLocationCoordinate2DInvalid, count: count)
+                route.polyline.getCoordinates(&coords, range: NSRange(location: 0, length: count))
+                return coords
+            } catch {
+                return nil
             }
         } onCancel: {
             directions.cancel()
@@ -203,60 +199,7 @@ public enum RoadRoutePlanner {
     /// Samples up to 16 evenly spaced points along the route using Open-Meteo's batch elevation API
     /// in a single request and linearly interpolates altitudes across all polyline vertices.
     public static func enrichElevationProfile(for points: [RoutePoint]) async -> [RoutePoint] {
-        guard points.count >= 2 else { return points }
-        let sampleCount = min(16, points.count)
-        var sampleIndices: [Int] = []
-        sampleIndices.reserveCapacity(sampleCount)
-        if sampleCount == points.count {
-            sampleIndices = Array(0..<points.count)
-        } else {
-            for i in 0..<sampleCount {
-                let idx = Int((Double(i) * Double(points.count - 1) / Double(sampleCount - 1)).rounded())
-                if sampleIndices.last != idx {
-                    sampleIndices.append(idx)
-                }
-            }
-        }
-
-        let lats = sampleIndices.map { String(format: "%.5f", points[$0].latitude) }.joined(separator: ",")
-        let lons = sampleIndices.map { String(format: "%.5f", points[$0].longitude) }.joined(separator: ",")
-        guard let url = URL(string: "https://api.open-meteo.com/v1/elevation?latitude=\(lats)&longitude=\(lons)") else {
-            return points
-        }
-
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 3.0
-        req.setValue("iReloc/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let values = json["elevation"] as? [NSNumber],
-                  values.count == sampleIndices.count else {
-                return points
-            }
-
-            let sampleAlts = values.map { min(50_000.0, max(-500.0, $0.doubleValue)) }
-            guard sampleAlts.allSatisfy(\.isFinite) else { return points }
-
-            var updated = points
-            for seg in 0..<(sampleIndices.count - 1) {
-                let i0 = sampleIndices[seg]
-                let i1 = sampleIndices[seg + 1]
-                let a0 = sampleAlts[seg]
-                let a1 = sampleAlts[seg + 1]
-                let span = Double(max(1, i1 - i0))
-                for idx in i0...i1 {
-                    let t = Double(idx - i0) / span
-                    updated[idx].altitude = ((a0 + (a1 - a0) * t) * 10.0).rounded() / 10.0
-                }
-            }
-            return updated
-        } catch {
-            return points
-        }
+        await ElevationService.enrichElevationProfile(for: points)
     }
 }
 

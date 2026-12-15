@@ -207,6 +207,7 @@ struct InteractiveMKMapView: UIViewRepresentable {
     var realLocationCoordinate: CLLocationCoordinate2D? = nil
     var routePolyline: [CLLocationCoordinate2D] = []
     var routeWaypoints: [CLLocationCoordinate2D] = []
+    var routeRevision: UInt64 = 0
     var showActivePin: Bool = true
     var isFreehandDrawing: Bool = false
     var freehandHeadCoordinate: CLLocationCoordinate2D? = nil
@@ -264,12 +265,18 @@ struct InteractiveMKMapView: UIViewRepresentable {
         if showActivePin {
             let activeAnn = TaggedAnnotation(kind: .active, isDirectional: activeHeadingDegrees != nil)
             activeAnn.coordinate = activeCoordinate
-            activeAnn.title = L10n.tr("map.pin.active")
+            activeAnn.title = context.coordinator.activePinTitle
             mapView.addAnnotation(activeAnn)
             context.coordinator.activeAnnotation = activeAnn
         }
 
-        context.coordinator.syncRoute(on: mapView, polyline: routePolyline, waypoints: routeWaypoints, isRunning: isSessionRunning)
+        context.coordinator.syncRoute(
+            on: mapView,
+            polyline: routePolyline,
+            waypoints: routeWaypoints,
+            revision: routeRevision,
+            isRunning: isSessionRunning
+        )
 
         let region = MKCoordinateRegion(
             center: activeCoordinate,
@@ -315,7 +322,7 @@ struct InteractiveMKMapView: UIViewRepresentable {
                 context.coordinator.activeAnnotation = nil
             }
             if let activeAnn = context.coordinator.activeAnnotation {
-                let activeTitle = L10n.tr("map.pin.active")
+                let activeTitle = context.coordinator.activePinTitle
                 if activeAnn.title != activeTitle {
                     activeAnn.title = activeTitle
                 }
@@ -337,7 +344,7 @@ struct InteractiveMKMapView: UIViewRepresentable {
             } else {
                 let activeAnn = TaggedAnnotation(kind: .active, isDirectional: wantDirectional)
                 activeAnn.coordinate = activeCoordinate
-                activeAnn.title = L10n.tr("map.pin.active")
+                activeAnn.title = context.coordinator.activePinTitle
                 mapView.addAnnotation(activeAnn)
                 context.coordinator.activeAnnotation = activeAnn
             }
@@ -347,7 +354,7 @@ struct InteractiveMKMapView: UIViewRepresentable {
         }
 
         if let pending = pendingCoordinate {
-            let pendingTitle = L10n.tr("map.pin.pending")
+            let pendingTitle = context.coordinator.pendingPinTitle
             if let existing = context.coordinator.pendingAnnotation {
                 if existing.title != pendingTitle {
                     existing.title = pendingTitle
@@ -388,7 +395,13 @@ struct InteractiveMKMapView: UIViewRepresentable {
             context.coordinator.realLocationAnnotation = nil
         }
 
-        context.coordinator.syncRoute(on: mapView, polyline: routePolyline, waypoints: routeWaypoints, isRunning: isSessionRunning)
+        context.coordinator.syncRoute(
+            on: mapView,
+            polyline: routePolyline,
+            waypoints: routeWaypoints,
+            revision: routeRevision,
+            isRunning: isSessionRunning
+        )
 
         if let target = cameraTarget {
             let region = MKCoordinateRegion(
@@ -460,9 +473,15 @@ struct InteractiveMKMapView: UIViewRepresentable {
         var realLocationAnnotation: RealLocationAnnotation?
         var routeOverlay: MKPolyline?
         var routeWaypointAnnotations: [RoutePinAnnotation] = []
-        var lastPolylineSignature = ""
-        var lastWaypointsSignature = ""
+        var lastRouteRevision: UInt64?
+        var lastRoutePointCount: Int = 0
+        var lastWaypointCount: Int = 0
         var lastRunningColorState = false
+        let activePinTitle = L10n.tr("map.pin.active")
+        let pendingPinTitle = L10n.tr("map.pin.pending")
+        private var lastFreehandEnabled: Bool?
+        private var lastFreehandHead: CLLocationCoordinate2D?
+        private var lastFreehandTail: CLLocationCoordinate2D?
 
         private var twoFingerStartRect: MKMapRect?
         private var twoFingerAnchorPoint: MKMapPoint?
@@ -596,15 +615,38 @@ struct InteractiveMKMapView: UIViewRepresentable {
             }
         }
 
+        private static func coordsEqual(_ a: CLLocationCoordinate2D?, _ b: CLLocationCoordinate2D?) -> Bool {
+            switch (a, b) {
+            case (nil, nil): return true
+            case (let ca?, let cb?):
+                return abs(ca.latitude - cb.latitude) <= 1e-9 && abs(ca.longitude - cb.longitude) <= 1e-9
+            default: return false
+            }
+        }
+
         func updateFreehandDrawing(
             _ enabled: Bool,
             head: CLLocationCoordinate2D?,
             tail: CLLocationCoordinate2D?,
             on host: MKFreehandHostView
         ) {
+            let enabledChanged = (lastFreehandEnabled != enabled)
+            let endpointsChanged = enabled && (!Self.coordsEqual(lastFreehandHead, head) || !Self.coordsEqual(lastFreehandTail, tail))
+            guard enabledChanged || endpointsChanged else { return }
+            lastFreehandEnabled = enabled
+            if enabled {
+                lastFreehandHead = head
+                lastFreehandTail = tail
+            } else {
+                lastFreehandHead = nil
+                lastFreehandTail = nil
+            }
+
             let mapView = host.mapView
             host.freehandOverlay.isDrawingEnabled = enabled
-            host.freehandOverlay.setContinuationEndpoints(head: head, tail: tail)
+            if enabled {
+                host.freehandOverlay.setContinuationEndpoints(head: head, tail: tail)
+            }
             if mapView.isScrollEnabled == enabled {
                 mapView.isScrollEnabled = !enabled
             }
@@ -621,37 +663,17 @@ struct InteractiveMKMapView: UIViewRepresentable {
             doubleTapRecognizer?.isEnabled = !enabled
         }
 
-        private static func polylineSignature(for polyline: [CLLocationCoordinate2D]) -> String {
-            guard !polyline.isEmpty else { return "" }
-            var hash: UInt64 = 14695981039346656037
-            let strideStep = max(1, polyline.count / 32)
-            var idx = 0
-            while idx < polyline.count {
-                let c = polyline[idx]
-                let latBits = Int64((c.latitude * 1e5).rounded())
-                let lonBits = Int64((c.longitude * 1e5).rounded())
-                hash = (hash ^ UInt64(bitPattern: latBits)) &* 1099511628211
-                hash = (hash ^ UInt64(bitPattern: lonBits)) &* 1099511628211
-                idx += strideStep
-            }
-            if let last = polyline.last {
-                let latBits = Int64((last.latitude * 1e5).rounded())
-                let lonBits = Int64((last.longitude * 1e5).rounded())
-                hash = (hash ^ UInt64(bitPattern: latBits)) &* 1099511628211
-                hash = (hash ^ UInt64(bitPattern: lonBits)) &* 1099511628211
-            }
-            return "\(polyline.count):\(hash)"
-        }
-
         func syncRoute(
             on mapView: MKMapView,
             polyline: [CLLocationCoordinate2D],
             waypoints: [CLLocationCoordinate2D],
+            revision: UInt64,
             isRunning: Bool
         ) {
-            let polySig = Self.polylineSignature(for: polyline)
-            if polySig != lastPolylineSignature || lastRunningColorState != isRunning {
-                lastPolylineSignature = polySig
+            let needsSync = lastRouteRevision != revision
+                || lastRoutePointCount != polyline.count
+                || lastWaypointCount != waypoints.count
+            if needsSync || lastRunningColorState != isRunning {
                 lastRunningColorState = isRunning
                 if let existing = routeOverlay {
                     mapView.removeOverlay(existing)
@@ -664,9 +686,10 @@ struct InteractiveMKMapView: UIViewRepresentable {
                 }
             }
 
-            let wpSig = waypoints.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) }.joined(separator: ";")
-            if wpSig != lastWaypointsSignature {
-                lastWaypointsSignature = wpSig
+            if needsSync {
+                lastRouteRevision = revision
+                lastRoutePointCount = polyline.count
+                lastWaypointCount = waypoints.count
                 if !routeWaypointAnnotations.isEmpty {
                     mapView.removeAnnotations(routeWaypointAnnotations)
                     routeWaypointAnnotations.removeAll()

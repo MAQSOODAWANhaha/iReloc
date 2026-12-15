@@ -12,6 +12,14 @@ static inline double RLMonotonicNow(void) {
     return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
 }
 
+static NSString *RLSockErrnoString(int errnum) {
+    char errBuf[128] = {0};
+    if (strerror_r(errnum, errBuf, sizeof(errBuf)) == 0 && errBuf[0] != '\0') {
+        return [NSString stringWithUTF8String:errBuf] ?: @"unknown";
+    }
+    return [NSString stringWithFormat:@"errno %d", errnum];
+}
+
 static NSError *RLSockError(RLErrorCode code, NSString *message) {
     return [NSError errorWithDomain:RLErrorDomain
                                code:code
@@ -86,24 +94,29 @@ static int RLPollFD(int fd, int wakeFD, const atomic_bool *closedFlag, short eve
     self = [super init];
     if (!self) return nil;
 
-    atomic_init(&_fd, fd);
+    atomic_init(&_fd, fd >= 0 ? fd : -1);
     _wakePipe[0] = -1;
     _wakePipe[1] = -1;
-    if (pipe(_wakePipe) == 0) {
-        fcntl(_wakePipe[0], F_SETFL, O_NONBLOCK);
-        fcntl(_wakePipe[1], F_SETFL, O_NONBLOCK);
-    }
-
-    int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (flags >= 0) {
-        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-    }
-
-    atomic_init(&_closedFlag, false);
+    atomic_init(&_closedFlag, fd < 0);
     atomic_init(&_nudgedFlag, false);
     _readBuffer = [NSMutableData data];
+
+    if (fd >= 0) {
+        if (pipe(_wakePipe) == 0) {
+            fcntl(_wakePipe[0], F_SETFL, O_NONBLOCK);
+            fcntl(_wakePipe[1], F_SETFL, O_NONBLOCK);
+#ifdef F_SETNOSIGPIPE
+            fcntl(_wakePipe[1], F_SETNOSIGPIPE, 1);
+#endif
+        }
+
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) {
+            fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        }
+    }
     return self;
 }
 
@@ -171,14 +184,14 @@ static int RLPollFD(int fd, int wakeFD, const atomic_bool *closedFlag, short eve
             } else {
                 if (error) {
                     *error = RLSockError(RLErrorSocketIO,
-                                         [NSString stringWithFormat:@"Socket write failed: %s", strerror(errno)]);
+                                         [NSString stringWithFormat:@"Socket write failed: %@", RLSockErrnoString(errno)]);
                 }
             }
             return NO;
         }
         if (error) {
             *error = RLSockError(RLErrorSocketIO,
-                                 [NSString stringWithFormat:@"Socket write failed: %s", strerror(errno)]);
+                                 [NSString stringWithFormat:@"Socket write failed: %@", RLSockErrnoString(errno)]);
         }
         return NO;
     }
@@ -255,14 +268,14 @@ static int RLPollFD(int fd, int wakeFD, const atomic_bool *closedFlag, short eve
             } else {
                 if (error) {
                     *error = RLSockError(RLErrorSocketIO,
-                                         [NSString stringWithFormat:@"Socket read failed: %s", strerror(errno)]);
+                                         [NSString stringWithFormat:@"Socket read failed: %@", RLSockErrnoString(errno)]);
                 }
             }
             return nil;
         }
         if (error) {
             *error = RLSockError(RLErrorSocketIO,
-                                 [NSString stringWithFormat:@"Socket read failed: %s", strerror(errno)]);
+                                 [NSString stringWithFormat:@"Socket read failed: %@", RLSockErrnoString(errno)]);
         }
         return nil;
     }

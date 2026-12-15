@@ -186,7 +186,13 @@ public enum SearchQueryNormalizer {
 
         var result = spaced
         for entry in cjkCountryMap where result.contains(entry.token) {
-            result = result.replacingOccurrences(of: entry.token, with: ", \(entry.english), ")
+            let escaped = NSRegularExpression.escapedPattern(for: entry.token)
+            let boundaryPattern = "(?<=^|[\\s,，、])" + escaped + "(?=$|[\\s,，、])"
+            result = result.replacingOccurrences(
+                of: boundaryPattern,
+                with: ", \(entry.english), ",
+                options: .regularExpression
+            )
         }
         result = expandStreetAbbreviations(result)
         result = result
@@ -233,10 +239,13 @@ public enum SearchQueryNormalizer {
         return out
     }
 
+    private static let leadingHouseNumberRegex = try? NSRegularExpression(
+        pattern: #"^(\d+[A-Za-z]?(?:-\d+[A-Za-z]?)?)\s+(.+)$"#
+    )
+
     public static func stripLeadingHouseNumber(_ input: String) -> (houseNumber: String, streetQuery: String)? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pattern = #"^(\d+[A-Za-z]?(?:-\d+[A-Za-z]?)?)\s+(.+)$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = leadingHouseNumberRegex,
               let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
               let numRange = Range(match.range(at: 1), in: trimmed),
               let restRange = Range(match.range(at: 2), in: trimmed) else {
@@ -283,6 +292,8 @@ actor SearchResponseCache {
             lruKeys.removeAll { $0 == key }
             return nil
         }
+        lruKeys.removeAll { $0 == key }
+        lruKeys.append(key)
         return entry.results
     }
 

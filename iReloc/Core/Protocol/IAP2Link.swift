@@ -3,12 +3,16 @@ import Foundation
 public enum IAP2LinkError: LocalizedError {
     case timeout(String)
     case protocolError(String)
+    case authenticationFailed(String)
+    case identificationRejected(String)
     case linkReset
 
     public var errorDescription: String? {
         switch self {
         case .timeout(let msg): return msg
         case .protocolError(let msg): return msg
+        case .authenticationFailed(let msg): return msg
+        case .identificationRejected(let msg): return msg
         case .linkReset: return "Peer reset the iAP2 link (RST)"
         }
     }

@@ -32,6 +32,19 @@ public enum MapShareLinkResolver {
         "apis.map.qq.com",
     ]
 
+    private static let httpURLRegex = try? NSRegularExpression(
+        pattern: #"https?://[^\s<>"'）)」】]+"#,
+        options: .caseInsensitive
+    )
+    private static let latLonPairRegex = try? NSRegularExpression(
+        pattern: #"^\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)"#
+    )
+    private static let htmlTitleRegexes: [NSRegularExpression] = [
+        #"<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']"#,
+        #"<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']"#,
+        #"<title[^>]*>([^<]+)</title>"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0, options: .caseInsensitive) }
+
     public static func isAllowedMapURL(_ url: URL) -> Bool {
         let scheme = (url.scheme ?? "").lowercased()
         if scheme == "geo" {
@@ -42,6 +55,13 @@ public enum MapShareLinkResolver {
             return false
         }
         if allowedExactHosts.contains(host) {
+            return true
+        }
+        return isGoogleHost(host)
+    }
+
+    private static func isGoogleHost(_ host: String) -> Bool {
+        if host == "maps.app.goo.gl" || host == "goo.gl" || host == "consent.google.com" {
             return true
         }
         let googleRegionalPattern = #"^(?:www\.|maps\.)?google\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})$"#
@@ -59,8 +79,7 @@ public enum MapShareLinkResolver {
             }
         }
 
-        let pattern = #"https?://[^\s<>"'）)」】]+"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {
+        guard let regex = Self.httpURLRegex else {
             return nil
         }
         let nsRange = NSRange(trimmed.startIndex..., in: trimmed)
@@ -109,7 +128,17 @@ public enum MapShareLinkResolver {
         req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
 
         do {
-            let (data, response) = try await session.data(for: req)
+            let maxResponseBytes = 262_144
+            let (bytesStream, response) = try await session.bytes(for: req)
+            var buffer = Data()
+            buffer.reserveCapacity(min(65_536, maxResponseBytes))
+            for try await byte in bytesStream {
+                if Task.isCancelled { return nil }
+                buffer.append(byte)
+                if buffer.count >= maxResponseBytes {
+                    break
+                }
+            }
             guard !Task.isCancelled else { return nil }
 
             var candidateURLs = collector.visitedURLs
@@ -126,8 +155,7 @@ public enum MapShareLinkResolver {
                 }
             }
 
-            let cappedData = data.prefix(262_144)
-            let html = String(data: cappedData, encoding: .utf8) ?? String(data: cappedData, encoding: .ascii)
+            let html = String(data: buffer, encoding: .utf8) ?? String(data: buffer, encoding: .ascii)
             let finalURL = candidateURLs.last ?? initialURL
 
             if let html, let parsedHTML = parseFromHTML(html, sourceURL: finalURL) {
@@ -197,6 +225,7 @@ public enum MapShareLinkResolver {
                let (lat, lon) = firstMatchLatLon(in: fragment, pattern: #"map=\d+/(-?\d+(?:\.\d+)?)/(-?\d+(?:\.\d+)?)"#) {
                 return makeMapLinkResult(name: title, address: nil, rawLat: lat, rawLon: lon, datum: .wgs84, url: url)
             }
+            return nil
         }
 
         // Amap (lon,lat order in `position`)
@@ -209,6 +238,7 @@ public enum MapShareLinkResolver {
             if let q = queryValue("q"), let (lat, lon) = parseLatLonPair(q) {
                 return makeMapLinkResult(name: name, address: nil, rawLat: lat, rawLon: lon, datum: .gcj02IfChina, url: url)
             }
+            return nil
         }
 
         // Baidu Map (BD-09)
@@ -217,6 +247,10 @@ public enum MapShareLinkResolver {
             if let loc = queryValue("location"), let (lat, lon) = parseLatLonPair(loc) {
                 return makeMapLinkResult(name: name, address: nil, rawLat: lat, rawLon: lon, datum: .bd09IfChina, url: url)
             }
+            if let q = queryValue("q"), let (lat, lon) = parseLatLonPair(q) {
+                return makeMapLinkResult(name: name, address: nil, rawLat: lat, rawLon: lon, datum: .bd09IfChina, url: url)
+            }
+            return nil
         }
 
         // Apple Maps
@@ -228,7 +262,10 @@ public enum MapShareLinkResolver {
                     return makeMapLinkResult(name: name ?? addr, address: addr, rawLat: lat, rawLon: lon, datum: .gcj02IfChina, url: url)
                 }
             }
+            return nil
         }
+
+        guard isGoogleHost(host) else { return nil }
 
         // Google Maps (exact !3d!4d pin takes priority over @lat,lon viewport center)
         let googleTitle = extractGooglePlaceName(from: url, queryValue: queryValue)
@@ -267,13 +304,9 @@ public enum MapShareLinkResolver {
         case .wgs84:
             wgs = CLLocationCoordinate2D(latitude: rawLat, longitude: rawLon)
         case .gcj02IfChina:
-            wgs = CoordinateTransform.isOutsideChina(lat: rawLat, lon: rawLon)
-                ? CLLocationCoordinate2D(latitude: rawLat, longitude: rawLon)
-                : CoordinateTransform.gcj02ToWGS84(lat: rawLat, lon: rawLon)
+            wgs = CoordinateTransform.gcj02ToWGS84(lat: rawLat, lon: rawLon)
         case .bd09IfChina:
-            wgs = CoordinateTransform.isOutsideChina(lat: rawLat, lon: rawLon)
-                ? CLLocationCoordinate2D(latitude: rawLat, longitude: rawLon)
-                : CoordinateTransform.bd09ToWGS84(lat: rawLat, lon: rawLon)
+            wgs = CoordinateTransform.bd09ToWGS84(lat: rawLat, lon: rawLon)
         }
         guard isValidCoordinate(lat: wgs.latitude, lon: wgs.longitude) else { return nil }
 
@@ -292,8 +325,20 @@ public enum MapShareLinkResolver {
         )
     }
 
+    private static func datumForHost(_ host: String?) -> LinkDatum {
+        let lower = (host ?? "").lowercased()
+        if lower.contains("openstreetmap.org") || lower == "osm.org" {
+            return .wgs84
+        }
+        if lower.contains("baidu.com") {
+            return .bd09IfChina
+        }
+        return .gcj02IfChina
+    }
+
     private static func parseFromHTML(_ html: String, sourceURL: URL) -> PlaceSearchResult? {
         let title = extractHTMLTitle(from: html)
+        let datum = datumForHost(sourceURL.host)
         let patterns: [String] = [
             #"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)"#,
             #"\\u00213d(-?\d+\.\d+)\\u00214d(-?\d+\.\d+)"#,
@@ -303,21 +348,15 @@ public enum MapShareLinkResolver {
         ]
         for pattern in patterns {
             if let (lat, lon) = lastMatchLatLon(in: html, pattern: pattern) {
-                return makeMapLinkResult(name: title, address: nil, rawLat: lat, rawLon: lon, datum: .gcj02IfChina, url: sourceURL)
+                return makeMapLinkResult(name: title, address: nil, rawLat: lat, rawLon: lon, datum: datum, url: sourceURL)
             }
         }
         return nil
     }
 
     private static func extractHTMLTitle(from html: String) -> String? {
-        let patterns = [
-            #"<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']"#,
-            #"<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']"#,
-            #"<title[^>]*>([^<]+)</title>"#,
-        ]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
-               let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+        for regex in htmlTitleRegexes {
+            if let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
                let range = Range(match.range(at: 1), in: html) {
                 var raw = decodeBasicHTMLEntities(String(html[range]))
                 for suffix in [" - Google Maps", " · Google Maps", " - Google 地图", " - Google 地圖", " - Google マップ"] {
@@ -336,12 +375,14 @@ public enum MapShareLinkResolver {
 
     private static func decodeBasicHTMLEntities(_ text: String) -> String {
         text
-            .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#34;", with: "\"")
             .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&#x27;", with: "'")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&middot;", with: "·")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 
     private static func extractGooglePlaceName(from url: URL, queryValue: (String) -> String?) -> String? {
@@ -400,8 +441,7 @@ public enum MapShareLinkResolver {
 
     private static func parseLatLonPair(_ text: String, allowWideFirst: Bool = false) -> (Double, Double)? {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pattern = #"^\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = Self.latLonPairRegex,
               let match = regex.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
               let r1 = Range(match.range(at: 1), in: cleaned),
               let r2 = Range(match.range(at: 2), in: cleaned),

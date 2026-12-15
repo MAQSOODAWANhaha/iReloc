@@ -3,6 +3,14 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+extern NSErrorDomain const RLVirtualAccessoryErrorDomain;
+
+typedef NS_ENUM(NSInteger, RLVirtualAccessoryErrorCode) {
+    RLVirtualAccessoryErrorCodeTransient = 1,
+    RLVirtualAccessoryErrorCodeIncompatible = 2,
+    RLVirtualAccessoryErrorCodeCancelled = 3,
+};
+
 /// A software-only CoreAccessories iAP2 endpoint, exposed as the existing socket transport.
 /// Requires no pairing record or IP loopback. MFi authentication still runs over iAP2.
 @interface RLVirtualAccessoryTransport : NSObject
@@ -11,7 +19,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, readonly) NSString *endpointUUID;
 
 - (nullable instancetype)initWithEventHandler:(nullable void (^)(NSString *, NSDictionary<NSString *, id> *))handler
-                                       error:(NSError * _Nullable * _Nullable)error NS_DESIGNATED_INITIALIZER;
+                                 shouldCancel:(nullable BOOL (^)(void))shouldCancel
+                                        error:(NSError * _Nullable * _Nullable)error NS_DESIGNATED_INITIALIZER;
+- (nullable instancetype)initWithEventHandler:(nullable void (^)(NSString *, NSDictionary<NSString *, id> *))handler
+                                        error:(NSError * _Nullable * _Nullable)error;
 - (instancetype)init NS_UNAVAILABLE;
 /// Unblocks the socket immediately and removes only this instance's endpoint and connection.
 - (void)close;

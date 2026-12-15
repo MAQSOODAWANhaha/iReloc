@@ -4,6 +4,7 @@ import Combine
 import CoreMedia
 import CoreVideo
 import Foundation
+import os
 import UIKit
 
 /// Floating live guidance while switching system Location Services off and on.
@@ -17,6 +18,8 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
 
     /// Called when the PiP guide closes, fails to start, or tears down so view-model refresh flags never stick.
     var onGuideClosed: (() -> Void)?
+
+    private static let logger = Logger(subsystem: "com.ireloc.ios", category: "refresh-pip")
 
     private var hostView: SampleBufferHostView?
     private var pipController: AVPictureInPictureController?
@@ -183,17 +186,25 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        try? session.setActive(true)
+        do {
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+        } catch {
+            Self.logger.error("Failed to configure AVAudioSession for PiP guide: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     private func deactivateAudioSession() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            Self.logger.debug("AVAudioSession deactivation returned error: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     @discardableResult
     private func ensureControllerAttached() -> Bool {
-        guard let window = Self.activeKeyWindow() else { return false }
+        guard let window = UIApplication.shared.irelocActiveKeyWindow else { return false }
 
         if hostView == nil {
             let view = SampleBufferHostView(frame: CGRect(x: 16, y: 120, width: 320, height: 112))
@@ -202,8 +213,8 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
             view.alpha = 0.02 // Must stay non-zero & attached in window hierarchy for PiP eligibility
             window.addSubview(view)
             hostView = view
-        } else if hostView?.superview == nil {
-            window.addSubview(hostView!)
+        } else if let existing = hostView, existing.superview == nil {
+            window.addSubview(existing)
         }
 
         guard let displayLayer = hostView?.displayLayer else { return false }
@@ -527,17 +538,6 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
                 ]
             )
         }
-    }
-
-    private static func activeKeyWindow() -> UIWindow? {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-            ?? UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first
     }
 }
 

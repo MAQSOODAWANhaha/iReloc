@@ -107,7 +107,7 @@ public final class TrajectoryDriver: @unchecked Sendable {
         self.baseSpeedMps = max(0.3, min(50.0, safeSpeed))
         self.loopMode = loopMode
         self.realisticMotionEnabled = realisticMotionEnabled
-        self.targetTotalDistanceMeters = targetTotalDistanceMeters.flatMap { $0 >= 10.0 ? $0 : nil }
+        self.targetTotalDistanceMeters = targetTotalDistanceMeters.flatMap { ($0.isFinite && $0 >= 10.0) ? $0 : nil }
         self.targetLaps = targetLaps.flatMap { $0 >= 1 ? $0 : nil }
         self.briefStopsEnabled = briefStopsEnabled
         self.isWaitingForStartLock = waitForStartLock
@@ -286,16 +286,13 @@ public final class TrajectoryDriver: @unchecked Sendable {
         if isWaitingForStartLock || isPaused || isCompleted {
             currentSpeedMps = 0.0
             let sample = sampleAtDistanceLocked(distanceAlongPath, reversing: isReversing)
-            var loc = TargetLocation(
+            let loc = TargetLocation(
                 latitude: sample.latitude,
                 longitude: sample.longitude,
                 altitude: sample.altitude,
                 speedKnots: 0.0,
                 courseDegrees: 0.0
             )
-            if stationaryJitter {
-                loc = CoordinateTransform.applyMicroJitter(to: loc)
-            }
             lastEmittedLocation = loc
             let progress = makeProgressLocked(location: loc, bearing: sample.bearing)
             return TrajectoryStep(location: loc, progress: progress, didTeleportLap: false)
@@ -306,16 +303,13 @@ public final class TrajectoryDriver: @unchecked Sendable {
             briefStopRemainingSeconds = max(0.0, briefStopRemainingSeconds - dt)
             currentSpeedMps = 0.0
             let sample = sampleAtDistanceLocked(distanceAlongPath, reversing: isReversing)
-            var loc = TargetLocation(
+            let loc = TargetLocation(
                 latitude: sample.latitude,
                 longitude: sample.longitude,
                 altitude: sample.altitude,
                 speedKnots: 0.0,
                 courseDegrees: 0.0
             )
-            if stationaryJitter {
-                loc = CoordinateTransform.applyMicroJitter(to: loc)
-            }
             lastEmittedLocation = loc
             let progress = makeProgressLocked(location: loc, bearing: sample.bearing)
             return TrajectoryStep(location: loc, progress: progress, didTeleportLap: false)

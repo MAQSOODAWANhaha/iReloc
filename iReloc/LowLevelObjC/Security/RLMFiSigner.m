@@ -262,6 +262,7 @@ static NSData *RLRawRSToDER(NSData *rawRS) {
 }
 
 #if RL_MFI_VAULT_PRESENT
+_Static_assert(RL_MFI_VAULT_SECRET_LEN == 64, "Expected 64-byte vault secret");
 __attribute__((visibility("hidden")))
 static RLMFiSigner * _Nullable RLCreateEmbeddedMFiSigner(NSError * _Nullable * _Nullable error) {
     if ([RLIntegrityGuard verifyAll] != RLIntegrityViolationNone) {
@@ -425,6 +426,8 @@ static RLMFiSigner * _Nullable RLCreateEmbeddedMFiSigner(NSError * _Nullable * _
             *error = nsErr ?: RLMFiError(RLErrorSigningFailed, @"ECDSA P-256 prehashed signing failed");
         }
         return nil;
+    } else if (cfError) {
+        CFRelease(cfError);
     }
 
     return RLDERDecodeECDSASignatureToRawRS(derSig, error);

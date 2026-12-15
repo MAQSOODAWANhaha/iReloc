@@ -31,7 +31,12 @@ struct ReleaseUpdateSheet: View {
                                 size: 42
                             )
                             VStack(alignment: .leading, spacing: 4) {
-                                Text((release.title?.isEmpty == false) ? release.title! : "v\(release.version)")
+                                Text({
+                                    if let title = release.title, !title.isEmpty {
+                                        return title
+                                    }
+                                    return "v\(release.version)"
+                                }())
                                     .font(.headline.weight(.semibold))
                                     .foregroundStyle(iRelocTheme.onSurface)
                                 HStack(spacing: 6) {

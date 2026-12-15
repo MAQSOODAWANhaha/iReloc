@@ -4,11 +4,11 @@ import UIKit
 struct ProtocolLogsView: View {
     let viewModel: iRelocViewModel
     @ObservedObject private var logStore: ProtocolLogStore
-    @ObservedObject private var monitor: LiveCoreLocationMonitor
     @Environment(\.dismiss) private var dismiss
     @State private var filterText = ""
     @State private var categoryFilter: LogCategory = .all
     @State private var copiedBanner = false
+    @State private var copiedBannerTask: Task<Void, Never>?
     @State private var scrollTask: Task<Void, Never>?
 
     enum LogCategory: String, CaseIterable, Identifiable {
@@ -28,7 +28,6 @@ struct ProtocolLogsView: View {
     init(viewModel: iRelocViewModel) {
         self.viewModel = viewModel
         self._logStore = ObservedObject(wrappedValue: viewModel.logStore)
-        self._monitor = ObservedObject(wrappedValue: viewModel.coreLocation)
     }
 
     private static let timeFormatter: DateFormatter = {
@@ -76,7 +75,10 @@ struct ProtocolLogsView: View {
                 stickyHeader
 
                 VStack(spacing: 14) {
-                    telemetryDashboard
+                    ProtocolTelemetryDashboardView(
+                        monitor: viewModel.coreLocation,
+                        telemetryStore: viewModel.telemetryStore
+                    )
 
                     HStack(spacing: 8) {
                         HStack(spacing: 6) {
@@ -193,7 +195,10 @@ struct ProtocolLogsView: View {
                     UIPasteboard.general.string = viewModel.exportedLogsText()
                     iRelocTheme.hapticSuccess()
                     copiedBanner = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    copiedBannerTask?.cancel()
+                    copiedBannerTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        guard !Task.isCancelled else { return }
                         copiedBanner = false
                     }
                 }
@@ -279,8 +284,13 @@ struct ProtocolLogsView: View {
         }
         .padding(.vertical, 12)
     }
+}
 
-    private var telemetryDashboard: some View {
+private struct ProtocolTelemetryDashboardView: View {
+    @ObservedObject var monitor: LiveCoreLocationMonitor
+    @ObservedObject var telemetryStore: LiveSessionTelemetryStore
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 SettingsIconBadge(
@@ -298,7 +308,7 @@ struct ProtocolLogsView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                if viewModel.snapshot.isRunning {
+                if telemetryStore.snapshot.isRunning {
                     Text(L10n.tr("places.active_badge"))
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12)

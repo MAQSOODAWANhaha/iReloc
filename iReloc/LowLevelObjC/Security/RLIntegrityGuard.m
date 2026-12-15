@@ -41,6 +41,10 @@ static atomic_uint gRLStickyViolations = 0;
 static os_unfair_lock gRLTextSealCacheLock = OS_UNFAIR_LOCK_INIT;
 static int gRLTextSealCacheState = 0; // 0 = unchecked, 1 = verified, -1 = failed
 static NSTimeInterval gRLTextSealCheckedAt = 0;
+static os_unfair_lock gRLDylibCacheLock = OS_UNFAIR_LOCK_INIT;
+static uint32_t gRLDylibCachedImageCount = 0;
+static BOOL gRLDylibCachedInjected = NO;
+static NSTimeInterval gRLDylibCheckedAt = 0;
 
 static inline void RLGuardSecureZero(void *ptr, size_t len) {
     if (ptr && len > 0) {
@@ -113,8 +117,13 @@ static BOOL RLHasPathSuffix(const char *path, const char *suffix) {
     return strcmp(path + (pathLen - suffixLen), suffix) == 0;
 }
 
-static BOOL RLIsAllowedImagePath(const char *path) {
-    if (!path || path[0] == '\0') return YES;
+static BOOL RLIsAllowedImagePath(const char *path, const char * _Nullable ownBundlePrefix) {
+    if (!path || path[0] == '\0') return NO;
+
+    // Reject path-traversal tricks (e.g. /usr/lib/../../tmp/tweak.dylib).
+    if (strstr(path, "/../") != NULL || RLHasPathSuffix(path, "/..")) {
+        return NO;
+    }
 
     // Never allow rootless jailbreak paths under /private/preboot or /var/jb.
     static const char * const kBlockedMarkers[] = {
@@ -149,13 +158,14 @@ static BOOL RLIsAllowedImagePath(const char *path) {
         return YES;
     }
 
-    // Legitimate LiveContainer guest runtime & Xcode instrumentation dylibs (path-anchored)
+    // Legitimate LiveContainer guest runtime dylibs (strictly outside our own app bundle)
     BOOL inBundleContainer = RLHasPathPrefix(path, "/private/var/containers/Bundle/Application/") ||
                              RLHasPathPrefix(path, "/var/containers/Bundle/Application/");
-    if (inBundleContainer) {
+    BOOL inOwnBundle = (ownBundlePrefix != NULL && ownBundlePrefix[0] != '\0' && RLHasPathPrefix(path, ownBundlePrefix));
+    if (inBundleContainer && !inOwnBundle) {
         if (strstr(path, "/LiveContainer.app/") != NULL ||
             RLHasPathSuffix(path, "/LiveContainer.dylib") ||
-            strstr(path, "/LiveContainerShared") != NULL) {
+            strstr(path, "/LiveContainerShared/") != NULL) {
             return YES;
         }
     }
@@ -165,7 +175,7 @@ static BOOL RLIsAllowedImagePath(const char *path) {
                                RLHasPathPrefix(path, "/Developer/") ||
                                RLHasPathPrefix(path, "/Library/Developer/") ||
                                RLHasPathPrefix(path, "/Applications/Xcode");
-    if (inDeveloperOrSystem || inBundleContainer) {
+    if (inDeveloperOrSystem) {
         static const char * const kXcodeDylibNames[] = {
             "/libMainThreadChecker.dylib",
             "/libViewDebuggerSupport.dylib",
@@ -193,42 +203,73 @@ static BOOL RLDetectInjectedDylibs(void) {
     // Xcode Debug builds load *.debug.dylib, __preview.dylib, and debugger instrumentation dylibs.
     return NO;
 #else
+    uint32_t count = _dyld_image_count();
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    os_unfair_lock_lock(&gRLDylibCacheLock);
+    if (gRLDylibCachedInjected) {
+        os_unfair_lock_unlock(&gRLDylibCacheLock);
+        return YES;
+    }
+    if (gRLDylibCachedImageCount == count && count > 0 && (now - gRLDylibCheckedAt) < 30.0) {
+        os_unfair_lock_unlock(&gRLDylibCacheLock);
+        return NO;
+    }
+    os_unfair_lock_unlock(&gRLDylibCacheLock);
+
+    NSString *ownBundle = NSBundle.mainBundle.bundlePath;
+    NSString *ownBundleSlash = (ownBundle.length > 0 && ![ownBundle hasSuffix:@"/"])
+        ? [ownBundle stringByAppendingString:@"/"]
+        : ownBundle;
+    const char *ownBundlePrefix = ownBundleSlash.UTF8String;
+
+    BOOL detected = NO;
+
     // 1. Check DYLD_INSERT_LIBRARIES environment variable
     const char *envInsert = getenv("DYLD_INSERT_LIBRARIES");
     if (envInsert && envInsert[0] != '\0') {
         NSString *envStr = [NSString stringWithUTF8String:envInsert];
         if (!envStr) {
-            return YES;
-        }
-        NSArray<NSString *> *parts = [envStr componentsSeparatedByString:@":"];
-        for (NSString *entry in parts) {
-            NSString *trimmed = [entry stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (trimmed.length == 0) continue;
-            if (!RLIsAllowedImagePath(trimmed.UTF8String)) {
-                return YES;
+            detected = YES;
+        } else {
+            NSArray<NSString *> *parts = [envStr componentsSeparatedByString:@":"];
+            for (NSString *entry in parts) {
+                NSString *trimmed = [entry stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if (trimmed.length == 0) continue;
+                if (!RLIsAllowedImagePath(trimmed.UTF8String, ownBundlePrefix)) {
+                    detected = YES;
+                    break;
+                }
             }
         }
     }
 
     // 2. Identify our own Mach-O image path via dladdr so LiveContainer and standalone both work
-    Dl_info selfInfo;
-    const char *selfPath = NULL;
-    if (dladdr((const void *)&gRLBinarySeal, &selfInfo) != 0 && selfInfo.dli_fname) {
-        selfPath = selfInfo.dli_fname;
-    }
+    if (!detected) {
+        Dl_info selfInfo;
+        const char *selfPath = NULL;
+        if (dladdr((const void *)&gRLBinarySeal, &selfInfo) != 0 && selfInfo.dli_fname) {
+            selfPath = selfInfo.dli_fname;
+        }
 
-    uint32_t count = _dyld_image_count();
-    for (uint32_t i = 0; i < count; i++) {
-        const char *name = _dyld_get_image_name(i);
-        if (!name || name[0] == '\0') continue;
-        if (i == 0) continue; // Main executable
-        if (selfPath && strcmp(name, selfPath) == 0) continue; // Self binary (e.g., under LiveContainer)
-        if (!RLIsAllowedImagePath(name)) {
-            return YES;
+        for (uint32_t i = 0; i < count; i++) {
+            const char *name = _dyld_get_image_name(i);
+            if (!name || name[0] == '\0') continue;
+            if (i == 0) continue; // Main executable
+            if (selfPath && strcmp(name, selfPath) == 0) continue; // Self binary (e.g., under LiveContainer)
+            if (!RLIsAllowedImagePath(name, ownBundlePrefix)) {
+                detected = YES;
+                break;
+            }
         }
     }
 
-    return NO;
+    os_unfair_lock_lock(&gRLDylibCacheLock);
+    gRLDylibCachedImageCount = count;
+    gRLDylibCachedInjected = detected;
+    gRLDylibCheckedAt = NSProcessInfo.processInfo.systemUptime;
+    os_unfair_lock_unlock(&gRLDylibCacheLock);
+
+    return detected;
 #endif
 }
 
@@ -382,11 +423,13 @@ static BOOL RLVerifyTextSegmentSeal(const uint8_t brandDigest[CC_SHA256_DIGEST_L
         violations |= RLIntegrityViolationBrandTampered;
     }
 
-    if (RLDetectInjectedDylibs()) {
+    if ((violations & RLIntegrityViolationDylibInjected) == 0 && RLDetectInjectedDylibs()) {
         violations |= RLIntegrityViolationDylibInjected;
     }
 
-    if (brandOK && !RLVerifyTextSegmentSeal(brandDigest)) {
+    if (brandOK &&
+        (violations & RLIntegrityViolationTextTampered) == 0 &&
+        !RLVerifyTextSegmentSeal(brandDigest)) {
         violations |= RLIntegrityViolationTextTampered;
     }
 

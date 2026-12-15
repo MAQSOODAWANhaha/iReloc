@@ -56,6 +56,7 @@ struct FullScreenSearchView: View {
     @State private var historyFilter: SearchHistoryFilter = .all
     @State private var hasAppeared = false
     @State private var focusTask: Task<Void, Never>?
+    @State private var pendingStopAndLoadRoute: SavedRoute?
 
     private var headerMaxWidth: CGFloat {
         horizontalSizeClass == .regular ? 520 : .infinity
@@ -158,6 +159,30 @@ struct FullScreenSearchView: View {
                     wgsRegion: wgsSearchRegion
                 )
             }
+        }
+        .alert(
+            L10n.tr("places.routes.switch_confirm.title"),
+            isPresented: Binding(
+                get: { pendingStopAndLoadRoute != nil },
+                set: { if !$0 { pendingStopAndLoadRoute = nil } }
+            ),
+            presenting: pendingStopAndLoadRoute
+        ) { route in
+            Button(L10n.tr("common.cancel"), role: .cancel) {
+                pendingStopAndLoadRoute = nil
+            }
+            Button(L10n.tr("places.routes.switch_confirm.action"), role: .destructive) {
+                pendingStopAndLoadRoute = nil
+                viewModel.stopAndRestore()
+                viewModel.controlMode = .route
+                viewModel.loadSavedRoute(route)
+                if let first = viewModel.routeMapPolylineCoordinates.first {
+                    onFocusCamera(first)
+                }
+                onDismiss()
+            }
+        } message: { route in
+            Text(L10n.format("places.routes.switch_confirm.message", route.name))
         }
     }
 
@@ -473,7 +498,9 @@ struct FullScreenSearchView: View {
                             ForEach(viewModel.savedRoutes) { route in
                                 Button {
                                     iRelocTheme.hapticLight()
-                                    if !viewModel.snapshot.isRunning {
+                                    if viewModel.snapshot.isRunning {
+                                        pendingStopAndLoadRoute = route
+                                    } else {
                                         viewModel.controlMode = .route
                                         viewModel.loadSavedRoute(route)
                                         if let first = viewModel.routeMapPolylineCoordinates.first {

@@ -4,6 +4,10 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private final class MapRegionBox {
+    var region: MKCoordinateRegion?
+}
+
 struct MapPickerView: View {
     private enum PostPlacesAction {
         case importGPX
@@ -14,6 +18,7 @@ struct MapPickerView: View {
     }
 
     @ObservedObject var viewModel: iRelocViewModel
+    @ObservedObject private var telemetryStore: LiveSessionTelemetryStore
     @ObservedObject private var coreLocationMonitor: LiveCoreLocationMonitor
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -32,7 +37,7 @@ struct MapPickerView: View {
     @State private var cachedRealLocationWGS: CLLocationCoordinate2D?
     @State private var cachedRealLocationAt: Date?
     @State private var realLocationTimeoutWorkItem: DispatchWorkItem?
-    @State private var visibleMapRegion: MKCoordinateRegion?
+    @State private var visibleMapRegionBox = MapRegionBox()
     private let realLocationCacheTTL: TimeInterval = 300.0
     private enum ActiveMapSheet: Identifiable {
         case places
@@ -59,8 +64,8 @@ struct MapPickerView: View {
     @State private var showStopConfirm = false
     @State private var showSaveRouteAlert = false
     @State private var saveRouteName = ""
-    @State private var copiedAddressToast = false
     @State private var copiedCoordsToast = false
+    @State private var copiedCoordsTask: Task<Void, Never>?
 
     private var pendingCameraFocusKey: String? {
         guard let c = viewModel.pendingCameraFocus else { return nil }
@@ -85,7 +90,7 @@ struct MapPickerView: View {
     }
 
     private var currentSearchRegion: MKCoordinateRegion {
-        if let region = visibleMapRegion {
+        if let region = visibleMapRegionBox.region {
             if viewModel.mapSource.isPureWGS84,
                viewModel.gcj02CorrectionEnabled,
                !CoordinateTransform.isOutsideChina(lat: region.center.latitude, lon: region.center.longitude) {
@@ -101,7 +106,7 @@ struct MapPickerView: View {
     }
 
     private var currentWGSSearchRegion: MKCoordinateRegion {
-        if let region = visibleMapRegion {
+        if let region = visibleMapRegionBox.region {
             if !viewModel.mapSource.isPureWGS84,
                viewModel.gcj02CorrectionEnabled,
                !CoordinateTransform.isOutsideChina(lat: region.center.latitude, lon: region.center.longitude) {
@@ -119,6 +124,7 @@ struct MapPickerView: View {
 
     init(viewModel: iRelocViewModel) {
         self.viewModel = viewModel
+        _telemetryStore = ObservedObject(wrappedValue: viewModel.telemetryStore)
         _coreLocationMonitor = ObservedObject(wrappedValue: viewModel.coreLocation)
     }
 
@@ -128,11 +134,12 @@ struct MapPickerView: View {
                 WebMercatorMapView(
                     activeCoordinate: viewModel.activeMapCoordinate,
                     activeHeadingDegrees: viewModel.activeHeadingDegrees,
-                    isSessionRunning: viewModel.snapshot.isRunning,
+                    isSessionRunning: telemetryStore.snapshot.isRunning,
                     pendingCoordinate: (isRouteMode || viewModel.isJoystickSessionActive) ? nil : viewModel.pendingMapCoordinate,
-                    realLocationCoordinate: viewModel.snapshot.isRunning ? nil : realLocationMapCoordinate,
+                    realLocationCoordinate: telemetryStore.snapshot.isRunning ? nil : realLocationMapCoordinate,
                     routePolyline: viewModel.routeMapPolylineCoordinates,
                     routeWaypoints: viewModel.routeMapWaypointCoordinates,
+                    routeRevision: viewModel.routeRevision,
                     showActivePin: !isRouteMode || viewModel.isRouteSessionActive || viewModel.routeStartPreviewCoordinate != nil,
                     isFreehandDrawing: viewModel.isFreehandDrawing,
                     freehandHeadCoordinate: viewModel.freehandContinuationHeadMapCoordinate,
@@ -144,7 +151,7 @@ struct MapPickerView: View {
                         handleMapTap(coord)
                     },
                     onRegionChange: { region in
-                        visibleMapRegion = region
+                        visibleMapRegionBox.region = region
                     },
                     onFinishFreehandStroke: { coords in
                         iRelocTheme.hapticMedium()
@@ -160,11 +167,12 @@ struct MapPickerView: View {
                 InteractiveMKMapView(
                     activeCoordinate: viewModel.activeMapCoordinate,
                     activeHeadingDegrees: viewModel.activeHeadingDegrees,
-                    isSessionRunning: viewModel.snapshot.isRunning,
+                    isSessionRunning: telemetryStore.snapshot.isRunning,
                     pendingCoordinate: (isRouteMode || viewModel.isJoystickSessionActive) ? nil : viewModel.pendingMapCoordinate,
-                    realLocationCoordinate: viewModel.snapshot.isRunning ? nil : realLocationMapCoordinate,
+                    realLocationCoordinate: telemetryStore.snapshot.isRunning ? nil : realLocationMapCoordinate,
                     routePolyline: viewModel.routeMapPolylineCoordinates,
                     routeWaypoints: viewModel.routeMapWaypointCoordinates,
+                    routeRevision: viewModel.routeRevision,
                     showActivePin: !isRouteMode || viewModel.isRouteSessionActive || viewModel.routeStartPreviewCoordinate != nil,
                     isFreehandDrawing: viewModel.isFreehandDrawing,
                     freehandHeadCoordinate: viewModel.freehandContinuationHeadMapCoordinate,
@@ -176,7 +184,7 @@ struct MapPickerView: View {
                         handleMapTap(coord)
                     },
                     onRegionChange: { region in
-                        visibleMapRegion = region
+                        visibleMapRegionBox.region = region
                     },
                     onFinishFreehandStroke: { coords in
                         iRelocTheme.hapticMedium()
@@ -739,7 +747,8 @@ struct MapPickerView: View {
     }
 
     private var joystickHeadingChip: some View {
-        let headingDeg = Int((viewModel.joystickProgress?.headingDegrees ?? 0).rounded()) % 360
+        let rawDeg = Int((telemetryStore.joystickProgress?.headingDegrees ?? 0).rounded())
+        let headingDeg = ((rawDeg % 360) + 360) % 360
         return VStack(alignment: .trailing, spacing: 2) {
             Text(L10n.tr("joystick.heading.live"))
                 .font(.caption.weight(.medium))
@@ -835,12 +844,12 @@ struct MapPickerView: View {
             }
             Spacer(minLength: 4)
             if viewModel.canUndoFreehandRoute {
-                routeMiniIconButton("arrow.uturn.backward") {
+                routeMiniIconButton("arrow.uturn.backward", accessibilityLabel: L10n.tr("accessibility.undo")) {
                     viewModel.undoLastRouteWaypoint()
                 }
             }
             if hasDrawn {
-                routeMiniIconButton("arrow.counterclockwise") {
+                routeMiniIconButton("arrow.counterclockwise", accessibilityLabel: L10n.tr("route.freehand.redraw")) {
                     viewModel.resetFreehandStrokeForRedraw()
                 }
             }
@@ -1306,8 +1315,11 @@ struct MapPickerView: View {
                                             )
                                         )
                                         .contentShape(Circle())
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(L10n.tr(viewModel.isCurrentInspectedFavorite ? "search.action.favorited_current" : "search.action.favorite_current"))
 
                                 if viewModel.pendingLocation != nil {
                                     Button {
@@ -1323,8 +1335,11 @@ struct MapPickerView: View {
                                                 Circle().strokeBorder(iRelocTheme.outlineVariant.opacity(0.50), lineWidth: 0.85)
                                             )
                                             .contentShape(Circle())
+                                            .frame(minWidth: 44, minHeight: 44)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel(L10n.tr("common.clear"))
                                 }
                             }
                         }
@@ -1382,7 +1397,10 @@ struct MapPickerView: View {
                             UIPasteboard.general.string = String(format: "%.6f, %.6f, %.1fm", lat, lon, alt)
                             iRelocTheme.hapticLight()
                             copiedCoordsToast = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            copiedCoordsTask?.cancel()
+                            copiedCoordsTask = Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                guard !Task.isCancelled else { return }
                                 copiedCoordsToast = false
                             }
                         } label: {
@@ -1575,8 +1593,11 @@ struct MapPickerView: View {
                                 .frame(width: 32, height: 32)
                                 .background(iRelocTheme.surfaceLowest, in: Circle())
                                 .overlay(Circle().strokeBorder(iRelocTheme.outlineVariant.opacity(0.50), lineWidth: 0.8))
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.tr(viewModel.isCurrentInspectedFavorite ? "search.action.favorited_current" : "search.action.favorite_current"))
                     }
                 }
                 .irelocTonalCard(cornerRadius: 18, padding: 14)
@@ -1683,24 +1704,6 @@ struct MapPickerView: View {
         return L10n.format("joystick.idle.title", viewModel.selectedPlaceName)
     }
 
-    private var joystickHeaderSubtitle: String {
-        if viewModel.isJoystickSessionActive, let joy = viewModel.joystickProgress {
-            let heading = RouteGeometry.formatHeading(joy.headingDegrees)
-            let speed = RouteGeometry.formatSpeedKmh(joy.currentSpeedMps)
-            let dist = RouteGeometry.formatDistance(joy.traveledMeters)
-            return "\(heading) · \(speed) · \(dist)"
-        }
-        return L10n.tr("joystick.idle.subtitle")
-    }
-
-    private func joystickSpeedLabel(_ mps: Double) -> String {
-        let kmh = RouteGeometry.formatSpeedKmh(mps)
-        if mps <= 6.5, let pace = RouteGeometry.formatPacePerKm(mps) {
-            return "\(kmh) · \(pace)"
-        }
-        return String(format: "%@ (%.1f m/s)", kmh, mps)
-    }
-
     // MARK: - Bottom Trajectory / Route Control Card
 
     @ViewBuilder
@@ -1784,14 +1787,15 @@ struct MapPickerView: View {
                             if viewModel.plannedRoutePoints.count >= 2 && !viewModel.isPlanningRoute {
                                 routeMiniIconButton(
                                     viewModel.activeSavedRouteID != nil ? "star.fill" : "star",
-                                    tint: viewModel.activeSavedRouteID != nil ? iRelocTheme.primary : iRelocTheme.onSurfaceVariant
+                                    tint: viewModel.activeSavedRouteID != nil ? iRelocTheme.primary : iRelocTheme.onSurfaceVariant,
+                                    accessibilityLabel: L10n.tr("accessibility.save_route")
                                 ) {
                                     saveRouteName = defaultRouteSaveName
                                     showSaveRouteAlert = true
                                 }
                             }
                             if !viewModel.routeWaypoints.isEmpty || viewModel.plannedRoutePoints.count >= 2 {
-                                routeMiniIconButton("arrow.uturn.backward") {
+                                routeMiniIconButton("arrow.uturn.backward", accessibilityLabel: L10n.tr("accessibility.undo")) {
                                     selectedWaypointIndex = nil
                                     viewModel.undoLastRouteWaypoint()
                                 }
@@ -2123,7 +2127,7 @@ struct MapPickerView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             if total >= 2 {
-                HStack(spacing: 2) {
+                HStack(spacing: 0) {
                     if index > 0 {
                         Button {
                             iRelocTheme.hapticLight()
@@ -2133,9 +2137,11 @@ struct MapPickerView: View {
                             Image(systemName: "chevron.up")
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
-                                .frame(width: 22, height: 22)
+                                .frame(width: 30, height: 36)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.tr("accessibility.move_up"))
                     }
                     if index < total - 1 {
                         Button {
@@ -2146,9 +2152,11 @@ struct MapPickerView: View {
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
-                                .frame(width: 22, height: 22)
+                                .frame(width: 30, height: 36)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.tr("accessibility.move_down"))
                     }
                 }
             }
@@ -2163,9 +2171,11 @@ struct MapPickerView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 32, height: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(L10n.tr("common.delete"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -2258,7 +2268,7 @@ struct MapPickerView: View {
         .irelocTonalCard(cornerRadius: 16, padding: 12)
     }
 
-    private func routeMiniIconButton(_ systemName: String, tint: Color = iRelocTheme.onSurfaceVariant, action: @escaping () -> Void) -> some View {
+    private func routeMiniIconButton(_ systemName: String, tint: Color = iRelocTheme.onSurfaceVariant, accessibilityLabel: String? = nil, action: @escaping () -> Void) -> some View {
         Button {
             iRelocTheme.hapticLight()
             action()
@@ -2269,8 +2279,11 @@ struct MapPickerView: View {
                 .frame(width: 32, height: 32)
                 .background(iRelocTheme.cardSurface, in: Circle())
                 .overlay(Circle().strokeBorder(iRelocTheme.outlineVariant.opacity(0.50), lineWidth: 0.8))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel ?? systemName)
     }
 
     private func routeSpeedControlRow(liveSpeedMps: Double?) -> some View {
@@ -2328,7 +2341,10 @@ struct MapPickerView: View {
 
             if isExpanded {
                 HStack(spacing: 8) {
-                    routeSpeedStepButton(systemName: "minus") {
+                    routeSpeedStepButton(
+                        systemName: "minus",
+                        accessibilityLabel: L10n.tr("accessibility.decrease_speed")
+                    ) {
                         nudgeRouteSpeed(faster: false)
                     }
                     if isPaceMode {
@@ -2346,7 +2362,10 @@ struct MapPickerView: View {
                         )
                         .tint(iRelocTheme.cobaltBlue)
                     }
-                    routeSpeedStepButton(systemName: "plus") {
+                    routeSpeedStepButton(
+                        systemName: "plus",
+                        accessibilityLabel: L10n.tr("accessibility.increase_speed")
+                    ) {
                         nudgeRouteSpeed(faster: true)
                     }
                 }
@@ -2356,7 +2375,7 @@ struct MapPickerView: View {
         .irelocTonalCard(cornerRadius: 18, padding: 12)
     }
 
-    private func routeSpeedStepButton(systemName: String, action: @escaping () -> Void) -> some View {
+    private func routeSpeedStepButton(systemName: String, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
         Button {
             iRelocTheme.hapticLight()
             action()
@@ -2369,8 +2388,11 @@ struct MapPickerView: View {
                 .overlay(
                     Circle().strokeBorder(iRelocTheme.outlineVariant.opacity(0.55), lineWidth: 0.75)
                 )
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
     }
 
     /// Inverted pace slider binding for walking/running: moving right increases speed (decreases s/km).
@@ -2436,17 +2458,6 @@ struct MapPickerView: View {
             return "\(first) → \(last)"
         }
         return "\(viewModel.routePreset.title) \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))"
-    }
-
-    private var routeGoalSummaryLabel: String {
-        switch viewModel.routeStopGoalKind {
-        case .none:
-            return L10n.tr("route.goal.chip.none")
-        case .distance:
-            return L10n.format("route.goal.chip.distance", viewModel.routeTargetDistanceKm)
-        case .laps:
-            return L10n.format("route.goal.chip.laps", viewModel.routeTargetLaps)
-        }
     }
 
     private var routeHeaderTitle: String {
@@ -2533,16 +2544,6 @@ struct MapPickerView: View {
             let eta = RouteGeometry.formatETA(seconds: viewModel.plannedRouteDistanceMeters / max(0.3, viewModel.routeSpeedMps))
             return L10n.format("route.planning.ready_subtitle", viewModel.routeWaypoints.count, eta)
         }
-    }
-
-    private var configuredSpeedLabel: String {
-        let mps = viewModel.routeSpeedMps
-        let kmh = RouteGeometry.formatSpeedKmh(mps)
-        if (viewModel.routePreset == .running || viewModel.routePreset == .walking),
-           let pace = RouteGeometry.formatPacePerKm(mps) {
-            return "\(kmh) · \(pace)"
-        }
-        return String(format: "%@ (%.1f m/s)", kmh, mps)
     }
 
     private func liveSpeedLabel(_ mps: Double) -> String {

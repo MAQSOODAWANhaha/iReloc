@@ -325,7 +325,7 @@
 "error.virtual.no_framework" = "Unable to load CoreAccessories on this iOS version.";
 "error.virtual.no_client" = "No compatible ACCTransportClient found on this iOS version.";
 "error.virtual.incompatible_abi" = "Incompatible virtual accessory interface: %@";
-"error.virtual.socketpair" = "Virtual accessory socketpair failed: %s";
+"error.virtual.socketpair" = "Virtual accessory socketpair failed: %@";
 "error.virtual.create_conn" = "System denied creating virtual accessory connection. Check protocol logs.";
 "error.virtual.create_endpoint" = "System denied creating or publishing iAP2 virtual endpoint.";
 "error.virtual.no_detection" = "Virtual endpoint did not return iAP2 detection response.";
@@ -526,3 +526,24 @@
 "settings.update.error_title" = "Update Check Failed";
 "settings.update.no_release" = "No GitHub Release has been published yet.";
 "settings.update.open_releases" = "Open Releases Page";
+
+"route.saved.default_name" = "Saved Route";
+
+"external.confirm.url_title" = "Confirm External Link Action";
+"external.confirm.file_title" = "Confirm File Import";
+"external.confirm.allow" = "Confirm";
+"external.confirm.file_import" = "Import external file \"%@\" into iReloc?";
+"external.confirm.url_start" = "Switch location to \"%@\"?";
+"external.confirm.url_route" = "Load saved route \"%@\"?";
+"external.confirm.url_favorite" = "Add \"%@\" to Favorites?";
+"external.confirm.url_stop" = "Stop the active location session?";
+"external.confirm.url_refresh" = "Open the Location Services refresh guide?";
+
+"accessibility.decrease_interval" = "Decrease refresh interval";
+"accessibility.increase_interval" = "Increase refresh interval";
+"accessibility.decrease_speed" = "Decrease speed";
+"accessibility.increase_speed" = "Increase speed";
+"accessibility.move_up" = "Move waypoint up";
+"accessibility.move_down" = "Move waypoint down";
+"accessibility.undo" = "Undo";
+"accessibility.save_route" = "Save route";

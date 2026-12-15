@@ -155,6 +155,10 @@ static BOOL RLVerifyZeroSum(const uint8_t *bytes, NSUInteger length) {
         return nil;
     }
     NSData *utf8 = [value dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8) {
+        if (error) *error = RLIAP2Err(@"Invalid UTF-8 string");
+        return nil;
+    }
     NSMutableData *nulTerminated = [NSMutableData dataWithCapacity:utf8.length + 1];
     [nulTerminated appendData:utf8];
     uint8_t nul = 0;

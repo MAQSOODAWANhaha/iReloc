@@ -1,7 +1,21 @@
 import Foundation
+import os
+
+public typealias AppDataStore = CredentialStore
 
 public final class CredentialStore {
-    private let defaults = UserDefaults.standard
+    private static let logger = Logger(subsystem: "com.ireloc.ios", category: "storage")
+    private let defaults: UserDefaults
+    private let customSavedRoutesFileURL: URL?
+    private let routesWriteQueue = DispatchQueue(label: "com.ireloc.storage.routes", qos: .utility)
+    private let pendingRoutesLock = NSLock()
+    private var pendingRoutesToSave: [SavedRoute]?
+    private var routeWriteScheduled = false
+
+    public init(defaults: UserDefaults = .standard, savedRoutesFileURL: URL? = nil) {
+        self.defaults = defaults
+        self.customSavedRoutesFileURL = savedRoutesFileURL
+    }
 
     private enum Keys {
         static let interval = "ireloc.interval"
@@ -93,19 +107,36 @@ public final class CredentialStore {
 
     public var lastTargetLocation: TargetLocation {
         get {
-            if defaults.object(forKey: Keys.lastLatitude) == nil {
-                return TargetLocation(latitude: 37.334606, longitude: -122.009102, altitude: 20.0)
+            let fallback = TargetLocation(latitude: 37.334606, longitude: -122.009102, altitude: 20.0)
+            guard defaults.object(forKey: Keys.lastLatitude) != nil,
+                  defaults.object(forKey: Keys.lastLongitude) != nil else {
+                return fallback
             }
-            return TargetLocation(
-                latitude: defaults.double(forKey: Keys.lastLatitude),
-                longitude: defaults.double(forKey: Keys.lastLongitude),
-                altitude: defaults.object(forKey: Keys.lastAltitude) != nil ? defaults.double(forKey: Keys.lastAltitude) : 10.0
-            )
+            let lat = defaults.double(forKey: Keys.lastLatitude)
+            let lon = defaults.double(forKey: Keys.lastLongitude)
+            guard lat.isFinite, lon.isFinite,
+                  (-90.0...90.0).contains(lat),
+                  (-180.0...180.0).contains(lon) else {
+                return fallback
+            }
+            let rawAlt = defaults.object(forKey: Keys.lastAltitude) != nil
+                ? defaults.double(forKey: Keys.lastAltitude)
+                : 10.0
+            let safeAlt = rawAlt.isFinite ? min(50_000.0, max(-500.0, rawAlt)) : 10.0
+            return TargetLocation(latitude: lat, longitude: lon, altitude: safeAlt)
         }
         set {
+            guard newValue.latitude.isFinite, newValue.longitude.isFinite,
+                  (-90.0...90.0).contains(newValue.latitude),
+                  (-180.0...180.0).contains(newValue.longitude) else {
+                return
+            }
+            let safeAlt = newValue.altitude.isFinite
+                ? min(50_000.0, max(-500.0, newValue.altitude))
+                : 10.0
             defaults.set(newValue.latitude, forKey: Keys.lastLatitude)
             defaults.set(newValue.longitude, forKey: Keys.lastLongitude)
-            defaults.set(newValue.altitude, forKey: Keys.lastAltitude)
+            defaults.set(safeAlt, forKey: Keys.lastAltitude)
         }
     }
 
@@ -193,11 +224,28 @@ public final class CredentialStore {
         return dir.appendingPathComponent("saved_routes.json", isDirectory: false)
     }
 
+    private func resolvedSavedRoutesFileURL() -> URL? {
+        if let customSavedRoutesFileURL {
+            let dir = customSavedRoutesFileURL.deletingLastPathComponent()
+            if !FileManager.default.fileExists(atPath: dir.path) {
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+            return customSavedRoutesFileURL
+        }
+        return Self.savedRoutesFileURL()
+    }
+
     public func loadSavedRoutes() -> [SavedRoute] {
+        pendingRoutesLock.lock()
+        let pending = pendingRoutesToSave
+        pendingRoutesLock.unlock()
+        if let pending {
+            return pending
+        }
         Self.savedRoutesLock.lock()
         defer { Self.savedRoutesLock.unlock() }
         let decoder = JSONDecoder()
-        if let fileURL = Self.savedRoutesFileURL(),
+        if let fileURL = resolvedSavedRoutesFileURL(),
            let data = try? Data(contentsOf: fileURL),
            let decoded = try? decoder.decode([SavedRoute].self, from: data) {
             return decoded
@@ -207,7 +255,7 @@ public final class CredentialStore {
               let decoded = try? decoder.decode([SavedRoute].self, from: legacyData) else {
             return []
         }
-        if let fileURL = Self.savedRoutesFileURL(),
+        if let fileURL = resolvedSavedRoutesFileURL(),
            (try? legacyData.write(to: fileURL, options: .atomic)) != nil {
             defaults.removeObject(forKey: Keys.savedRoutes)
         }
@@ -215,16 +263,59 @@ public final class CredentialStore {
     }
 
     public func saveSavedRoutes(_ routes: [SavedRoute]) {
-        guard let encoded = try? JSONEncoder().encode(routes) else { return }
-        Self.savedRoutesLock.lock()
-        defer { Self.savedRoutesLock.unlock() }
-        if let fileURL = Self.savedRoutesFileURL(),
-           (try? encoded.write(to: fileURL, options: .atomic)) != nil {
+        pendingRoutesLock.lock()
+        pendingRoutesToSave = routes
+        let shouldSchedule = !routeWriteScheduled
+        if shouldSchedule {
+            routeWriteScheduled = true
+        }
+        pendingRoutesLock.unlock()
+
+        guard shouldSchedule else { return }
+        routesWriteQueue.async { [weak self] in
+            self?.drainPendingSavedRoutesWrite()
+        }
+    }
+
+    /// Blocks until any queued background saved-routes write completes (for tests and graceful teardown).
+    public func flushSavedRoutesSync() {
+        routesWriteQueue.sync {
+            self.drainPendingSavedRoutesWrite()
+        }
+    }
+
+    private func drainPendingSavedRoutesWrite() {
+        while true {
+            pendingRoutesLock.lock()
+            let snapshot = pendingRoutesToSave
+            pendingRoutesToSave = nil
+            if snapshot == nil {
+                routeWriteScheduled = false
+                pendingRoutesLock.unlock()
+                return
+            }
+            pendingRoutesLock.unlock()
+
+            guard let routes = snapshot else { continue }
+            writeSavedRoutesToDisk(routes)
+        }
+    }
+
+    private func writeSavedRoutesToDisk(_ routes: [SavedRoute]) {
+        do {
+            let encoded = try JSONEncoder().encode(routes)
+            Self.savedRoutesLock.lock()
+            defer { Self.savedRoutesLock.unlock() }
+            guard let fileURL = resolvedSavedRoutesFileURL() else {
+                Self.logger.error("Failed to resolve saved_routes.json destination URL")
+                return
+            }
+            try encoded.write(to: fileURL, options: .atomic)
             if defaults.object(forKey: Keys.savedRoutes) != nil {
                 defaults.removeObject(forKey: Keys.savedRoutes)
             }
-        } else {
-            defaults.set(encoded, forKey: Keys.savedRoutes)
+        } catch {
+            Self.logger.error("Failed to persist saved_routes.json: \(error.localizedDescription, privacy: .public)")
         }
     }
 

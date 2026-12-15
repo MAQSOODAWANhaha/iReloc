@@ -325,7 +325,7 @@
 "error.virtual.no_framework" = "此 iOS 版本無法載入虛擬外設介面 CoreAccessories。";
 "error.virtual.no_client" = "此 iOS 版本沒有相容的 ACCTransportClient。";
 "error.virtual.incompatible_abi" = "虛擬外設介面不相容：%@";
-"error.virtual.socketpair" = "虛擬外設 socketpair 失敗：%s";
+"error.virtual.socketpair" = "虛擬外設 socketpair 失敗：%@";
 "error.virtual.create_conn" = "系統未允許建立虛擬外設連線，請查看協定日誌。";
 "error.virtual.create_endpoint" = "系統未允許建立或發佈 iAP2 虛擬端點。";
 "error.virtual.no_detection" = "虛擬端點未回傳 iAP2 偵測回應。";
@@ -526,3 +526,24 @@
 "settings.update.error_title" = "檢查更新失敗";
 "settings.update.no_release" = "儲存庫尚未發布正式 Release 版本。";
 "settings.update.open_releases" = "開啟 Releases 頁面";
+
+"route.saved.default_name" = "已儲存路線";
+
+"external.confirm.url_title" = "確認外部連結操作";
+"external.confirm.file_title" = "確認匯入檔案";
+"external.confirm.allow" = "確認";
+"external.confirm.file_import" = "是否將外部檔案「%@」匯入 iReloc？";
+"external.confirm.url_start" = "是否切換至位置「%@」？";
+"external.confirm.url_route" = "是否載入已儲存路線「%@」？";
+"external.confirm.url_favorite" = "是否將「%@」加入收藏夾？";
+"external.confirm.url_stop" = "是否停止目前的虛擬定位工作階段？";
+"external.confirm.url_refresh" = "是否開啟定位服務重新整理引導？";
+
+"accessibility.decrease_interval" = "縮短重新整理間隔";
+"accessibility.increase_interval" = "延長重新整理間隔";
+"accessibility.decrease_speed" = "降低速度";
+"accessibility.increase_speed" = "提高速度";
+"accessibility.move_up" = "上移途經點";
+"accessibility.move_down" = "下移途經點";
+"accessibility.undo" = "復原";
+"accessibility.save_route" = "儲存路線";
