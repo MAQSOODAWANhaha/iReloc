@@ -84,7 +84,10 @@
 "map.geocoding" = "Resolving address…";
 "map.wgs84_coord" = "WGS-84 Coordinate";
 
-"map.status.confirmed" = "Accessory GPS Active ✓";
+"map.status.confirmed" = "Accessory GPS Confirmed ✓";
+"map.status.quality_degraded" = "Unstable Location";
+"map.status.recovering" = "Rechecking…";
+"map.status.recovery_pending" = "Location Unconfirmed";
 "map.status.pending_refresh" = "Refresh Needed · ACK %d";
 "map.status.switching" = "Locking GPS · ACK %d";
 "map.status.auth_refresh" = "Authenticated · Refresh Needed";
@@ -116,11 +119,14 @@
 "map.restore.banner.working" = "Disconnect & void NMEA sent. Waking internal GPS…";
 "map.restore.banner.refresh_now" = "Refresh Now";
 
-"map.live.confirmed.title" = "Accessory GPS Active";
-"map.live.confirmed.subtitle" = "Verified external source. Safe to switch to any app.";
-"map.live.waiting_sub.detail" = "Location service is ready, but iOS hasn't switched over yet. Tap Refresh below and follow the 7s floating guide to activate.";
-"map.live.pending_lock.detail" = "New location is active, but iOS is still showing your previous position. Tap Refresh below and follow the 7s floating guide to switch.";
-"map.live.pending_lock.distant_detail" = "Target is over 15 km from your real location, and iOS is still using a cached position. Tap Refresh below to toggle Location Services off and on to apply the new location.";
+"map.live.confirmed.title" = "Accessory GPS confirmed";
+"map.live.confirmed.subtitle" = "The latest accessory location matches the target.";
+"map.live.quality_degraded" = "Location is unstable. Waiting for a new reading.";
+"map.live.recovering" = "Rechecking the accessory location automatically. No action needed.";
+"map.live.recovery_pending" = "The accessory location is still unconfirmed. Retry or refresh Location Services.";
+"map.live.waiting_sub.detail" = "iOS hasn’t subscribed to location updates from the accessory yet. Retry or refresh Location Services.";
+"map.live.pending_lock.detail" = "Sending the new location. We haven’t confirmed that iOS is using it yet. Retry or refresh Location Services.";
+"map.live.pending_lock.distant_detail" = "The target is more than 15 km from your actual location. A stable accessory fix hasn’t been confirmed. Check accuracy and location source in Telemetry & Logs.";
 "map.live.refresh_button" = "1-Tap Refresh Location Services (PiP Guide)";
 "map.live.connecting" = "Creating local accessory channel & MFi auth…";
 "map.live.waking_sub" = "Authenticated. Waking system accessory GPS subscription…";
@@ -271,8 +277,12 @@
 /* Protocol Logs & Telemetry */
 "logs.title" = "Telemetry & Logs";
 "logs.category.all" = "All";
+"logs.category.diagnostics" = "Diagnostics";
 "logs.category.nmea" = "NMEA";
 "logs.category.errors" = "Errors";
+"logs.copy_all" = "Copy all logs";
+"logs.copy_entry" = "Copy redacted entry";
+"logs.copy_hint" = "Tap Copy for all logs or hold a row to copy one. Both hide coordinates.";
 "logs.events_count" = "%d events";
 "logs.empty.title" = "No Protocol Events";
 "logs.empty.subtitle" = "Start a location session to inspect live iAP2 handshakes and NMEA streams.";
@@ -429,6 +439,7 @@
 
 /* Extended App Intents */
 "intent.error.invalid_coordinate" = "Invalid coordinates. Latitude must be -90~90 and longitude -180~180.";
+"intent.error.session_start_failed" = "Unable to start the location session. Please try again.";
 "intent.error.route_not_found" = "Saved route not found. Please save a route in iReloc first.";
 "intent.entity.route" = "Saved Route";
 "intent.param.route" = "Saved Route";

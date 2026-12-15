@@ -68,6 +68,7 @@ struct MapSessionStatusPill: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(L10n.tr("tab.logs"))
+        .accessibilityValue(Text(statusPillTitle))
     }
 
     private var liveSimulationStatusLine: some View {
@@ -79,7 +80,7 @@ struct MapSessionStatusPill: View {
                     : (viewModel.isJoystickSessionActive ? "gamecontroller.fill" : "location.fill")
             )
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(iRelocTheme.routeGreen)
+            .foregroundStyle(statusDotColor)
 
             if viewModel.isRouteSessionActive, let prog = telemetry.trajectoryProgress {
                 if viewModel.routePreset == .running,
@@ -117,9 +118,9 @@ struct MapSessionStatusPill: View {
         switch telemetry.injectionPhase {
         case .activeConfirmed:
             return iRelocTheme.emerald
-        case .injectingPendingLock, .waitingSubscription:
+        case .injectingPendingLock, .waitingSubscription, .recovering:
             return viewModel.needsLocationServiceRefresh ? iRelocTheme.amber : iRelocTheme.accent
-        case .connecting:
+        case .connecting, .qualityDegraded:
             return iRelocTheme.amber
         case .idle:
             return iRelocTheme.accent
@@ -130,6 +131,12 @@ struct MapSessionStatusPill: View {
         switch telemetry.injectionPhase {
         case .activeConfirmed:
             return L10n.tr("map.status.confirmed")
+        case .qualityDegraded:
+            return L10n.tr("map.status.quality_degraded")
+        case .recovering:
+            return viewModel.needsLocationServiceRefresh
+                ? L10n.tr("map.status.recovery_pending")
+                : L10n.tr("map.status.recovering")
         case .injectingPendingLock:
             return viewModel.needsLocationServiceRefresh
                 ? L10n.format("map.status.pending_refresh", telemetry.snapshot.packetsAcknowledged)

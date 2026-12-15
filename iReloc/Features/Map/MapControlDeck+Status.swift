@@ -245,101 +245,111 @@ extension MapControlDeck {
                     .strokeBorder(iRelocTheme.routeGreen.opacity(0.28), lineWidth: 0.85)
             )
 
-        case .injectingPendingLock where viewModel.needsLocationServiceRefresh,
-             .waitingSubscription where viewModel.needsLocationServiceRefresh:
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "bolt.circle.fill")
-                        .foregroundStyle(iRelocTheme.amberSolid)
-                    Text(
-                        viewModel.injectionPhase == .waitingSubscription
-                            ? L10n.tr("map.live.waiting_sub.detail")
-                            : (viewModel.isDistantFromRealLocation
-                                ? L10n.tr("map.live.pending_lock.distant_detail")
-                                : L10n.tr("map.live.pending_lock.detail"))
-                    )
+        case .qualityDegraded:
+            locationProgressBanner(L10n.tr("map.live.quality_degraded"), allowRefresh: false)
+        case .recovering:
+            if viewModel.needsLocationServiceRefresh {
+                locationRefreshBanner(L10n.tr("map.live.recovery_pending"))
+            } else {
+                locationProgressBanner(L10n.tr("map.live.recovering"), allowRefresh: false)
+            }
+        case .waitingSubscription where viewModel.needsLocationServiceRefresh:
+            locationRefreshBanner(L10n.tr("map.live.waiting_sub.detail"))
+        case .injectingPendingLock where viewModel.needsLocationServiceRefresh:
+            locationRefreshBanner(viewModel.isDistantFromRealLocation
+                ? L10n.tr("map.live.pending_lock.distant_detail")
+                : L10n.tr("map.live.pending_lock.detail"))
+        case .connecting:
+            locationProgressBanner(L10n.tr("map.live.connecting"), allowRefresh: true)
+        case .waitingSubscription:
+            locationProgressBanner(L10n.tr("map.live.waking_sub"), allowRefresh: true)
+        case .injectingPendingLock, .idle:
+            locationProgressBanner(L10n.tr("map.live.injecting"), allowRefresh: true)
+        }
+    }
+
+    private func locationRefreshBanner(_ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "bolt.circle.fill")
+                    .foregroundStyle(iRelocTheme.amberSolid)
+                Text(detail)
                     .font(.caption)
                     .foregroundStyle(iRelocTheme.onSurface)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                HStack(spacing: 8) {
-                    Button {
-                        iRelocTheme.hapticMedium()
-                        viewModel.launchOneTapLocationRefresh()
-                    } label: {
-                        Label(L10n.tr("map.live.refresh_button"), systemImage: "pip.enter")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(iRelocTheme.amberSolid, in: Capsule())
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        iRelocTheme.hapticLight()
-                        viewModel.retryAutoLock()
-                    } label: {
-                        Text(L10n.tr("common.retry"))
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(iRelocTheme.surfaceLowest, in: Capsule())
-                            .overlay(
-                                Capsule().strokeBorder(iRelocTheme.outlineVariant.opacity(0.55), lineWidth: 0.8)
-                            )
-                            .foregroundStyle(iRelocTheme.onSurface)
-                    }
-                    .buttonStyle(.plain)
-                }
             }
-            .padding(12)
-            .background(iRelocTheme.amberSolid.opacity(0.12), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(iRelocTheme.amberSolid.opacity(0.28), lineWidth: 0.85)
-            )
-
-        default:
             HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(iRelocTheme.primary)
-                Text(
-                    viewModel.injectionPhase == .connecting
-                        ? L10n.tr("map.live.connecting")
-                        : (viewModel.injectionPhase == .waitingSubscription
-                            ? L10n.tr("map.live.waking_sub")
-                            : L10n.tr("map.live.injecting"))
-                )
+                Button {
+                    iRelocTheme.hapticMedium()
+                    viewModel.launchOneTapLocationRefresh()
+                } label: {
+                    Label(L10n.tr("map.live.refresh_button"), systemImage: "pip.enter")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(iRelocTheme.amberSolid, in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    iRelocTheme.hapticLight()
+                    viewModel.retryAutoLock()
+                } label: {
+                    Text(L10n.tr("common.retry"))
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(iRelocTheme.surfaceLowest, in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(iRelocTheme.outlineVariant.opacity(0.55), lineWidth: 0.8)
+                        )
+                        .foregroundStyle(iRelocTheme.onSurface)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .background(iRelocTheme.amberSolid.opacity(0.12), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(iRelocTheme.amberSolid.opacity(0.28), lineWidth: 0.85)
+        )
+    }
+
+    private func locationProgressBanner(_ detail: String, allowRefresh: Bool) -> some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(iRelocTheme.primary)
+            Text(detail)
                 .font(.caption)
                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if viewModel.snapshot.authenticated {
-                    Button(L10n.tr("map.live.force_refresh")) {
-                        iRelocTheme.hapticLight()
-                        viewModel.launchOneTapLocationRefresh()
-                    }
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
-                    .background(iRelocTheme.surfaceLowest, in: Capsule())
-                    .overlay(
-                        Capsule().strokeBorder(iRelocTheme.outlineVariant.opacity(0.55), lineWidth: 0.8)
-                    )
-                    .foregroundStyle(iRelocTheme.primary)
-                    .buttonStyle(.plain)
+            if allowRefresh && viewModel.snapshot.authenticated {
+                Button(L10n.tr("map.live.force_refresh")) {
+                    iRelocTheme.hapticLight()
+                    viewModel.launchOneTapLocationRefresh()
                 }
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(iRelocTheme.surfaceLowest, in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(iRelocTheme.outlineVariant.opacity(0.55), lineWidth: 0.8)
+                )
+                .foregroundStyle(iRelocTheme.primary)
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(iRelocTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(iRelocTheme.outlineVariant.opacity(0.50), lineWidth: 0.85)
-            )
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(iRelocTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(iRelocTheme.outlineVariant.opacity(0.50), lineWidth: 0.85)
+        )
     }
 }

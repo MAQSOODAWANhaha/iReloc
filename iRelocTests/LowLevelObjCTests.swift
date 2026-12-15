@@ -43,7 +43,7 @@ final class LowLevelObjCTests: XCTestCase {
         badHeader[8] ^= 0xFF
         var badErr: NSError?
         XCTAssertEqual(RLIAP2Packet.validateHeaderData(badHeader, error: &badErr), 0)
-        XCTAssertNotNil(badErr)
+        XCTAssertEqual(ProtocolFailureKind(try XCTUnwrap(badErr)), .protocolError)
     }
 
     // MARK: - RLIAP2Parameter

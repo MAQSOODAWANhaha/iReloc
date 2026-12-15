@@ -1,0 +1,186 @@
+import CoreFoundation
+import Foundation
+
+/// Clipboard output is a separate, allowlisted projection of local diagnostics.
+/// Neither malformed input nor a newly introduced event may expose the original detail.
+enum ProtocolLogExport {
+    /// The row's context menu uses the same projection as the full export.
+    static func text(for event: ProtocolEvent) -> String {
+        text(for: [event])
+    }
+
+    static func text(for events: [ProtocolEvent]) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return events.map { event in
+            "[\(formatter.string(from: event.timestamp))] \(json(for: event))"
+        }.joined(separator: "\n")
+    }
+
+    private static func json(for event: ProtocolEvent) -> String {
+        let name = knownEvents.contains(event.name) ? event.name : "unknown"
+        var output: [String: Any] = ["event": name]
+        if let sessionID = event.sessionID { output["session_id"] = sessionID.uuidString }
+        if event.isError { output["is_error"] = true }
+
+        if name != "unknown",
+           let fields = try? JSONSerialization.jsonObject(with: Data(event.detail.utf8)) as? [String: Any],
+           fields["event"] == nil || fields["event"] as? String == name {
+            for (key, value) in fields where key != "event" {
+                if let safe = safeValue(value, for: key, event: name) {
+                    output[key] = safe
+                } else {
+                    output["redacted"] = true
+                }
+            }
+        } else {
+            output["redacted"] = true
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: output, options: [.sortedKeys]) else {
+            return #"{"event":"unknown","redacted":true}"#
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static let knownEvents: Set<String> = [
+        "session_started", "session_stop_requested", "session_ended", "network_changed", "location_sample", "location_error",
+        "location_batch_source_changed", "location_batch_device_observed", "authorization_changed",
+        "location_quality_degraded", "location_quality_recovered",
+        "refresh_required", "refresh_started", "refresh_countdown_started", "subscription_resumed",
+        "manual_retry", "target_changed",
+        "network_offline_lock_boost", "real_location_recovery_started", "real_location_restored",
+        "auto_subscription_pulse", "auto_subscription_reconnect", "auto_subscription_recovery_after_stop",
+        "auto_lock_nudge", "reduced_accuracy_detected", "accessory_location_confirmed",
+        "accessory_lock_lost", "accessory_screening_blocked", "post_refresh_wake_subscription",
+        "post_refresh_soft_reconnect", "settings_url_opened", "trajectory_lock_released",
+        "joystick_lock_released", "trajectory_held_for_relock", "joystick_held_for_relock",
+        "virtual_accessory_reconnecting", "virtual_accessory_error", "virtual_accessory_published",
+        "virtual_accessory_detection_confirmed", "virtual_accessory_input_rejected",
+        "virtual_accessory_output_failed", "virtual_accessory_closed", "virtual_accessory_cleanup_error",
+        "iap2_link_reset_sent", "message", "identification_accepted", "authentication_succeeded",
+        "location_requested", "location_stopped", "kalman_reset_void_sent", "location_link_acknowledged",
+        "finished", "stopped", "error", "location_void_sent", "link_ready", "retransmit",
+        "keepalive_prepared", "keepalive_location_activated", "keepalive_location_nudged",
+        "keepalive_location_pulsed", "keepalive_bridge_armed", "keepalive_refreshed",
+        "keepalive_indicator_updated", "keepalive_location_restarted", "keepalive_location_stalled_nudged",
+        "keepalive_location_resumed_after_pause", "app_background", "app_foreground"
+    ]
+
+    private static let numbers: Set<String> = Set([
+        "attempt", "index", "control_session", "max_packet", "retransmit_ms", "count", "sats",
+        "location_packets_acknowledged", "backoff_s", "code", "elapsed_s", "fix_age_s", "accuracy_m",
+        "vert_acc_m", "distance_m", "max_distance_m", "vert_increases", "ack_count", "samples",
+        "confirmations", "losses", "countdown_s", "last_callback_s", "callback_gap_s", "sample_count",
+        "target_revision", "subscription_gap_s", "ignored_samples",
+        "last_accepted_s", "last_match_s", "accepted_gap_s",
+        "batch_count", "source_changes", "non_accessory_count", "fresh_device_count"
+    ]).union(LocationObservationWindow.Rejection.allCases.map(\.rawValue))
+
+    private static let flags: Set<String> = [
+        "indicator", "endpoint_removed", "connection_removed", "identified", "authenticated",
+        "is_frozen", "is_fresh", "is_subscribed", "has_ack", "confirmed", "is_guide_active",
+        "is_background", "is_accessory", "is_simulated", "first_known_accessory", "last_known_accessory"
+    ]
+    private static let accuracyEvents: Set<String> = [
+        "location_sample", "accessory_location_confirmed", "accessory_lock_lost", "accessory_screening_blocked",
+        "location_quality_degraded", "location_quality_recovered"
+    ]
+
+    private static let networks: Set<String> = [
+        "unknown", "offline", "requires_connection", "wifi", "cellular", "wired", "other", "wifi_cellular"
+    ]
+    private static let authorizations: Set<String> = [
+        "always", "when_in_use", "denied", "restricted", "not_determined", "unknown"
+    ]
+    private static let choices: [String: Set<String>] = [
+        "network": networks, "previous_network": networks,
+        "control_mode": ["fixed", "route", "joystick", "probe"],
+        "target_range": ["unknown", "near", "far"],
+        "source": ["standalone", "keepalive"],
+        "domain": ["kCLErrorDomain", "NSURLErrorDomain", "other"],
+        "state": ["confirmed", "pending", "degraded", "recovering", "idle"],
+        "app_state": ["background", "foreground"],
+        "auth": authorizations, "previous_auth": authorizations,
+        "accuracy": ["full", "reduced"],
+        "mode": ["nudge", "pulse", "location_only"],
+        "scheme": ["App-Prefs", "prefs", "settings-navigation", "app-settings", "unknown"]
+    ]
+
+    // Reconnect reasons can also be localized error messages. Never copy arbitrary text.
+    private static let reconnectReasons: Set<String> = [
+        "waiting_subscription_timeout", "post_refresh_sub_timeout", "manual_retry_soft_reconnect"
+    ]
+    private static let fixReasons: Set<String> = [
+        "no_subscription", "awaiting_ack", "stale_fix", "unknown_source",
+        "non_accessory", "outside_target", "quality_degraded", "low_accuracy"
+    ]
+    private static let reasons: [String: Set<String>] = [
+        "virtual_accessory_reconnecting": reconnectReasons,
+        "iap2_link_reset_sent": reconnectReasons,
+        "stopped": ["user_cancelled"],
+        "accessory_lock_lost": fixReasons.union([
+            "dead_reckoning_screening_block", "coordinate_drift", "callback_timeout",
+            "authorization_lost", "reconnecting", "subscription_stopped", "subscription_withdrawn",
+            "clock_changed", "fix_timeout", "quality_timeout"
+        ]),
+        "location_quality_degraded": fixReasons.union(["callback_timeout", "fix_timeout", "quality_timeout"]),
+        "session_stop_requested": ["user_stop", "switch"],
+        "session_ended": ["user_stop", "switch", "completed", "error"],
+        "refresh_required": [
+            "subscription_timeout", "confirmation_timeout", "quality_degraded", "post_refresh_timeout", "recovery_timeout"
+        ],
+        "location_sample": fixReasons.union(["matched", "awaiting_stability"])
+    ]
+
+    private static func safeValue(_ value: Any, for key: String, event: String) -> Any? {
+        if numbers.contains(key) {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.isFinite else { return nil }
+            return number
+        }
+        if flags.contains(key) || (key == "is_low_accuracy" && accuracyEvents.contains(event)) {
+            if value is NSNull, key == "is_accessory" || key == "is_simulated" { return NSNull() }
+            return value as? Bool
+        }
+        let allowed = key == "reason" ? reasons[event] : choices[key]
+        if let allowed, let text = value as? String, allowed.contains(text) { return text }
+
+        switch key {
+        case "error_kind" where event == "error" || event == "virtual_accessory_error" || event == "virtual_accessory_reconnecting":
+            guard let text = value as? String else { return nil }
+            return ProtocolFailureKind(rawValue: text)?.rawValue
+        case "os_version", "app_version", "build":
+            guard let version = value as? String, !version.isEmpty, version.utf8.count <= 32,
+                  version.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
+                      !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) }
+                  }) else { return nil }
+            return version
+        case "hdop" where event == "location_link_acknowledged":
+            guard let text = value as? String, let number = Double(text), number.isFinite else { return nil }
+            return number
+        case "identifier" where event == "message":
+            // This is a 16-bit protocol message type, unrelated to a connection or endpoint UUID.
+            guard let identifier = value as? String, identifier.utf8.count == 6, identifier.hasPrefix("0x"),
+                  identifier.dropFirst(2).allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+            return identifier
+        case "parameters" where event == "message":
+            guard let parameters = value as? [[String: Any]] else { return nil }
+            return parameters.compactMap { parameter -> [String: Int]? in
+                guard let id = parameter["id"] as? UInt16, let bytes = parameter["bytes"] as? UInt16 else {
+                    return nil
+                }
+                return ["id": Int(id), "bytes": Int(bytes)]
+            }
+        case "sentences" where event == "location_requested" || event == "location_void_sent":
+            return (value as? [Int])?.filter { $0 == 1 || $0 == 2 }
+        case "min_intervals_ms" where event == "location_requested":
+            guard let intervals = value as? [String: Any] else { return nil }
+            var safe: [String: UInt32] = [:]
+            for id in ["1", "2"] { safe[id] = intervals[id] as? UInt32 }
+            return safe
+        default:
+            return nil
+        }
+    }
+}

@@ -5,6 +5,7 @@ struct ProtocolLogsView: View {
     let viewModel: iRelocViewModel
     @ObservedObject private var logStore: ProtocolLogStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var filterText = ""
     @State private var categoryFilter: LogCategory = .all
     @State private var copiedBanner = false
@@ -13,12 +14,14 @@ struct ProtocolLogsView: View {
 
     enum LogCategory: String, CaseIterable, Identifiable {
         case all
+        case diagnostics
         case nmea
         case errors
         var id: String { rawValue }
         var title: String {
             switch self {
             case .all: return L10n.tr("logs.category.all")
+            case .diagnostics: return L10n.tr("logs.category.diagnostics")
             case .nmea: return L10n.tr("logs.category.nmea")
             case .errors: return L10n.tr("logs.category.errors")
             }
@@ -37,11 +40,34 @@ struct ProtocolLogsView: View {
         return f
     }()
 
+    // Keep session milestones and recovery events visible without per-packet traffic.
+    private static let diagnosticEventNames: Set<String> = [
+        "session_started", "session_stop_requested", "session_ended", "target_changed", "app_background", "app_foreground",
+        "network_changed", "network_offline_lock_boost", "location_sample", "location_error",
+        "location_batch_source_changed", "location_batch_device_observed", "authorization_changed",
+        "location_quality_degraded", "location_quality_recovered",
+        "reduced_accuracy_detected", "accessory_location_confirmed", "accessory_lock_lost",
+        "accessory_screening_blocked", "real_location_recovery_started", "real_location_restored",
+        "refresh_required", "refresh_started", "refresh_countdown_started", "subscription_resumed",
+        "settings_url_opened", "manual_retry",
+        "keepalive_prepared", "keepalive_location_activated",
+        "post_refresh_wake_subscription", "post_refresh_soft_reconnect", "auto_lock_nudge",
+        "auto_subscription_pulse", "auto_subscription_reconnect", "auto_subscription_recovery_after_stop",
+        "keepalive_refreshed", "keepalive_location_stalled_nudged", "keepalive_location_restarted",
+        "keepalive_location_resumed_after_pause", "trajectory_lock_released", "joystick_lock_released",
+        "trajectory_held_for_relock", "joystick_held_for_relock", "virtual_accessory_reconnecting",
+        "virtual_accessory_error", "virtual_accessory_input_rejected", "virtual_accessory_output_failed",
+        "virtual_accessory_closed", "virtual_accessory_cleanup_error", "iap2_link_reset_sent", "link_ready", "identification_accepted",
+        "authentication_succeeded", "location_requested", "location_stopped", "finished", "stopped", "error"
+    ]
+
     private var filteredEvents: [ProtocolEvent] {
         let base: [ProtocolEvent]
         switch categoryFilter {
         case .all:
             base = logStore.events
+        case .diagnostics:
+            base = logStore.events.filter { $0.isError || Self.diagnosticEventNames.contains($0.name) }
         case .nmea:
             base = logStore.events.filter {
                 $0.name.localizedCaseInsensitiveContains("location")
@@ -65,7 +91,7 @@ struct ProtocolLogsView: View {
 
     var body: some View {
         let events = filteredEvents
-        let latestEventID = events.last?.id
+        let compact = verticalSizeClass == .compact
 
         ZStack {
             iRelocTheme.pageBackground
@@ -75,112 +101,168 @@ struct ProtocolLogsView: View {
                 stickyHeader
 
                 VStack(spacing: 14) {
-                    ProtocolTelemetryDashboardView(
-                        monitor: viewModel.coreLocation,
-                        telemetryStore: viewModel.telemetryStore
-                    )
-
-                    HStack(spacing: 8) {
-                        HStack(spacing: 6) {
-                            ForEach(LogCategory.allCases) { cat in
-                                let selected = categoryFilter == cat
-                                Button {
-                                    iRelocTheme.hapticLight()
-                                    withAnimation(.easeInOut(duration: 0.15)) {
-                                        categoryFilter = cat
-                                    }
-                                } label: {
-                                    Text(cat.title)
-                                        .font(.caption.weight(.medium))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(
-                                            selected ? iRelocTheme.skyBlue.opacity(0.16) : iRelocTheme.cardSurface,
-                                            in: Capsule()
-                                        )
-                                        .overlay(
-                                            Capsule().strokeBorder(
-                                                selected ? iRelocTheme.cobaltBlue.opacity(0.65) : iRelocTheme.outlineVariant.opacity(0.50),
-                                                lineWidth: 0.85
-                                            )
-                                        )
-                                        .foregroundStyle(selected ? iRelocTheme.primary : iRelocTheme.onSurfaceVariant)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        Spacer()
-                        Text(L10n.format("logs.events_count", events.count))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(iRelocTheme.onSurfaceVariant)
+                    if !compact {
+                        logControls(eventCount: events.count)
                     }
-
-                    if events.isEmpty {
-                        VStack(spacing: 10) {
-                            Image(systemName: "doc.text.magnifyingglass")
-                                .font(.system(size: 34, weight: .light))
-                                .foregroundStyle(iRelocTheme.onSurfaceVariant.opacity(0.75))
-                            Text(L10n.tr("logs.empty.title"))
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(iRelocTheme.onSurface)
-                            Text(L10n.tr("logs.empty.subtitle"))
-                                .font(.caption)
-                                .foregroundStyle(iRelocTheme.onSurfaceVariant)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 24)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if events.isEmpty && !compact {
+                        emptyLogState
                     } else {
-                        // Use ScrollView + LazyVStack with a static bottom sentinel and debounced scrolling
-                        // instead of List + synchronous withAnimation(scrollTo), avoiding an iOS 16.0 SwiftUI
-                        // UICollectionView ListCoreCoordinator Collection.endIndex SIGTRAP crash under bursts.
-                        ScrollViewReader { proxy in
-                            ScrollView(.vertical, showsIndicators: false) {
-                                LazyVStack(alignment: .leading, spacing: 0) {
-                                    ForEach(Array(events.enumerated()), id: \.element.id) { idx, event in
-                                        if idx > 0 {
-                                            Divider()
-                                                .overlay(iRelocTheme.outlineVariant.opacity(0.35))
-                                        }
-                                        logEventRow(event)
-                                    }
-
-                                    Color.clear
-                                        .frame(height: 1)
-                                        .id(Self.bottomAnchorID)
-                                }
-                                .padding(.horizontal, 16)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .fill(iRelocTheme.surfaceLowest)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .strokeBorder(iRelocTheme.outlineVariant.opacity(0.50), lineWidth: 0.85)
-                                )
-                                .shadow(color: Color.black.opacity(0.04), radius: 6, y: 2)
-                                .padding(.bottom, 16)
-                            }
-                            .scrollDismissesKeyboard(.interactively)
-                            .irelocOnChange(of: latestEventID) { newID in
-                                guard newID != nil else { return }
-                                scrollTask?.cancel()
-                                scrollTask = Task { @MainActor in
-                                    try? await Task.sleep(nanoseconds: 80_000_000)
-                                    guard !Task.isCancelled else { return }
-                                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                                }
-                            }
-                            .onDisappear {
-                                scrollTask?.cancel()
-                                scrollTask = nil
-                            }
-                        }
+                        scrollableLogs(events, compact: compact)
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
             }
+        }
+        .onDisappear {
+            copiedBannerTask?.cancel()
+            copiedBannerTask = nil
+            copiedBanner = false
+        }
+    }
+
+    private func logControls(eventCount: Int) -> some View {
+        VStack(spacing: 14) {
+            ProtocolTelemetryDashboardView(
+                monitor: viewModel.coreLocation,
+                telemetryStore: viewModel.telemetryStore
+            )
+
+            VStack(alignment: .leading, spacing: 6) {
+                FlowChipLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                    ForEach(LogCategory.allCases) { cat in
+                        let selected = categoryFilter == cat
+                        Button {
+                            iRelocTheme.hapticLight()
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                categoryFilter = cat
+                            }
+                        } label: {
+                            Text(cat.title)
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(
+                                    selected ? iRelocTheme.skyBlue.opacity(0.16) : iRelocTheme.cardSurface,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        selected ? iRelocTheme.cobaltBlue.opacity(0.65) : iRelocTheme.outlineVariant.opacity(0.50),
+                                        lineWidth: 0.85
+                                    )
+                                )
+                                .foregroundStyle(selected ? iRelocTheme.primary : iRelocTheme.onSurfaceVariant)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(L10n.tr("logs.copy_hint"))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Text(L10n.format("logs.events_count", eventCount))
+                        .monospacedDigit()
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .font(.caption)
+                .foregroundStyle(iRelocTheme.onSurfaceVariant)
+            }
+        }
+    }
+
+    private var emptyLogState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "doc.text.magnifyingglass")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(iRelocTheme.onSurfaceVariant.opacity(0.75))
+            Text(L10n.tr("logs.empty.title"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(iRelocTheme.onSurface)
+            Text(L10n.tr("logs.empty.subtitle"))
+                .font(.caption)
+                .foregroundStyle(iRelocTheme.onSurfaceVariant)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func scrollableLogs(_ events: [ProtocolEvent], compact: Bool) -> some View {
+        // In landscape, allow the dashboard to scroll away. Incoming packets must
+        // not pull the controls off screen while the user is selecting a filter.
+        let latestEventID = compact ? nil : events.last?.id
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 14) {
+                    if compact {
+                        logControls(eventCount: events.count)
+                    }
+                    if events.isEmpty {
+                        emptyLogState.padding(.vertical, 16)
+                    } else {
+                        logRows(events)
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .irelocOnChange(of: latestEventID) { newID in
+                scrollTask?.cancel()
+                guard newID != nil else { return }
+                scrollTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                }
+            }
+            .onDisappear {
+                scrollTask?.cancel()
+                scrollTask = nil
+            }
+        }
+    }
+
+    private func logRows(_ events: [ProtocolEvent]) -> some View {
+        // Keep the lazy stack and stable scroll target to avoid List updates during bursts on iOS 16.
+        let firstID = events.first?.id
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(events) { event in
+                if event.id != firstID {
+                    Divider()
+                        .overlay(iRelocTheme.outlineVariant.opacity(0.35))
+                }
+                logEventRow(event)
+            }
+
+            Color.clear
+                .frame(height: 1)
+                .id(Self.bottomAnchorID)
+        }
+        .padding(.horizontal, 16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(iRelocTheme.surfaceLowest)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(iRelocTheme.outlineVariant.opacity(0.50), lineWidth: 0.85)
+        )
+        .shadow(color: Color.black.opacity(0.04), radius: 6, y: 2)
+        .padding(.bottom, 16)
+    }
+
+    private func copyLogs(entry: ProtocolEvent? = nil) {
+        // Redact on demand, never while SwiftUI is measuring or updating rows.
+        UIPasteboard.general.string = entry.map { ProtocolLogExport.text(for: $0) }
+            ?? viewModel.exportedLogsText()
+        iRelocTheme.hapticSuccess()
+        copiedBanner = true
+        copiedBannerTask?.cancel()
+        copiedBannerTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            copiedBanner = false
         }
     }
 
@@ -192,19 +274,12 @@ struct ProtocolLogsView: View {
                     isActive: copiedBanner,
                     activeColor: iRelocTheme.cobaltBlue
                 ) {
-                    UIPasteboard.general.string = viewModel.exportedLogsText()
-                    iRelocTheme.hapticSuccess()
-                    copiedBanner = true
-                    copiedBannerTask?.cancel()
-                    copiedBannerTask = Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 1_500_000_000)
-                        guard !Task.isCancelled else { return }
-                        copiedBanner = false
-                    }
+                    copyLogs()
                 }
                 .disabled(logStore.events.isEmpty)
                 .opacity(logStore.events.isEmpty ? 0.40 : 1.0)
-                .accessibilityLabel(L10n.tr("proxy_rules.copy_short"))
+                .accessibilityLabel(L10n.tr("logs.copy_all"))
+                .accessibilityHint(Text(L10n.tr("logs.copy_hint")))
 
                 MapHUDIconButton(
                     systemName: "trash",
@@ -276,13 +351,21 @@ struct ProtocolLogsView: View {
             Text(event.detail)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(event.isError ? iRelocTheme.error : iRelocTheme.onSurface)
-                .textSelection(.enabled)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .environment(\.layoutDirection, .leftToRight)
                 .background(iRelocTheme.cardSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .padding(.vertical, 12)
+        .textSelection(.disabled)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button {
+                copyLogs(entry: event)
+            } label: {
+                Label(L10n.tr("logs.copy_entry"), systemImage: "doc.on.doc")
+            }
+        }
     }
 }
 

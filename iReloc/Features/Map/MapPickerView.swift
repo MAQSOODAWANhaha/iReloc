@@ -27,8 +27,7 @@ struct MapPickerView: View {
     @State private var selectedWaypointIndex: Int? = nil
     @State private var cameraTarget: CLLocationCoordinate2D?
     @State private var pendingFlyToRealLocation = false
-    @State private var cachedRealLocationWGS: CLLocationCoordinate2D?
-    @State private var cachedRealLocationAt: Date?
+    @State private var cachedRealLocation: LiveLocationTelemetry?
     @State private var realLocationTimeoutWorkItem: DispatchWorkItem?
     @State private var visibleMapRegionBox = MapRegionBox()
     private let realLocationCacheTTL: TimeInterval = 300.0
@@ -61,8 +60,9 @@ struct MapPickerView: View {
     }
 
     private var realLocationMapCoordinate: CLLocationCoordinate2D? {
-        guard let wgs = cachedRealLocationWGS else { return nil }
-        return viewModel.toMapCoordinate(wgs)
+        guard let cachedRealLocation,
+              cachedRealLocation.isUsableDeviceFix(maximumAge: realLocationCacheTTL) else { return nil }
+        return viewModel.toMapCoordinate(cachedRealLocation.coordinate)
     }
 
     private var floatingCardMaxWidth: CGFloat {
@@ -318,14 +318,12 @@ struct MapPickerView: View {
         // A new subscription replays the previous fix. Only a fresh event can finish a pending request.
         .onReceive(viewModel.coreLocation.$latest.dropFirst()) { latest in
             guard !viewModel.snapshot.isRunning,
-                  let latest, latest.isProducedByAccessory != true,
-                  abs(latest.timestamp.timeIntervalSinceNow) < realLocationCacheTTL else { return }
-            let wgsCoord = CLLocationCoordinate2D(latitude: latest.latitude, longitude: latest.longitude)
+                  let latest, latest.isUsableDeviceFix(maximumAge: realLocationCacheTTL) else { return }
             if pendingFlyToRealLocation {
-                completeFlyToRealLocation(with: wgsCoord, timestamp: latest.timestamp)
-            } else if cachedRealLocationWGS != nil {
-                cachedRealLocationWGS = wgsCoord
-                cachedRealLocationAt = latest.timestamp
+                completeFlyToRealLocation(with: latest)
+                iRelocTheme.hapticSuccess()
+            } else if cachedRealLocation != nil {
+                cachedRealLocation = latest
             }
         }
         .onReceive(viewModel.coreLocation.$isRequestingOneShot.dropFirst()) { requesting in
@@ -695,21 +693,14 @@ struct MapPickerView: View {
     // MARK: - Real Location Locate Helpers
 
     private func beginLocateRealLocation() {
-        if let cachedWGS = cachedRealLocationWGS,
-           let updatedAt = cachedRealLocationAt,
-           abs(updatedAt.timeIntervalSinceNow) < realLocationCacheTTL {
+        if let cached = realLocationMapCoordinate {
             cancelPendingRealLocation()
-            cameraTarget = viewModel.toMapCoordinate(cachedWGS)
+            cameraTarget = cached
             return
         }
         if let latest = viewModel.coreLocation.latest,
-           latest.isProducedByAccessory != true,
-           abs(latest.timestamp.timeIntervalSinceNow) < realLocationCacheTTL {
-            let wgs = CLLocationCoordinate2D(latitude: latest.latitude, longitude: latest.longitude)
-            cachedRealLocationWGS = wgs
-            cachedRealLocationAt = latest.timestamp
-            cancelPendingRealLocation()
-            cameraTarget = viewModel.toMapCoordinate(wgs)
+           latest.isUsableDeviceFix(maximumAge: realLocationCacheTTL) {
+            completeFlyToRealLocation(with: latest)
             return
         }
 
@@ -731,24 +722,19 @@ struct MapPickerView: View {
         viewModel.coreLocation.requestOneShot()
     }
 
-    private func completeFlyToRealLocation(with wgsCoord: CLLocationCoordinate2D, timestamp: Date) {
+    private func completeFlyToRealLocation(with location: LiveLocationTelemetry) {
         cancelPendingRealLocation()
-        cachedRealLocationWGS = wgsCoord
-        cachedRealLocationAt = timestamp
-        cameraTarget = viewModel.toMapCoordinate(wgsCoord)
-        iRelocTheme.hapticSuccess()
+        cachedRealLocation = location
+        cameraTarget = viewModel.toMapCoordinate(location.coordinate)
     }
 
     private func finishRealLocationFallbackIfNeeded() {
-        cancelPendingRealLocation()
-        guard !viewModel.snapshot.isRunning else { return }
-        if let real = viewModel.coreLocation.latest, real.isProducedByAccessory != true,
-           abs(real.timestamp.timeIntervalSinceNow) < realLocationCacheTTL {
-            let wgs = CLLocationCoordinate2D(latitude: real.latitude, longitude: real.longitude)
-            cachedRealLocationWGS = wgs
-            cachedRealLocationAt = real.timestamp
-            cameraTarget = viewModel.toMapCoordinate(wgs)
+        guard !viewModel.snapshot.isRunning, let latest = viewModel.coreLocation.latest,
+              latest.isUsableDeviceFix(maximumAge: realLocationCacheTTL) else {
+            cancelPendingRealLocation()
+            return
         }
+        completeFlyToRealLocation(with: latest)
     }
 
     private func cancelPendingRealLocation() {

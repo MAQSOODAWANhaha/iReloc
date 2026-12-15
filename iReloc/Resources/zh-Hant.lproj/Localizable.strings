@@ -84,7 +84,10 @@
 "map.geocoding" = "正在解析地名…";
 "map.wgs84_coord" = "WGS-84 座標";
 
-"map.status.confirmed" = "外設定位已生效 ✓";
+"map.status.confirmed" = "已確認外接 GPS ✓";
+"map.status.quality_degraded" = "定位不穩定";
+"map.status.recovering" = "自動確認中…";
+"map.status.recovery_pending" = "定位尚未恢復";
 "map.status.pending_refresh" = "待重新整理生效 · ACK %d";
 "map.status.switching" = "切換定位中 · ACK %d";
 "map.status.auth_refresh" = "已驗證 · 待重新整理訂閱";
@@ -116,11 +119,14 @@
 "map.restore.banner.working" = "已傳送中斷與失效報文，正在喚醒本機真實 GPS 恢復定位…";
 "map.restore.banner.refresh_now" = "立即重新整理";
 
-"map.live.confirmed.title" = "外設 GPS 已 100% 生效";
-"map.live.confirmed.subtitle" = "系統已確認外設來源，可直接切換至任意 App";
-"map.live.waiting_sub.detail" = "定位服務已就緒，但系統尚未切換過來。點擊下方「一鍵重新整理」，依懸浮提示等待 7 秒即可啟用。";
-"map.live.pending_lock.detail" = "新位置已開始傳送，但系統仍停留在舊定位。點擊下方「一鍵重新整理」，依懸浮提示等待 7 秒即可完成切換。";
-"map.live.pending_lock.distant_detail" = "目標距離真實位置超過 15 km，系統目前仍在使用快取定位。請點擊下方「一鍵重新整理」，重新開關定位服務以切換至新位置。";
+"map.live.confirmed.title" = "已確認外接裝置定位";
+"map.live.confirmed.subtitle" = "外接裝置最近回報的位置與目標位置相符。";
+"map.live.quality_degraded" = "定位暫時不穩定，正在等候新的位置資料。";
+"map.live.recovering" = "正在自動重新確認外接裝置的定位，暫時無需操作。";
+"map.live.recovery_pending" = "外接裝置的定位尚未恢復。可重試或重新整理定位服務。";
+"map.live.waiting_sub.detail" = "系統尚未訂閱外接裝置的定位資訊。可重試或依指示重新整理定位服務。";
+"map.live.pending_lock.detail" = "正在傳送新位置，尚未確認系統已採用外接裝置的定位資訊。可重試或重新整理定位服務。";
+"map.live.pending_lock.distant_detail" = "目標距離實際位置超過 15 公里，尚未確認外接裝置的定位是否穩定。可在「定位實測與日誌」查看精確度與定位來源。";
 "map.live.refresh_button" = "一鍵重新整理定位服務（浮窗指引）";
 "map.live.connecting" = "正在建立本機外設通道並完成 MFi 驗證…";
 "map.live.waking_sub" = "驗證成功，正在自動喚醒系統外設 GPS 訂閱…";
@@ -271,8 +277,12 @@
 /* 實測與日誌 */
 "logs.title" = "定位實測與日誌";
 "logs.category.all" = "全部";
+"logs.category.diagnostics" = "診斷";
 "logs.category.nmea" = "NMEA";
 "logs.category.errors" = "錯誤";
+"logs.copy_all" = "複製全部日誌";
+"logs.copy_entry" = "複製這筆已遮蔽敏感資訊的日誌";
+"logs.copy_hint" = "點一下複製按鈕可複製全部日誌，長按可複製單筆。複製時會隱藏座標。";
 "logs.events_count" = "%d 筆事件";
 "logs.empty.title" = "尚無協定事件";
 "logs.empty.subtitle" = "開始定位後，這裡會即時顯示連線交握與 NMEA 資料流。";
@@ -429,6 +439,7 @@
 
 /* 擴充捷徑 */
 "intent.error.invalid_coordinate" = "座標無效：緯度須在 -90~90，經度須在 -180~180 之間。";
+"intent.error.session_start_failed" = "無法啟動定位工作階段，請再試一次。";
 "intent.error.route_not_found" = "找不到對應的收藏路線，請先在 iReloc 中儲存路線。";
 "intent.entity.route" = "收藏路線";
 "intent.param.route" = "收藏路線";

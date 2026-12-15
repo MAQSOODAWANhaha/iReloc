@@ -84,7 +84,10 @@
 "map.geocoding" = "住所を取得中…";
 "map.wgs84_coord" = "WGS-84座標";
 
-"map.status.confirmed" = "アクセサリGPS有効 ✓";
+"map.status.confirmed" = "外部GPSを確認 ✓";
+"map.status.quality_degraded" = "測位が不安定";
+"map.status.recovering" = "自動で再確認中…";
+"map.status.recovery_pending" = "測位の回復待ち";
 "map.status.pending_refresh" = "更新が必要 · ACK %d";
 "map.status.switching" = "GPSロック中 · ACK %d";
 "map.status.auth_refresh" = "認証済み · 更新が必要";
@@ -116,11 +119,14 @@
 "map.restore.banner.working" = "切断および無効NMEAを送信しました。内蔵GPSを起動中…";
 "map.restore.banner.refresh_now" = "今すぐ更新";
 
-"map.live.confirmed.title" = "アクセサリGPSが有効です";
-"map.live.confirmed.subtitle" = "外部ソースを確認済みです。他のアプリへそのまま切り替えられます。";
-"map.live.waiting_sub.detail" = "位置サービスの準備は完了していますが、システムがまだ切り替わっていません。下の更新をタップし、7秒ガイドに従って有効化してください。";
-"map.live.pending_lock.detail" = "新しい位置を送信中ですが、システムが以前の位置を保持しています。下の更新をタップし、7秒ガイドに従って切り替えてください。";
-"map.live.pending_lock.distant_detail" = "目的地が現在地から15 km以上離れており、システムがまだキャッシュ位置を使用しています。下の更新をタップし、位置情報サービスをオン／オフして新しい位置へ切り替えてください。";
+"map.live.confirmed.title" = "外部GPSを確認しました";
+"map.live.confirmed.subtitle" = "外部GPSの直近の位置は目標地点と一致しています。";
+"map.live.quality_degraded" = "測位が不安定です。新しい位置情報を待っています。";
+"map.live.recovering" = "外部GPSの位置を自動で再確認しています。操作は不要です。";
+"map.live.recovery_pending" = "外部GPSの測位がまだ回復していません。再試行するか、位置情報サービスを更新してください。";
+"map.live.waiting_sub.detail" = "iOSはまだアクセサリに位置情報の更新を要求していません。再試行するか、位置情報サービスを更新してください。";
+"map.live.pending_lock.detail" = "新しい位置を送信中です。iOSがこの位置を使用しているかは未確認です。再試行するか、位置情報サービスを更新してください。";
+"map.live.pending_lock.distant_detail" = "目標地点は実際の位置から15 kmを超える距離にあり、アクセサリの測位が安定しているかは未確認です。「テレメトリとログ」で精度と位置情報の取得元を確認できます。";
 "map.live.refresh_button" = "位置情報サービスをワンタップ更新（PiPガイド）";
 "map.live.connecting" = "ローカルアクセサリ通信路の作成とMFi認証を実行中…";
 "map.live.waking_sub" = "認証完了。システムのアクセサリGPS購読を起動中…";
@@ -271,8 +277,12 @@
 /* Protocol Logs & Telemetry */
 "logs.title" = "テレメトリとログ";
 "logs.category.all" = "すべて";
+"logs.category.diagnostics" = "診断";
 "logs.category.nmea" = "NMEA";
 "logs.category.errors" = "エラー";
+"logs.copy_all" = "すべてのログをコピー";
+"logs.copy_entry" = "個人情報を除いてこのログをコピー";
+"logs.copy_hint" = "コピーボタンで全件、長押しで1件をコピーできます。座標は含まれません。";
 "logs.events_count" = "%d件のイベント";
 "logs.empty.title" = "プロトコルイベントはありません";
 "logs.empty.subtitle" = "位置情報セッションを開始すると、iAP2ハンドシェイクとNMEAストリームをリアルタイムで確認できます。";
@@ -429,6 +439,7 @@
 
 /* 拡張ショートカット */
 "intent.error.invalid_coordinate" = "座標が無効です。緯度は -90〜90、経度は -180〜180 の範囲で入力してください。";
+"intent.error.session_start_failed" = "位置情報セッションを開始できませんでした。もう一度お試しください。";
 "intent.error.route_not_found" = "保存済みルートが見つかりません。先に iReloc でルートを保存してください。";
 "intent.entity.route" = "保存済みルート";
 "intent.param.route" = "保存済みルート";

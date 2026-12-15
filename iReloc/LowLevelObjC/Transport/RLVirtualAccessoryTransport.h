@@ -24,8 +24,10 @@ typedef NS_ENUM(NSInteger, RLVirtualAccessoryErrorCode) {
 - (nullable instancetype)initWithEventHandler:(nullable void (^)(NSString *, NSDictionary<NSString *, id> *))handler
                                         error:(NSError * _Nullable * _Nullable)error;
 - (instancetype)init NS_UNAVAILABLE;
-/// Unblocks the socket immediately and removes only this instance's endpoint and connection.
+/// Unblocks the socket immediately and schedules cleanup. Safe from cancellation callbacks.
 - (void)close;
+/// Only for the session worker. Joins cleanup even if another thread already called close.
+- (void)closeAndWait;
 @end
 
 NS_ASSUME_NONNULL_END

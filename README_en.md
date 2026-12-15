@@ -73,10 +73,10 @@ Common standalone, non-jailbreak iOS location tools fall into three main technic
 | :--- | :--- | :--- | :--- |
 | **Underlying Mechanism** | Creates a local virtual accessory and iAP2 endpoint via `CoreAccessories`, completes MFi-v3 authentication, and streams NMEA-0183 (`$GPGGA` / `$GPRMC`) | Decrypts `gs-loc` (`/clls/wloc`) over HTTPS via a proxy module or local Packet Tunnel (MitM) and rewrites returned Wi-Fi / cell-tower coordinates | Uses a `LocalDevVPN` loopback tunnel and device pairing to invoke iOS's developer location-simulation service (same path as Xcode `Simulate Location`) |
 | **Prerequisites** | Signed app install only; **no PC/Mac, pairing file, VPN/loopback proxy, or CA certificate required**; works standalone over cellular | Requires a third-party proxy app (Surge / Shadowrocket / Loon / Quantumult X, etc.) or built-in Packet Tunnel, plus **installing and fully trusting a custom root CA certificate** | Requires installing and connecting **`LocalDevVPN`** and completing device pairing (some OS versions require a computer for initial pairing) |
-| **VPN Slot Usage** | **None** (no proxy needed within 15 km; optional long-distance anti-snapback rules reuse your existing proxy) | **Occupied** (relies on a proxy app or Packet Tunnel to intercept traffic) | **Occupied** (requires keeping the `LocalDevVPN` tunnel active, making it hard to coexist directly with other proxies) |
+| **VPN Slot Usage** | **None** (optional rules can use an existing proxy) | **Occupied** (relies on a proxy app or Packet Tunnel to intercept traffic) | **Occupied** (requires keeping the `LocalDevVPN` tunnel active, making it hard to coexist directly with other proxies) |
 | **`CoreLocation` Source Flags** | `isProducedByAccessory = true`<br>`isSimulatedBySoftware = false` (standard external GPS accessory) | `isProducedByAccessory = false`<br>`isSimulatedBySoftware = false` (regular network location) | `isProducedByAccessory = false`<br>`isSimulatedBySoftware = true` (explicitly flagged as software-simulated) |
 | **Trust Asset Version `1014` Impact** | **Unaffected** (no HTTPS MitM decryption; optional anti-snapback rules only `REJECT` requests) | **Broken on Trust Asset Version `1014`; works on earlier versions** | **Unaffected** (does not rely on `gs-loc` MitM decryption) |
-| **Main Limitations** | Requires sideloading/signing; distances >15 km are subject to `CLNmeaScreener` (requires anti-snapback rules or disabling Wi-Fi / Airplane Mode); background execution subject to Jetsam | **MitM fails on Trust Asset Version `1014`**; persistent `locationd` caches on newer iOS builds often require Airplane Mode or a reboot to clear | Requires maintaining device pairing state and the `LocalDevVPN` tunnel; carries the system-level `isSimulatedBySoftware = true` flag |
+| **Main Limitations** | Requires sideloading or signing. iReloc may lose its lock on distant targets. Jetsam limits background execution. | **MitM fails on Trust Asset Version `1014`**; persistent `locationd` caches on newer iOS builds often require Airplane Mode or a reboot to clear | Requires maintaining device pairing state and the `LocalDevVPN` tunnel; carries the system-level `isSimulatedBySoftware = true` flag |
 
 ---
 
@@ -94,19 +94,19 @@ Common standalone, non-jailbreak iOS location tools fall into three main technic
 ## Usage
 
 1. Open iReloc. In the **Location** tab, pick a spot on the map, search globally or nearby (supporting mixed-language and bare street addresses), paste a shared map link (such as `maps.app.goo.gl`, Apple Maps, Amap, or Baidu), or enter WGS-84 coordinates manually (terrain elevation is fetched automatically and can also be overridden), then tap **Start Location**.
-2. **Toggle Location Services to flush cache**: Because iOS Location Services caches recent fixes, toggling system **Location Services** off and back on is needed to refresh — tap **1-Tap Refresh Location Services (PiP Guide)** on the home card, turn **Location Services** OFF, wait 7 seconds, and turn it back ON.
+2. If the home card prompts you to refresh, tap **1-Tap Refresh Location Services (PiP Guide)** and follow the on-screen instructions.
 3. Once the status card shows **Accessory GPS Active**, you can switch to any other app.
-4. Tap **Stop & Restore** when finished; if iOS still caches the previous simulated position, toggle **Location Services** off and back on to return to real GPS.
+4. Tap **Stop & Restore** when finished and wait for a fresh fix from the device.
 
 > Protocol handshake and ACK logs only confirm that packets reached the virtual accessory channel — always verify actual system adoption via the home card status or the live `CoreLocation` coordinates and `isProducedByAccessory` flag in the **Diagnostics** tab.
 >
-> **About Anti-Snapback (Optional — only if snapback occurs)**: Everyday use works out of the box with no extra setup. Only if location snapback occurs (e.g., on distant cross-city/country targets), either enable **Airplane Mode and turn Wi-Fi completely OFF in Settings → Wi-Fi**, or optionally configure the **[Anti-Snapback Proxy Rules](#anti-snapback-proxy-rules)** below to stay online.
+> The **[Anti-Snapback Proxy Rules](#anti-snapback-proxy-rules)** are optional. They cannot guarantee a stable fix.
 
 ---
 
 ## Anti-Snapback Proxy Rules
 
-When simulating distant coordinates (>15 km) and encountering snapback, iOS `locationd` may cross-check nearby Wi-Fi and cell towers via `gs-loc.apple.com` and `gs-loc-cn.apple.com`. You can either enable Airplane Mode and turn off Wi-Fi in Settings, or reject (`REJECT`) only these two domains in your proxy app (also available to copy/export inside iReloc under **Settings → Anti-Snapback Proxy Rules**):
+You can copy or export the rules below from **Settings → Anti-Snapback Proxy Rules**. A location snapback alone cannot establish whether the device contacted a particular network service.
 
 **Surge (`.sgmodule`) / Shadowrocket (`.module`) / Loon (`.plugin`)**
 
@@ -232,10 +232,7 @@ Configure your own signing identity in Xcode to install directly, or sign `build
 <details>
 <summary><strong>1. Why doesn't the system location switch or restore immediately after starting/stopping?</strong></summary>
 
-Even after NMEA reaches `locationd`, iOS applies source screening and location caching:
-
-- **Not switching after Start**: Tap **1-Tap Refresh Location Services (PiP Guide)** on the home card, turn system Location Services OFF for 7 seconds as guided, then turn it back ON to force iOS onto the accessory GPS source.
-- **Stuck at old position after Stop**: iReloc releases the virtual accessory endpoint and restores internal positioning when stopped; if weak indoor signal causes iOS to retain the previous cache, run the guided restore refresh flow.
+The home card reflects the latest `CoreLocation` readings. After you start, iReloc checks the accessory source and target position. After you stop, iReloc releases the virtual accessory and waits for a fresh fix from the device. The map may still show the previous position until then.
 </details>
 
 <details>
@@ -253,23 +250,14 @@ Due to Mainland China mapping regulations, native iOS `MapKit` automatically ren
 <details>
 <summary><strong>4. Why does route simulation not start moving, stall, or snap back mid-route?</strong></summary>
 
-This is usually caused by one of two system behaviors:
-
-1. **Waiting for initial start lock**: To avoid advancing along a route before iOS switches to the accessory source, iReloc streams high-rate NMEA at the start point until `CoreLocation` confirms `isProducedByAccessory = true` within `< 25 m`. If it stays on "Waiting for start point lock…", run a Location Services refresh first.
-2. **iOS `CLNmeaScreener` long-distance screening**: `locationd` continuously compares accessory NMEA against nearby **Wi-Fi (~15 km threshold)** and **cellular towers / LAC (~1.4 km – 149 km threshold)**:
-   - **Within 15 km**: Smooth continuous movement works with normal Wi-Fi and cellular enabled.
-   - **Beyond 15 km**: Once nearby Wi-Fi or cell data conflicts with the simulated coordinates, `CLNmeaScreener` rejects subsequent moving updates, causing `@ClxADL` dead-reckoning freeze or snapback (iReloc automatically pauses in place until lock is regained).
-
-**Solution**: For continuous routes **>15 km** from your real position, enable **[Anti-Snapback Proxy Rules](#anti-snapback-proxy-rules)** (`REJECT` `gs-loc.apple.com` and `gs-loc-cn.apple.com` in Surge / Shadowrocket / Loon / Clash / Quantumult X while staying online), or enable **Airplane Mode** and turn Wi-Fi completely OFF in **Settings → Wi-Fi** (turning off from Control Center still scans in the background).
+1. **Waiting for the start point.** iReloc needs ACKs for the current subscription and target, plus a fresh accessory fix that meets its quality checks and is less than 25 m from the start.
+2. **Losing confirmation mid-route.** Sustained drift from the target, declining fix quality or a gap in updates can cause iReloc to pause the route until it can confirm the position again. A single fluctuation may pass without a pause.
 </details>
 
 <details>
 <summary><strong>5. Why doesn't a long-distance (cross-city / cross-country) location take effect even after refreshing?</strong></summary>
 
-The default **7-second countdown** in the PiP guide is tuned for nearby switches — **do not stick strictly to 7 seconds for distant locations**:
-
-- On large coordinate jumps, iOS `locationd` holds its fused internal GNSS, Wi-Fi, and cellular cache longer; turning Location Services back on after only 7 seconds may let the old cache survive and reject the accessory fix.
-- **Solution**: Turn system **Location Services** OFF again and wait longer (**15–30 seconds**, or up to **45–60 seconds** if needed; you can also set the PiP refresh timer in **Settings** to Auto 7s/18s or 15s/30s) before re-enabling. If local networks still interfere, enable **[Anti-Snapback Proxy Rules](#anti-snapback-proxy-rules)** or turn Wi-Fi completely OFF in **Settings → Wi-Fi** / enable Airplane Mode.
+The PiP countdown guides the refresh. iReloc may still be waiting for fresh fixes when it ends. For distant targets or an unknown target range, iReloc requires two consecutive qualifying fixes to confirm the position. The log reason `awaiting_stability` means confirmation is still pending.
 </details>
 
 <details>
@@ -279,32 +267,26 @@ iReloc's virtual accessory channel runs inside the app process and is subject to
 
 1. **Memory reclamation (Jetsam)**: Using heavy foreground apps (Camera, 3D games, video editors) may cause iOS to terminate background apps; once iReloc is terminated, the virtual accessory disconnects and iOS reverts to real GPS.
 2. **Location permission & sleep policies**: If permission is not set to **Always**, or **Low Power Mode** / deep lock-screen sleep is active, RunningBoard / CoreLocation may suspend background location execution.
-3. **Periodic background network re-checks**: Over long sessions, `locationd` periodically cross-checks position against Wi-Fi and cell towers, which can trigger long-distance snapback.
 
 **Tips for longer stability**:
 
 - Set iReloc's Location permission to **Always** with **Precise Location** enabled;
-- For >15 km sessions, enable **[Anti-Snapback Proxy Rules](#anti-snapback-proxy-rules)** (block `gs-loc.apple.com` and `gs-loc-cn.apple.com`);
 - Disable **Low Power Mode** and minimize switching to memory-heavy apps;
 - Enable **Micro-Jitter (±0.6m GPS Drift)** in **Settings** and raise the NMEA interval to **2.0–3.0 s** to reduce background CPU wakeups and battery use;
 - If iOS ever reclaims the process, reopen iReloc and tap **Resume** on the home banner to pick up where you left off.
 </details>
 
 <details>
-<summary><strong>7. Why does a far-away static fix still occasionally log <code>dead_reckoning_screening_block</code> and drop even with <code>gs-loc</code> proxy rules enabled?</strong></summary>
+<summary><strong>7. What do <code>quality_degraded</code> and <code>is_frozen</code> mean when the location snaps back?</strong></summary>
 
-`dead_reckoning_screening_block` is **not** an IMU / motion-sensor check. It is iReloc's detector for `CLNmeaScreener` rejecting accessory NMEA: `locationd`'s `@ClxADL` dead-reckoning propagator coasts on the last accepted fix for ~10–30 seconds while `verticalAccuracy` inflates monotonically (`>= 20 m`), then falls back to real GPS. **Both static pins and route simulations go through the exact same >15 km `CLNmeaScreener` check.**
+When the reported accessory position barely moves and the estimated vertical error keeps increasing, iReloc may flag the sample with `is_frozen=true` and record `quality_degraded` as the reason. Older logs used `dead_reckoning_screening_block` for this observation in `accessory_lock_lost` events.
 
-Blocking `gs-loc` stops `locationd` from fetching new network tiles, but three offline/system paths can still trigger screening on cross-continent targets:
+- `is_accessory` and `is_simulated` are source flags reported by the system. A missing flag means its value is unknown.
+- `accuracy_m` and `vert_acc_m` estimate horizontal and vertical error. `fix_age_s` gives the age of the fix in seconds based on its timestamp. `distance_m` measures the gap between the reported position and the current target.
+- `target_range` compares the target with the device’s last known position. iReloc classifies distances over **15 km** as `far` for its own confirmation policy. You cannot infer an iOS screening threshold from this cutoff.
+- `authorization_changed` records a change to the app’s location permission. `location_batch_device_observed` indicates that an earlier reading in the same batch contained a fresh device fix that the final reading did not show. This summary alone cannot confirm a source switch.
 
-1. **On-device cached Wi-Fi & Cell tiles**: `locationd` persistently caches nearby Wi-Fi BSSIDs and cell/LAC tiles around places you visit daily (home/office) and can match them offline.
-2. **System daemon bypassing proxy**: Because `locationd` is a system daemon, requests can bypass a proxy app if system-wide traffic capture is not active.
-3. **Offline internal GNSS**: Near windows or outdoors, modern iPhone dual-frequency GNSS can obtain a real satellite fix with zero network access and conflict with far-away NMEA.
-
-**Most reliable setup**:
-
-- **Turn Wi-Fi completely OFF in Settings → Wi-Fi** (toggling Wi-Fi in Control Center only disconnects the current network while keeping background Wi-Fi scanning active);
-- For maximum cross-continent stability, combine **Airplane Mode + Wi-Fi OFF in Settings** indoors away from strong satellite reception; if the cache is especially stubborn, turn Location Services OFF, reboot the iPhone once, then launch iReloc and turn Location Services back ON.
+`network` describes the network path available to the app. These observations cannot establish whether the device contacted a particular network service or which internal iOS mechanism caused a snapback.
 </details>
 
 <details>

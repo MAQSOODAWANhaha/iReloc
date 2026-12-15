@@ -2,6 +2,82 @@ import Combine
 import CoreLocation
 import Foundation
 
+enum LocationDiagnosticSource: String {
+    case keepalive, standalone
+
+    /// Summarize the flags in delivery order. Only the final fix enters the live location pipeline.
+    func reportBatch(_ locations: [CLLocation], to emit: ((String, [String: Any]) -> Void)?) {
+        guard locations.count > 1, let emit else { return }
+        let now = Date()
+        var firstAccessory: Bool?
+        var lastAccessory: Bool?
+        var changes = 0
+        var nonAccessoryCount = 0
+        var freshDeviceCount = 0
+        var lastIsFreshDevice = false
+        for location in locations {
+            let fix = LiveCoreLocationMonitor.makeTelemetry(from: location)
+            lastIsFreshDevice = fix.isUsableDeviceFix(at: now, maximumAge: LocationFixAssessment.maximumAge)
+            if lastIsFreshDevice { freshDeviceCount += 1 }
+            guard let accessory = fix.isProducedByAccessory else { continue }
+            if firstAccessory == nil { firstAccessory = accessory }
+            if let lastAccessory, lastAccessory != accessory { changes += 1 }
+            lastAccessory = accessory
+            if !accessory { nonAccessoryCount += 1 }
+        }
+        // A missing source on the final fix can hide a device fix, but cannot prove a switch.
+        guard changes > 0 || (freshDeviceCount > 0 && !lastIsFreshDevice),
+              let firstAccessory, let lastAccessory else { return }
+        let event = changes > 0 ? "location_batch_source_changed" : "location_batch_device_observed"
+        emit(event, [
+            "source": rawValue, "batch_count": locations.count, "source_changes": changes,
+            "first_known_accessory": firstAccessory, "last_known_accessory": lastAccessory,
+            "non_accessory_count": nonAccessoryCount, "fresh_device_count": freshDeviceCount
+        ])
+    }
+}
+
+/// Each location manager owns a separate window for repeated errors between successful fixes.
+struct LocationErrorDiagnostics {
+    /// Only these two values cross from the delegate callback to the main actor.
+    struct Failure: Hashable, Sendable {
+        let domain: String
+        let code: Int
+
+        init(_ error: Error) {
+            let error = error as NSError
+            switch error.domain {
+            case kCLErrorDomain: domain = kCLErrorDomain
+            case NSURLErrorDomain: domain = NSURLErrorDomain
+            default: domain = "other"
+            }
+            code = error.code
+        }
+    }
+
+    private let source: LocationDiagnosticSource
+    private var lastReported: [Failure: TimeInterval] = [:]
+
+    init(source: LocationDiagnosticSource) {
+        self.source = source
+    }
+
+    mutating func details(
+        for failure: Failure,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> [String: Any]? {
+        let interval: TimeInterval = 30
+        if let last = lastReported[failure], now - last < interval { return nil }
+        lastReported = lastReported.filter { now - $0.value < interval }
+        lastReported[failure] = now
+        return ["source": source.rawValue, "domain": failure.domain, "code": failure.code]
+    }
+
+    mutating func reset() {
+        if !lastReported.isEmpty { lastReported.removeAll() }
+    }
+}
+
 public struct LiveLocationTelemetry: Equatable, Sendable {
     public let latitude: Double
     public let longitude: Double
@@ -12,6 +88,21 @@ public struct LiveLocationTelemetry: Equatable, Sendable {
     public let isSimulatedBySoftware: Bool?
     public let isProducedByAccessory: Bool?
     public let timestamp: Date
+
+    var hasDeviceSource: Bool {
+        isProducedByAccessory == false && isSimulatedBySoftware != true
+    }
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    func isUsableDeviceFix(at now: Date = Date(), maximumAge: TimeInterval) -> Bool {
+        let age = now.timeIntervalSince(timestamp)
+        return hasDeviceSource && age >= 0 && age < maximumAge
+            && horizontalAccuracy.isFinite && horizontalAccuracy >= 0
+            && latitude.isFinite && longitude.isFinite && CLLocationCoordinate2DIsValid(coordinate)
+    }
 }
 
 /// Lightweight CoreLocation observer used for "fly to current location", live inspection of
@@ -29,8 +120,10 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     /// Always holds the most recent telemetry even while UI publishing is throttled in the background.
     public private(set) var latestRaw: LiveLocationTelemetry?
     public var onTelemetryUpdate: ((LiveLocationTelemetry) -> Void)?
+    public var onDiagnostic: ((String, [String: Any]) -> Void)?
 
     private let manager = CLLocationManager()
+    private var errorDiagnostics = LocationErrorDiagnostics(source: .standalone)
     private var externalFeedActive = false
     private var ownManagerRunning = false
     private var pendingOneShot = false
@@ -62,6 +155,7 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     public func setExternalFeedActive(_ active: Bool) {
         guard externalFeedActive != active else { return }
         lockGeneration &+= 1
+        errorDiagnostics.reset()
         externalFeedActive = active
         if active {
             pendingOneShot = false
@@ -172,6 +266,7 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
 
     public func stop() {
         lockGeneration &+= 1
+        errorDiagnostics.reset()
         pendingOneShot = false
         isRequestingOneShot = false
         if ownManagerRunning {
@@ -183,16 +278,17 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
         }
     }
 
-    private nonisolated static func makeTelemetry(from loc: CLLocation) -> LiveLocationTelemetry {
-        LiveLocationTelemetry(
+    fileprivate nonisolated static func makeTelemetry(from loc: CLLocation) -> LiveLocationTelemetry {
+        let source = loc.sourceInformation
+        return LiveLocationTelemetry(
             latitude: loc.coordinate.latitude,
             longitude: loc.coordinate.longitude,
             altitude: loc.altitude,
             horizontalAccuracy: loc.horizontalAccuracy,
             verticalAccuracy: loc.verticalAccuracy,
             speed: loc.speed,
-            isSimulatedBySoftware: loc.sourceInformation?.isSimulatedBySoftware,
-            isProducedByAccessory: loc.sourceInformation?.isProducedByAccessory,
+            isSimulatedBySoftware: source?.isSimulatedBySoftware,
+            isProducedByAccessory: source?.isProducedByAccessory,
             timestamp: loc.timestamp
         )
     }
@@ -241,6 +337,8 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
         let snap = Self.makeTelemetry(from: loc)
         runOnMainActor { [weak self] in
             guard let self, !self.externalFeedActive else { return }
+            LocationDiagnosticSource.standalone.reportBatch(locations, to: self.onDiagnostic)
+            if snap.horizontalAccuracy >= 0 { self.errorDiagnostics.reset() }
             self.pendingOneShot = false
             self.latestRaw = snap
             self.latest = snap
@@ -251,10 +349,14 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     }
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        let failure = LocationErrorDiagnostics.Failure(error)
         runOnMainActor { [weak self] in
             guard let self, !self.externalFeedActive else { return }
             self.pendingOneShot = false
             self.isRequestingOneShot = false
+            if let details = self.errorDiagnostics.details(for: failure) {
+                self.onDiagnostic?("location_error", details)
+            }
         }
     }
 }

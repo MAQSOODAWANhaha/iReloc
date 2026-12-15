@@ -2,6 +2,8 @@ import Foundation
 
 public struct ProtocolEvent: Identifiable, Sendable {
     public let id = UUID()
+    /// Correlates a run across network changes and accessory reconnects.
+    var sessionID: UUID?
     public let timestamp: Date
     public let name: String
     public let detail: String
@@ -15,6 +17,44 @@ public struct ProtocolEvent: Identifiable, Sendable {
     }
 }
 
+/// Stable categories for diagnostics. Localized error text stays on the device.
+enum ProtocolFailureKind: String {
+    case timeout
+    case socketIO = "socket_io"
+    case socketClosed = "socket_closed"
+    case protocolError = "protocol_error"
+    case linkReset = "link_reset"
+    case authenticationFailed = "authentication_failed"
+    case identificationRejected = "identification_rejected"
+    case transportIncompatible = "transport_incompatible"
+    case transportUnavailable = "transport_unavailable"
+    case other
+
+    init(_ error: Error) {
+        guard let failure = error as? IAP2LinkError else {
+            // RLStreamSocket and RLIAP2Wire also propagate NSError directly.
+            // Only interpret RLErrorCode values in their own domain.
+            let underlying = error as NSError
+            guard underlying.domain == RLErrorDomain else { self = .other; return }
+            switch underlying.code {
+            case 2002: self = .socketIO
+            case 2003: self = .timeout
+            case 2004: self = .socketClosed
+            case 4001: self = .protocolError
+            default: self = .other
+            }
+            return
+        }
+        switch failure {
+        case .timeout: self = .timeout
+        case .protocolError: self = .protocolError
+        case .linkReset: self = .linkReset
+        case .authenticationFailed: self = .authenticationFailed
+        case .identificationRejected: self = .identificationRejected
+        }
+    }
+}
+
 public struct SessionSnapshot: Equatable, Sendable {
     public var isRunning: Bool = false
     public var mode: SessionMode = .send
@@ -24,8 +64,33 @@ public struct SessionSnapshot: Equatable, Sendable {
     public var activeSentences: [UInt16] = []
     public var packetsAcknowledged: Int = 0
     public var lastError: String? = nil
+    private(set) var locationSubscriptionID: UUID?
+    private(set) var minimumUpdateInterval: TimeInterval = 0
 
     public init() {}
+
+    enum SubscriptionChange: Equatable {
+        case requested, withdrawn, inactive
+    }
+
+    @discardableResult
+    mutating func updateSubscription(
+        _ sentences: Set<UInt16>, acknowledgements: LocationAcknowledgements,
+        minimumIntervals: [UInt16: TimeInterval] = [:]
+    ) -> SubscriptionChange {
+        let wasSubscribed = !activeSentences.isEmpty
+        activeSentences = sentences.sorted()
+        // The next location message is due when any of the requested sentences is due.
+        minimumUpdateInterval = sentences.map { minimumIntervals[$0] ?? 0.25 }.min() ?? 0
+        locationSubscriptionID = acknowledgements.setSubscribed(!sentences.isEmpty)
+        if !sentences.isEmpty { return .requested }
+        return wasSubscribed ? .withdrawn : .inactive
+    }
+
+    mutating func completeSuccessfully(packetCount: Int) {
+        packetsAcknowledged = packetCount
+        lastError = nil
+    }
 }
 
 public enum SessionMode: String, Sendable {
@@ -82,6 +147,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
     public let id: UUID
     private let queue = DispatchQueue(label: "com.ireloc.session", qos: .userInitiated)
     private let stateLock = NSLock()
+    private let locationAcknowledgements = LocationAcknowledgements()
     private let sleepCondition = NSCondition()
     private var cancelled = false
     private var wakeReconnectRequested = false
@@ -110,6 +176,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
     private let onAuthenticated: (@Sendable () -> Void)?
     private let onLocationRequested: (@Sendable () -> Void)?
     private let onLocationStopped: (@Sendable () -> Void)?
+    private let onLocationSubscriptionWithdrawn: (@Sendable () -> Void)?
     private let onSubscriptionRestarted: (@Sendable () -> Void)?
     private let onReconnecting: (@Sendable () -> Void)?
 
@@ -126,6 +193,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
         onAuthenticated: (@Sendable () -> Void)? = nil,
         onLocationRequested: (@Sendable () -> Void)? = nil,
         onLocationStopped: (@Sendable () -> Void)? = nil,
+        onLocationSubscriptionWithdrawn: (@Sendable () -> Void)? = nil,
         onSubscriptionRestarted: (@Sendable () -> Void)? = nil,
         onReconnecting: (@Sendable () -> Void)? = nil
     ) {
@@ -141,6 +209,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
         self.onAuthenticated = onAuthenticated
         self.onLocationRequested = onLocationRequested
         self.onLocationStopped = onLocationStopped
+        self.onLocationSubscriptionWithdrawn = onLocationSubscriptionWithdrawn
         self.onSubscriptionRestarted = onSubscriptionRestarted
         self.onReconnecting = onReconnecting
     }
@@ -272,6 +341,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
     /// Wakes the streaming loop immediately on coordinate change, running a high-authority
     /// fast acquisition burst without dropping external GPS lock via void-fix frames.
     public func notifyLocationUpdated(resetKalman: Bool = false, burstSeconds: TimeInterval = 12.0) {
+        resetLocationAcknowledgements()
         stateLock.lock()
         coreLocationConfirmed = false
         if resetKalman {
@@ -282,6 +352,17 @@ public final class AccessoryLocationSession: @unchecked Sendable {
         let sock = activeSocket
         stateLock.unlock()
         sock?.nudge()
+    }
+
+    func resetLocationAcknowledgements() {
+        locationAcknowledgements.reset()
+    }
+
+    var acknowledgedPacketCount: Int { locationAcknowledgements.total }
+
+    func hasCurrentLocationAcknowledgements(for snapshot: SessionSnapshot) -> Bool {
+        !snapshot.activeSentences.isEmpty
+            && locationAcknowledgements.hasAcknowledgements(for: snapshot.locationSubscriptionID)
     }
 
     /// Requests a clean iAP2 link reset & immediate reconnect (e.g. if `0xFFFA` or lock stalls).
@@ -335,6 +416,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             defer { self.markLoopFinished(forGeneration: myGeneration) }
+            self.locationAcknowledgements.beginRun()
             // Wall-clock deadline respects real elapsed time across device sleep / screen lock.
             let wallDeadline = configuration.durationSeconds > 0
                 ? Date().addingTimeInterval(configuration.durationSeconds) : nil
@@ -349,9 +431,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                 var reconnectDelay: TimeInterval = 0.5
                 do {
                     let transport = try RLVirtualAccessoryTransport(
-                        eventHandler: { [weak self] event, details in
-                            self?.emitEvent(event, details: details)
-                        },
+                        eventHandler: self.transportEventHandler,
                         shouldCancel: { [weak self] in
                             self?.isCancelled(forGeneration: myGeneration) ?? true
                         }
@@ -361,7 +441,8 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                     let cancelled = self.cancelled || self.runGeneration != myGeneration
                     self.stateLock.unlock()
                     defer {
-                        transport.close()
+                        // Only the session worker waits. Cancellation must still unblock I/O immediately.
+                        transport.closeAndWait()
                         self.stateLock.lock()
                         self.activeVirtualTransport = nil
                         self.stateLock.unlock()
@@ -374,7 +455,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                     )
                     switch outcome {
                     case .completed(let count):
-                        finalSnapshot.packetsAcknowledged = count
+                        finalSnapshot.completeSuccessfully(packetCount: count)
                         shouldReconnect = false
                     case .fatalError(let message):
                         finalSnapshot.lastError = message
@@ -385,7 +466,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                         reconnectDelay = 0.4
                         self.onReconnecting?()
                         self.emitEvent("virtual_accessory_reconnecting", details: ["reason": reason])
-                    case .recoverableError(let message, let didSendPackets, let count):
+                    case .recoverableError(let error, let didSendPackets, let count):
                         finalSnapshot.packetsAcknowledged = count
                         if didSendPackets {
                             consecutiveFailures = 0
@@ -396,7 +477,8 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                         }
                         self.onReconnecting?()
                         self.emitEvent("virtual_accessory_reconnecting", details: [
-                            "reason": message,
+                            "reason": error.localizedDescription,
+                            "error_kind": ProtocolFailureKind(error).rawValue,
                             "backoff_s": reconnectDelay,
                         ])
                     }
@@ -413,9 +495,13 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                     // with capped exponential backoff so multi-hour sessions self-heal automatically.
                     let isPermanent = nsError.domain == RLVirtualAccessoryErrorDomain &&
                         nsError.code == RLVirtualAccessoryErrorCode.incompatible.rawValue
+                    let kind: ProtocolFailureKind = nsError.domain == RLVirtualAccessoryErrorDomain
+                        ? (isPermanent ? .transportIncompatible : .transportUnavailable)
+                        : ProtocolFailureKind(error)
                     consecutiveFailures += 1
                     self.emitEvent("virtual_accessory_error", details: [
                         "detail": message,
+                        "error_kind": kind.rawValue,
                         "attempt": consecutiveFailures,
                     ], isError: true)
                     if isPermanent {
@@ -453,6 +539,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                 self?.markLoopFinished(forGeneration: myGeneration)
                 completion?()
             }
+            self?.locationAcknowledgements.beginRun()
             _ = self?.runOnSocket(
                 socket: socket,
                 configuration: configuration,
@@ -492,8 +579,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
         }
     }
 
-    /// Stops the session and awaits until `runOnSocket` and `RLVirtualAccessoryTransport.close()`
-    /// have completely exited so a replacement session never overlaps with teardown.
+    /// Wait for the worker, including the transport cleanup, before starting a replacement.
     public func stopAndWait() async {
         stop()
         await withCheckedContinuation { continuation in
@@ -596,7 +682,18 @@ public final class AccessoryLocationSession: @unchecked Sendable {
         }
     }
 
+    /// close() can report cleanup after the session is released. Keep only its log callback.
+    var transportEventHandler: @Sendable (String, [String: Any]) -> Void {
+        { [onEvent] name, details in
+            onEvent(Self.makeEvent(name, details: details, isError: name == "virtual_accessory_cleanup_error"))
+        }
+    }
+
     private func emitEvent(_ name: String, details: [String: Any] = [:], isError: Bool = false) {
+        onEvent(Self.makeEvent(name, details: details, isError: isError))
+    }
+
+    private static func makeEvent(_ name: String, details: [String: Any], isError: Bool) -> ProtocolEvent {
         var payload = details
         payload["event"] = name
         let sanitized = Self.sanitizeJSONValue(payload)
@@ -608,13 +705,13 @@ public final class AccessoryLocationSession: @unchecked Sendable {
         } else {
             detailText = "{\"event\":\"\(name)\"}"
         }
-        onEvent(ProtocolEvent(name: name, detail: detailText, isError: isError))
+        return ProtocolEvent(name: name, detail: detailText, isError: isError)
     }
 
     private enum SocketRunOutcome {
         case completed(packetCount: Int)
         case reconnectRequested(String, packetCount: Int)
-        case recoverableError(String, didSendPackets: Bool, packetCount: Int)
+        case recoverableError(Error, didSendPackets: Bool, packetCount: Int)
         case fatalError(String)
     }
 
@@ -666,6 +763,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
         stateLock.unlock()
 
         defer {
+            locationAcknowledgements.setSubscribed(false)
             link.close()
             stateLock.lock()
             activeLink = nil
@@ -822,23 +920,33 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                         pendingKalmanReset = false
                         burstMotionPacketsRemaining = 0
                         stateLock.unlock()
-                        triggerFastBurst(seconds: 15.0)
-                        snapshot.activeSentences = activeSentences.sorted()
+                        let change = snapshot.updateSubscription(
+                            activeSentences, acknowledgements: locationAcknowledgements, minimumIntervals: minIntervals
+                        )
+                        if change == .requested { triggerFastBurst(seconds: 15.0) }
                         onSnapshot(snapshot)
                         emitEvent("location_requested", details: [
                             "sentences": snapshot.activeSentences.map(Int.init),
                             "min_intervals_ms": minIntervalsMsLog,
                         ])
-                        onLocationRequested?()
-                        if sawLocationStopped {
-                            sawLocationStopped = false
-                            onSubscriptionRestarted?()
+                        switch change {
+                        case .requested:
+                            onLocationRequested?()
+                            if sawLocationStopped {
+                                sawLocationStopped = false
+                                onSubscriptionRestarted?()
+                            }
+                        case .withdrawn:
+                            // Losing the last supported sentence isn't an explicit 0xFFFC.
+                            onLocationSubscriptionWithdrawn?()
+                        case .inactive:
+                            break
                         }
 
                     case 0xFFFC: // StopLocationInformation
                         sawLocationStopped = true
                         activeSentences.removeAll()
-                        snapshot.activeSentences = []
+                        snapshot.updateSubscription([], acknowledgements: locationAcknowledgements)
                         onSnapshot(snapshot)
                         emitEvent("location_stopped")
                         onLocationStopped?()
@@ -887,6 +995,9 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                         return tickNow - last >= required
                     }
                     if !due.isEmpty {
+                        // Capture before reading the target. A target change while send()
+                        // waits for a reply must not credit the old packet to the new target.
+                        let packetGeneration = locationAcknowledgements.generationForPacket()
                         let (confirmed, jitter) = isConfirmedAndJitter()
                         // Only apply stationary micro-jitter after CoreLocation confirms lock:
                         // applying ±0.6m random hops at 4 Hz during unconfirmed fastBurst creates
@@ -957,12 +1068,12 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                         let outgoing = due.compactMap { sentenceMap[$0] }
                         let locMsg = try NMEAGenerator.locationMessage(sentences: outgoing)
                         try link.send(locMsg)
+                        snapshot.packetsAcknowledged = locationAcknowledgements.acknowledge(packetGeneration)
 
                         for id in due {
                             lastSent[id] = tickNow
                         }
                         let hadError = snapshot.lastError != nil
-                        snapshot.packetsAcknowledged += 1
                         snapshot.lastError = nil
 
                         // During acquisition (unconfirmed), push every ACK to update the live status pill.
@@ -1024,25 +1135,27 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                 }
                 return .reconnectRequested(reconnectReason, packetCount: snapshot.packetsAcknowledged)
             }
-            let message = error.localizedDescription
             let isFatal: Bool = {
                 if case IAP2LinkError.authenticationFailed = error { return true }
                 if case IAP2LinkError.identificationRejected = error { return true }
                 return false
             }()
             if isFatal || !keepRunningOnExit {
+                let message = error.localizedDescription
                 snapshot.lastError = message
-                emitEvent("error", details: ["detail": message], isError: true)
-                snapshot.isRunning = false
-                onSnapshot(snapshot)
-                return isFatal ? .fatalError(message) : .recoverableError(
-                    message,
-                    didSendPackets: snapshot.packetsAcknowledged > initialPacketCount,
-                    packetCount: snapshot.packetsAcknowledged
-                )
+                emitEvent("error", details: [
+                    "detail": message,
+                    "error_kind": ProtocolFailureKind(error).rawValue,
+                ], isError: true)
+                // The managed session publishes its final snapshot after the transport closes.
+                if !keepRunningOnExit {
+                    snapshot.isRunning = false
+                    onSnapshot(snapshot)
+                }
+                if isFatal { return .fatalError(message) }
             }
             return .recoverableError(
-                message,
+                error,
                 didSendPackets: snapshot.packetsAcknowledged > initialPacketCount,
                 packetCount: snapshot.packetsAcknowledged
             )

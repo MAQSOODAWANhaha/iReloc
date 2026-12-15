@@ -39,8 +39,8 @@ static dispatch_queue_t RLVirtualAccessoryLifecycleQueue(void) {
     NSLock *_writeLock;
     atomic_int _bridgeFD;
     atomic_bool _closed;
-    atomic_bool _emitCloseEvent;
     dispatch_group_t _pump;
+    dispatch_group_t _teardownDone;
     void (^_eventHandler)(NSString *, NSDictionary *);
 }
 @end
@@ -133,9 +133,11 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
     if (!self) return nil;
     atomic_init(&_bridgeFD, -1);
     atomic_init(&_closed, false);
-    atomic_init(&_emitCloseEvent, false);
     _writeLock = [NSLock new];
     _pump = dispatch_group_create();
+    // Enter before any close can race the worker. Only the first close schedules the leave.
+    _teardownDone = dispatch_group_create();
+    dispatch_group_enter(_teardownDone);
     _eventHandler = [handler copy];
     BOOL initialized = NO;
     if (error) *error = nil;
@@ -288,7 +290,6 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
             return nil;
         }
         [self emit:@"virtual_accessory_detection_confirmed" fields:@{}];
-        atomic_store(&_emitCloseEvent, true);
         initialized = YES;
         return self;
     } @catch (NSException *exception) {
@@ -297,7 +298,7 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
     } @finally {
         // A failed initializer still releases every endpoint and descriptor it acquired.
         // Successful instances retain an open socket until close/dealloc.
-        if (!initialized) [self close];
+        if (!initialized) [self closeAndWait];
     }
 }
 
@@ -375,6 +376,11 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
     }
 }
 
+- (void)closeAndWait {
+    [self close];
+    dispatch_group_wait(_teardownDone, DISPATCH_TIME_FOREVER);
+}
+
 - (void)close {
     bool expected = false;
     if (!atomic_compare_exchange_strong(&_closed, &expected, true)) {
@@ -393,31 +399,33 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
     NSLock *writeLock = _writeLock;
     void (^handler)(NSString *, NSDictionary *) = _eventHandler;
     BOOL hasCoreAccessoriesResources = (endpoint != nil || connection != nil);
-    BOOL shouldEmitClose = atomic_load(&_emitCloseEvent);
+    dispatch_group_t teardownDone = _teardownDone;
 
     void (^teardownBlock)(void) = ^{
-        if (hasCoreAccessoriesResources) {
-            @try {
+        @try {
+            if (hasCoreAccessoriesResources) {
                 BOOL endpointRemoved = NO;
                 @try {
                     endpointRemoved = !endpoint || [client destroyEndpointWithUUID:endpoint];
                 } @finally {
                     BOOL connectionRemoved = !connection || [client destroyConnectionWithUUID:connection];
-                    if (shouldEmitClose && handler) {
+                    if (handler) {
                         handler(@"virtual_accessory_closed", @{@"endpoint_removed": @(endpointRemoved), @"connection_removed": @(connectionRemoved)});
                     }
                 }
-            } @catch (NSException *exception) {
-                if (shouldEmitClose && handler) {
-                    handler(@"virtual_accessory_cleanup_error", @{@"detail": exception.reason ?: exception.name});
-                }
             }
-        }
-        if (fd >= 0) {
-            // Ensure any in-flight receiveData: write has exited before closing fd.
-            [writeLock lock];
-            [writeLock unlock];
-            close(fd);
+        } @catch (NSException *exception) {
+            if (handler) {
+                handler(@"virtual_accessory_cleanup_error", @{@"detail": exception.reason ?: exception.name});
+            }
+        } @finally {
+            if (fd >= 0) {
+                // Ensure any in-flight receiveData: write has exited before closing fd.
+                [writeLock lock];
+                [writeLock unlock];
+                close(fd);
+            }
+            dispatch_group_leave(teardownDone);
         }
     };
 
@@ -425,6 +433,8 @@ static BOOL HasSignature(id receiver, NSString *name, NSString *result, NSArray<
         dispatch_group_notify(pump, RLVirtualAccessoryLifecycleQueue(), teardownBlock);
     } else if (hasCoreAccessoriesResources) {
         dispatch_async(RLVirtualAccessoryLifecycleQueue(), teardownBlock);
+    } else {
+        dispatch_group_leave(teardownDone);
     }
 }
 

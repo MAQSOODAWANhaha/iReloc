@@ -84,7 +84,10 @@
 "map.geocoding" = "جارٍ تحليل العنوان…";
 "map.wgs84_coord" = "إحداثيات WGS-84";
 
-"map.status.confirmed" = "GPS الإكسسوار نشط ✓";
+"map.status.confirmed" = "تم تأكيد موقع الملحق ✓";
+"map.status.quality_degraded" = "الموقع غير مستقر";
+"map.status.recovering" = "جارٍ التحقق مجددًا…";
+"map.status.recovery_pending" = "بانتظار عودة الموقع";
 "map.status.pending_refresh" = "يلزم التحديث · ACK %d";
 "map.status.switching" = "جارٍ قفل GPS · ACK %d";
 "map.status.auth_refresh" = "تمت المصادقة · يلزم التحديث";
@@ -116,11 +119,14 @@
 "map.restore.banner.working" = "قطع الاتصال وإلغاء NMEA المُرسَل. جارٍ إيقاظ GPS الداخلي…";
 "map.restore.banner.refresh_now" = "تحديث الآن";
 
-"map.live.confirmed.title" = "GPS الإكسسوار نشط";
-"map.live.confirmed.subtitle" = "تم تأكيد المصدر الخارجي، يمكنك التبديل إلى أي تطبيق مباشرة.";
-"map.live.waiting_sub.detail" = "خدمة الموقع جاهزة، لكن النظام لم يتحوّل إليها بعد. انقر على التحديث أدناه واتبع الإرشاد العائم لمدة 7 ثوانٍ للتفعيل.";
-"map.live.pending_lock.detail" = "جارٍ إرسال الموقع الجديد، لكن النظام لا يزال يعرض موقعك السابق. انقر على التحديث أدناه واتبع الإرشاد لمدة 7 ثوانٍ للتبديل.";
-"map.live.pending_lock.distant_detail" = "الهدف يبعد أكثر من 15 كم عن موقعك الحقيقي، ولا يزال النظام يستخدم الموقع المخزّن مؤقتًا. انقر على التحديث أدناه لإيقاف خدمات الموقع وإعادة تشغيلها لتفعيل الموقع الجديد.";
+"map.live.confirmed.title" = "تم تأكيد موقع الملحق";
+"map.live.confirmed.subtitle" = "آخر موقع أرسله الملحق يطابق الهدف.";
+"map.live.quality_degraded" = "الموقع غير مستقر حاليًا. بانتظار قراءة جديدة.";
+"map.live.recovering" = "تجري إعادة التحقق من موقع الملحق تلقائيًا. لا يلزم اتخاذ أي إجراء.";
+"map.live.recovery_pending" = "لم تتم استعادة موقع الملحق بعد. يمكنك إعادة المحاولة أو تحديث خدمات الموقع.";
+"map.live.waiting_sub.detail" = "لم يشترك iOS بعد في تحديثات الموقع من الملحق. يمكنك إعادة المحاولة أو تحديث خدمات الموقع.";
+"map.live.pending_lock.detail" = "جارٍ إرسال الموقع الجديد. لم يتأكد بعد أن iOS يستخدمه. يمكنك إعادة المحاولة أو تحديث خدمات الموقع.";
+"map.live.pending_lock.distant_detail" = "يبعد الهدف أكثر من 15 كم عن موقعك الفعلي. لم يتأكد بعد استقرار تحديد الموقع عبر الملحق. يمكنك مراجعة دقة الموقع ومصدره في «البيانات والسجلات».";
 "map.live.refresh_button" = "تحديث خدمات الموقع بنقرة واحدة (دليل PiP)";
 "map.live.connecting" = "جارٍ إنشاء قناة الإكسسوار المحلية ومصادقة MFi…";
 "map.live.waking_sub" = "تمت المصادقة. جارٍ إيقاظ اشتراك GPS الإكسسوار…";
@@ -271,8 +277,12 @@
 /* Protocol Logs & Telemetry */
 "logs.title" = "البيانات والسجلات";
 "logs.category.all" = "الكل";
+"logs.category.diagnostics" = "التشخيص";
 "logs.category.nmea" = "NMEA";
 "logs.category.errors" = "الأخطاء";
+"logs.copy_all" = "نسخ جميع السجلات";
+"logs.copy_entry" = "نسخ هذا السجل مع إخفاء البيانات الحساسة";
+"logs.copy_hint" = "اضغط على زر النسخ لنسخ كل السجلات أو اضغط مطولًا على سجل لنسخه وحده. تُخفى الإحداثيات في الحالتين.";
 "logs.events_count" = "%d حدث";
 "logs.empty.title" = "لا توجد أحداث بروتوكول";
 "logs.empty.subtitle" = "ابدأ جلسة موقع لفحص مصافحات iAP2 المباشرة وتدفقات NMEA.";
@@ -429,6 +439,7 @@
 
 /* Extended App Intents */
 "intent.error.invalid_coordinate" = "إحداثيات غير صالحة. يجب أن يكون خط العرض بين -90 و90 وخط الطول بين -180 و180.";
+"intent.error.session_start_failed" = "تعذر بدء جلسة الموقع. يُرجى المحاولة مرة أخرى.";
 "intent.error.route_not_found" = "لم يُعثر على المسار المحفوظ. يرجى حفظ مسار في iReloc أولاً.";
 "intent.entity.route" = "مسار محفوظ";
 "intent.param.route" = "مسار محفوظ";

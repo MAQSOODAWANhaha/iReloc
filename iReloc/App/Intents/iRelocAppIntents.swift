@@ -174,24 +174,27 @@ public struct SavedRouteQuery: EntityStringQuery {
 // MARK: - Shared Shortcut Handoff Helper
 
 @MainActor
-private func waitForForegroundWindow(timeoutSeconds: TimeInterval = 1.5) async throws {
-    let activeDeadline = Date().addingTimeInterval(timeoutSeconds)
-    while UIApplication.shared.applicationState != .active && Date() < activeDeadline {
-        try await Task.sleep(nanoseconds: 50_000_000)
-    }
-}
-
-@MainActor
 private func performLocationRefreshHandoff(
     vm: iRelocViewModel,
+    commandID: UUID,
+    initialGuideID: UUID,
     isRestore: Bool,
     autoJump: Bool,
     showGuide: Bool
 ) async throws -> URL? {
+    func checkOwnership() throws {
+        guard vm.ownsSessionCommand(commandID, restoring: isRestore) else { throw CancellationError() }
+    }
+    try checkOwnership()
     guard showGuide || autoJump else { return nil }
-    try await waitForForegroundWindow()
-    try Task.checkCancellation()
+    let activeDeadline = ProcessInfo.processInfo.systemUptime + 1.5
+    while UIApplication.shared.applicationState != .active && ProcessInfo.processInfo.systemUptime < activeDeadline {
+        try await Task.sleep(nanoseconds: 50_000_000)
+        try checkOwnership()
+    }
 
+    // A manual or URL refresh can start a new guide without changing the session.
+    guard vm.refreshGuideID == initialGuideID else { throw CancellationError() }
     if showGuide {
         // Keep the shortcut in control of the jump even if PiP fails to start.
         if isRestore {
@@ -199,13 +202,52 @@ private func performLocationRefreshHandoff(
         } else {
             vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
         }
-        try await Task.sleep(nanoseconds: 500_000_000)
+        let guideID = vm.refreshGuideID
+        do {
+            try await Task.sleep(nanoseconds: 500_000_000)
+            try checkOwnership()
+            guard vm.refreshGuideID == guideID else { throw CancellationError() }
+        } catch {
+            vm.cancelShortcutRefresh(commandID: commandID, guideID: guideID, restoring: isRestore)
+            throw error
+        }
     }
 
     guard autoJump else { return nil }
-    try Task.checkCancellation()
-    vm.openLocationServicesSettings()
+    vm.openLocationServicesSettings(for: commandID, restoring: isRestore)
     return systemLocationServicesPrefsURL
+}
+
+@MainActor
+private func finishShortcutStart(
+    vm: iRelocViewModel,
+    result: SessionCommandCoordinator.StartResult,
+    autoJump: Bool,
+    showGuide: Bool
+) async throws -> URL? {
+    try Task.checkCancellation()
+    switch result {
+    case .superseded:
+        throw CancellationError()
+    case .routeNotFound:
+        throw iRelocIntentError.routeNotFound
+    case .failed:
+        guard vm.isMFiSignerReady else { throw iRelocIntentError.mfiUnavailable }
+        throw iRelocIntentError.sessionFailed(L10n.tr("intent.error.session_start_failed"))
+    case .started(let id):
+        guard vm.sessionCommandID == id else { throw CancellationError() }
+        let initialGuideID = vm.refreshGuideID
+        await vm.waitForShortcutAuthReady()
+        try Task.checkCancellation()
+        guard vm.sessionCommandID == id else { throw CancellationError() }
+        if let error = vm.snapshot.lastError, !vm.snapshot.isRunning {
+            throw iRelocIntentError.sessionFailed(error)
+        }
+        return try await performLocationRefreshHandoff(
+            vm: vm, commandID: id, initialGuideID: initialGuideID,
+            isRestore: false, autoJump: autoJump, showGuide: showGuide
+        )
+    }
 }
 
 // MARK: - 1. Start Virtual Location (Favorite Place)
@@ -251,20 +293,14 @@ public struct StartFavoriteLocationIntent: AppIntent {
         }
 
         let loc = TargetLocation(latitude: place.latitude, longitude: place.longitude, altitude: place.altitude)
-        await vm.startFixedLocationFromShortcut(
+        let result = await vm.startFixedLocationCommand(
             wgsLocation: loc,
             name: place.name,
             subtitle: place.subtitle
         )
-        await vm.waitForShortcutAuthReady(timeoutSeconds: 2.5)
-
-        if let err = vm.snapshot.lastError, !vm.snapshot.isRunning {
-            throw iRelocIntentError.sessionFailed(err)
-        }
-
-        let settingsURL = try await performLocationRefreshHandoff(
+        let settingsURL = try await finishShortcutStart(
             vm: vm,
-            isRestore: false,
+            result: result,
             autoJump: autoJumpToLocationServices,
             showGuide: showRefreshGuide
         )
@@ -308,19 +344,10 @@ public struct StartSavedRouteIntent: AppIntent {
             throw iRelocIntentError.locationPermissionDenied
         }
 
-        let started = await vm.startSavedRouteFromShortcut(routeID: route.id, routeName: route.name)
-        guard started else {
-            throw iRelocIntentError.routeNotFound
-        }
-        await vm.waitForShortcutAuthReady(timeoutSeconds: 2.5)
-
-        if let err = vm.snapshot.lastError, !vm.snapshot.isRunning {
-            throw iRelocIntentError.sessionFailed(err)
-        }
-
-        let settingsURL = try await performLocationRefreshHandoff(
+        let result = await vm.startSavedRouteCommand(routeID: route.id, routeName: route.name)
+        let settingsURL = try await finishShortcutStart(
             vm: vm,
-            isRestore: false,
+            result: result,
             autoJump: autoJumpToLocationServices,
             showGuide: showRefreshGuide
         )
@@ -390,21 +417,15 @@ public struct StartCoordinateIntent: AppIntent {
         let alt = altitude.flatMap { $0.isFinite ? min(50_000.0, max(-500.0, $0)) : nil } ?? vm.inspectedLocation.altitude
         let loc = TargetLocation(latitude: wgs.latitude, longitude: wgs.longitude, altitude: alt)
 
-        await vm.startFixedLocationFromShortcut(
+        let result = await vm.startFixedLocationCommand(
             wgsLocation: loc,
             name: placeName,
             subtitle: nil,
             resolveAltitude: altitude == nil
         )
-        await vm.waitForShortcutAuthReady(timeoutSeconds: 2.5)
-
-        if let err = vm.snapshot.lastError, !vm.snapshot.isRunning {
-            throw iRelocIntentError.sessionFailed(err)
-        }
-
-        let settingsURL = try await performLocationRefreshHandoff(
+        let settingsURL = try await finishShortcutStart(
             vm: vm,
-            isRestore: false,
+            result: result,
             autoJump: autoJumpToLocationServices,
             showGuide: showRefreshGuide
         )
@@ -438,15 +459,16 @@ public struct StopLocationIntent: AppIntent {
     public func perform() async throws -> some IntentResult & ReturnsValue<URL?> {
         let vm = iRelocViewModel.shared
         let wasRunning = vm.snapshot.isRunning
-        if wasRunning {
-            vm.stopAndRestore()
-        }
+        try Task.checkCancellation()
+        vm.stopAndRestore()
         guard wasRunning || vm.isRestoringRealLocation || vm.needsRestoreLocationRefresh else {
             return .result(value: URL?.none)
         }
 
         let settingsURL = try await performLocationRefreshHandoff(
             vm: vm,
+            commandID: vm.sessionCommandID,
+            initialGuideID: vm.refreshGuideID,
             isRestore: true,
             autoJump: autoJumpToLocationServices,
             showGuide: showRefreshGuide

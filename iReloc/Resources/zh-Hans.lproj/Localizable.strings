@@ -84,7 +84,10 @@
 "map.geocoding" = "正在解析地名…";
 "map.wgs84_coord" = "WGS-84 坐标";
 
-"map.status.confirmed" = "外设定位已生效 ✓";
+"map.status.confirmed" = "外设定位已确认 ✓";
+"map.status.quality_degraded" = "定位不稳定";
+"map.status.recovering" = "自动复核中…";
+"map.status.recovery_pending" = "定位尚未恢复";
 "map.status.pending_refresh" = "待刷新生效 · ACK %d";
 "map.status.switching" = "切换定位中 · ACK %d";
 "map.status.auth_refresh" = "已鉴权 · 待刷新订阅";
@@ -116,11 +119,14 @@
 "map.restore.banner.working" = "已发送断开与失效报文，正在唤醒本机真实 GPS 恢复定位…";
 "map.restore.banner.refresh_now" = "立即刷新";
 
-"map.live.confirmed.title" = "外设 GPS 已 100% 生效";
-"map.live.confirmed.subtitle" = "系统已确认外设来源，可直接切去任意 App";
-"map.live.waiting_sub.detail" = "定位服务已就绪，但系统尚未切换过来。点击下方「一键刷新」，按悬浮提示等待 7 秒即可激活。";
-"map.live.pending_lock.detail" = "新位置已开始发送，但系统仍停留在旧定位。点击下方「一键刷新」，按悬浮提示等待 7 秒即可完成切换。";
-"map.live.pending_lock.distant_detail" = "目标距离真实位置超过 15 km，系统当前仍在使用缓存定位。请点击下方「一键刷新」，重新开关定位服务以切换至新位置。";
+"map.live.confirmed.title" = "已确认外设定位";
+"map.live.confirmed.subtitle" = "最近的外设定位与目标位置相符。";
+"map.live.quality_degraded" = "定位暂不稳定，正在等待新的位置数据。";
+"map.live.recovering" = "正在自动复核外设定位，暂时无需操作。";
+"map.live.recovery_pending" = "外设定位尚未恢复。可重试或刷新定位服务。";
+"map.live.waiting_sub.detail" = "系统尚未订阅外设定位。可重试或按提示刷新定位服务。";
+"map.live.pending_lock.detail" = "正在发送新位置，尚未确认系统已采用外设定位。可重试或刷新定位服务。";
+"map.live.pending_lock.distant_detail" = "目标距真实位置超过 15 公里，尚未确认稳定的外设定位。可在「定位实测与日志」中查看精度和定位来源。";
 "map.live.refresh_button" = "一键刷新定位服务（浮窗指引）";
 "map.live.connecting" = "正在建立本机外设通道并完成 MFi 鉴权…";
 "map.live.waking_sub" = "鉴权成功，正在自动唤醒系统外设 GPS 订阅…";
@@ -271,8 +277,12 @@
 /* Protocol Logs & Telemetry */
 "logs.title" = "定位实测与日志";
 "logs.category.all" = "全部";
+"logs.category.diagnostics" = "诊断";
 "logs.category.nmea" = "NMEA";
 "logs.category.errors" = "错误";
+"logs.copy_all" = "复制全部日志";
+"logs.copy_entry" = "复制这条脱敏日志";
+"logs.copy_hint" = "点复制按钮可复制全部日志，长按可复制单条。复制时会隐藏坐标。";
 "logs.events_count" = "%d 条事件";
 "logs.empty.title" = "暂无协议事件";
 "logs.empty.subtitle" = "开始定位后，这里会实时展示连接握手与 NMEA 数据流。";
@@ -429,6 +439,7 @@
 
 /* 扩展快捷指令 */
 "intent.error.invalid_coordinate" = "坐标无效：纬度需在 -90~90，经度需在 -180~180 之间。";
+"intent.error.session_start_failed" = "无法启动定位会话，请重试。";
 "intent.error.route_not_found" = "未找到对应的收藏路线，请先在 iReloc 中保存路线。";
 "intent.entity.route" = "收藏路线";
 "intent.param.route" = "收藏路线";

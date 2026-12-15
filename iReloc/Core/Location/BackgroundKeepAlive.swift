@@ -2,6 +2,19 @@ import CoreLocation
 import Foundation
 import UIKit
 
+extension CLAuthorizationStatus {
+    var diagnosticName: String {
+        switch self {
+        case .authorizedAlways: return "always"
+        case .authorizedWhenInUse: return "when_in_use"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        case .notDetermined: return "not_determined"
+        @unknown default: return "unknown"
+        }
+    }
+}
+
 /// Keeps iReloc alive in the background purely via native CoreLocation background execution
 /// (`UIBackgroundModes: location` + `CLBackgroundActivitySession` on iOS 17+) without using any
 /// silent audio playback or holding `AVAudioSession`, while keeping `locationd` subscribed (`0xFFFA`)
@@ -50,6 +63,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     private var lastRefreshToggleAt: TimeInterval = 0
     private var lastLocationCallbackAt: TimeInterval = 0
     private var subscriptionActivatedAt: TimeInterval = 0
+    private var errorDiagnostics = LocationErrorDiagnostics(source: .keepalive)
     public private(set) var showsBackgroundIndicator: Bool = true
 
     public var onDiagnostic: ((String, [String: Any]) -> Void)?
@@ -100,6 +114,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     /// early and poison `locationd`'s fusion cache, while still surviving an immediate app switch.
     public func prepareForSession() {
         subscriptionGeneration &+= 1
+        errorDiagnostics.reset()
         isActive = true
         locationSubscriptionActive = false
         keepTransientTaskActive = true
@@ -344,18 +359,9 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     private func emitStatus(_ event: String, appStateOverride: String? = nil) {
-        let statusName: String
-        switch locationManager.authorizationStatus {
-        case .authorizedAlways: statusName = "always"
-        case .authorizedWhenInUse: statusName = "when_in_use"
-        case .denied: statusName = "denied"
-        case .restricted: statusName = "restricted"
-        case .notDetermined: statusName = "not_determined"
-        @unknown default: statusName = "unknown"
-        }
         let appState = appStateOverride ?? (UIApplication.shared.applicationState == .background ? "background" : "foreground")
         onDiagnostic?(event, [
-            "auth": statusName,
+            "auth": locationManager.authorizationStatus.diagnosticName,
             "accuracy": locationManager.accuracyAuthorization == .fullAccuracy ? "full" : "reduced",
             "mode": "location_only",
             "indicator": showsBackgroundIndicator,
@@ -527,6 +533,8 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         guard let loc = locations.last else { return }
         runOnMainActor { [weak self] in
             guard let self, self.isActive else { return }
+            LocationDiagnosticSource.keepalive.reportBatch(locations, to: self.onDiagnostic)
+            if loc.horizontalAccuracy >= 0 { self.errorDiagnostics.reset() }
             self.lastLocationCallbackAt = Self.monotonicNow
             if !self.keepTransientTaskActive && self.backgroundTaskID != .invalid {
                 self.endBackgroundTask()
@@ -536,6 +544,11 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        // Ignore transient CoreLocation errors while background location keep-alive runs.
+        let failure = LocationErrorDiagnostics.Failure(error)
+        runOnMainActor { [weak self] in
+            guard let self, self.isActive,
+                  let details = self.errorDiagnostics.details(for: failure) else { return }
+            self.onDiagnostic?("location_error", details)
+        }
     }
 }
