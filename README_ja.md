@@ -202,7 +202,7 @@ xcodebuild build \
   -project iReloc.xcodeproj \
   -scheme iReloc \
   -configuration Release \
-  -sdk iphoneos \
+  -destination "generic/platform=iOS" \
   -derivedDataPath build/DerivedData \
   CODE_SIGNING_ALLOWED=NO
 ```

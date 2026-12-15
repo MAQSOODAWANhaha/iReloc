@@ -119,7 +119,7 @@ xcodebuild build \
   -project "$ROOT_DIR/iReloc.xcodeproj" \
   -scheme iReloc \
   -configuration Release \
-  -sdk iphoneos \
+  -destination "generic/platform=iOS" \
   -derivedDataPath "$DERIVED_DATA" \
   -skipPackagePluginValidation \
   -skipMacroValidation \
