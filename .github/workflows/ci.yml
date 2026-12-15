@@ -24,8 +24,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (prebuilt binary)
+        run: |
+          curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
+          rm -rf /tmp/xcodegen
+          unzip -q /tmp/xcodegen.zip -d /tmp
+          chmod +x /tmp/xcodegen/bin/xcodegen
+          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
+          /tmp/xcodegen/bin/xcodegen --version
 
       - name: Verify build scripts and localization files
         run: |
