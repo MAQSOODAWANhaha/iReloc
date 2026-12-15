@@ -23,14 +23,15 @@ xcuserdata/
 *.perspectivev3
 !default.perspectivev3
 
-# Local test suite
-iRelocTests/
-
 # Design reference exports
 docs/stitch-design/
 
 # Rust build cache
 Rust/**/target/
+
+# Python
+__pycache__/
+*.pyc
 
 # Private Keys, Certificates, Provisioning Profiles & Pairing Records
 iReloc/Resources/MFi/*

@@ -114,10 +114,7 @@ if [[ ! -d "$APP_BUNDLE" ]]; then
   exit 1
 fi
 
-echo "==> Sealing Mach-O __TEXT,__text integrity..."
-/usr/bin/python3 "$ROOT_DIR/scripts/seal_macho_integrity.py" "$APP_BUNDLE/iReloc"
-
-echo "==> Packaging $IPA_NAME..."
+echo "==> Packaging $IPA_NAME (Mach-O __TEXT,__text already sealed by Xcode postBuildScripts)..."
 mkdir -p "$BUILD_DIR"
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT

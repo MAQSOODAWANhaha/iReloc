@@ -187,7 +187,7 @@ ditto build/DerivedData/Build/Products/Release-iphoneos/iReloc.app build/Payload
 (cd build && zip -qr iReloc.ipa Payload)
 ```
 
-在 Xcode 中配置自己的签名直接安装，或对打包后的 `build/iReloc.ipa` 自行签名安装。应用 Bundle ID 为 `dev.ireloc.ios`，显示名称为 `iReloc`。
+在 Xcode 中配置自己的签名直接安装，或对打包后的 `build/iReloc.ipa` 自行签名安装。应用 Bundle ID 为 `com.ireloc.ios`，显示名称为 `iReloc`。
 
 ---
 

@@ -5,9 +5,19 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      allow_without_mfi:
+        description: "Allow manual test build without MFi secrets (MFi signing unavailable in app)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-and-release:
@@ -21,18 +31,66 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run iRelocTests on iPhone Simulator
+        run: |
+          SIM_UDID=$(python3 - <<'PY'
+          import json, re, subprocess
+
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+          devices_map = json.loads(raw).get("devices", {})
+
+          def runtime_ver(key: str):
+              m = re.search(r"iOS-(\d+)-(\d+)", key)
+              return (int(m.group(1)), int(m.group(2))) if m else (-1, -1)
+
+          for runtime in sorted(devices_map.keys(), key=runtime_ver, reverse=True):
+              if "SimRuntime.iOS-" not in runtime:
+                  continue
+              iphones = [
+                  d for d in devices_map[runtime]
+                  if d.get("isAvailable") and "iPhone" in d.get("name", "")
+              ]
+              if iphones:
+                  iphones.sort(key=lambda d: (0 if "Pro" not in d["name"] else 1, d["name"]))
+                  print(iphones[0]["udid"])
+                  break
+          PY
+          )
+          if [[ -z "$SIM_UDID" ]]; then
+            echo "::error::No available iPhone Simulator runtime found."
+            exit 1
+          fi
+          xcodebuild test \
+            -project iReloc.xcodeproj \
+            -scheme iReloc \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build/DerivedDataSim \
+            CODE_SIGNING_ALLOWED=NO
+
       - name: Decode MFi-v3 credentials
         env:
           MFI_CERT_B64: ${{ secrets.MFI_CERTIFICATE_P7B_B64 }}
           MFI_KEY_B64: ${{ secrets.MFI_IDENTITY_PK8_B64 }}
+          ALLOW_WITHOUT_MFI: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_without_mfi }}
         run: |
           if [[ -z "$MFI_CERT_B64" || -z "$MFI_KEY_B64" ]]; then
+            if [[ "$ALLOW_WITHOUT_MFI" == "true" ]]; then
+              echo "::warning::Proceeding with manual test build without MFi secrets (embedded vault disabled)."
+              exit 0
+            fi
             echo "::error::Missing MFI_CERTIFICATE_P7B_B64 or MFI_IDENTITY_PK8_B64 repository secret."
             exit 1
           fi
           mkdir -p iReloc/Resources/MFi
-          printf '%s' "$MFI_CERT_B64" | base64 --decode > iReloc/Resources/MFi/certificate.p7b
-          printf '%s' "$MFI_KEY_B64" | base64 --decode > iReloc/Resources/MFi/identity.pk8
+          printf '%s' "$MFI_CERT_B64" | tr -d '[:space:]' | base64 --decode > iReloc/Resources/MFi/certificate.p7b
+          printf '%s' "$MFI_KEY_B64" | tr -d '[:space:]' | base64 --decode > iReloc/Resources/MFi/identity.pk8
+          test -s iReloc/Resources/MFi/certificate.p7b
+          test -s iReloc/Resources/MFi/identity.pk8
 
       - name: Build unsigned IPA
         run: ./scripts/build_release.sh

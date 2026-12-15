@@ -13,6 +13,8 @@ import os
 import struct
 import sys
 
+from brand_config import compute_brand_context
+
 MH_MAGIC_64 = 0xFEEDFACF
 FAT_MAGIC = 0xCAFEBABE
 FAT_MAGIC_64 = 0xCAFEBABF
@@ -20,20 +22,6 @@ LC_SEGMENT_64 = 0x19
 
 SEAL_MAGIC = b"RLSEAL01"
 SEAL_STRUCT_SIZE = 80  # 8 (magic) + 4 (enabled) + 4 (textSize) + 32 (sha256) + 32 (hmac)
-
-# Must match scripts/embed_mfi_vault.py canonical brand constants.
-OFFICIAL_WEBSITE_URL = "https://ireloc.com"
-OFFICIAL_WEBSITE_DISPLAY = "iReloc.com"
-OFFICIAL_UPDATE_HOST = "ireloc.com"
-OFFICIAL_UPDATE_PATH = "/api/version"
-
-
-def compute_brand_context() -> bytes:
-    material = (
-        f"{OFFICIAL_WEBSITE_URL}|{OFFICIAL_WEBSITE_DISPLAY}|"
-        f"{OFFICIAL_UPDATE_HOST}{OFFICIAL_UPDATE_PATH}"
-    ).encode("utf-8")
-    return hashlib.sha256(material).digest()
 
 
 def _cstr(raw: bytes) -> str:

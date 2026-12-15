@@ -28,8 +28,11 @@ targets:
     type: application
     platform: iOS
     sources:
+      - path: iReloc/App
+      - path: iReloc/LowLevelObjC
       - path: iReloc/Core
-      - path: iReloc/UI
+      - path: iReloc/Features
+      - path: iReloc/DesignSystem
       - path: iReloc/Resources
         excludes:
           - "MFi"
@@ -38,12 +41,9 @@ targets:
       - name: Embed Encrypted MFi Vault
         script: |
           /usr/bin/python3 "${SRCROOT}/scripts/embed_mfi_vault.py" "${SRCROOT}/iReloc/Resources/MFi" "${DERIVED_FILE_DIR}/RLMFiVaultData.h"
-        inputFiles:
-          - $(SRCROOT)/iReloc/Resources/MFi/certificate.p7b
-          - $(SRCROOT)/iReloc/Resources/MFi/identity.pk8
-          - $(SRCROOT)/scripts/embed_mfi_vault.py
         outputFiles:
           - $(DERIVED_FILE_DIR)/RLMFiVaultData.h
+        basedOnDependencyAnalysis: false
     postBuildScripts:
       - name: Seal Mach-O __TEXT Integrity
         script: |
@@ -105,14 +105,18 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ireloc.ios
-        SWIFT_OBJC_BRIDGING_HEADER: iReloc/Core/ObjC/iReloc-Bridging-Header.h
+        SWIFT_OBJC_BRIDGING_HEADER: iReloc/LowLevelObjC/Bridging/iReloc-Bridging-Header.h
         INFOPLIST_FILE: iReloc/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         HEADER_SEARCH_PATHS:
           - "$(inherited)"
           - "$(DERIVED_FILE_DIR)"
+          - "$(SRCROOT)/iReloc/LowLevelObjC/Security"
+          - "$(SRCROOT)/iReloc/LowLevelObjC/Transport"
       configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
         Release:
           STRIP_STYLE: all
           DEAD_CODE_STRIPPING: YES
@@ -123,3 +127,20 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: AVKit.framework
       - sdk: AppIntents.framework
+    scheme:
+      testTargets:
+        - iRelocTests
+
+  iRelocTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: iRelocTests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.ireloc.ios.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/iReloc.app/iReloc"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: iReloc

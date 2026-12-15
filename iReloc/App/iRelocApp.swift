@@ -1,0 +1,64 @@
+import AppIntents
+import SwiftUI
+
+@main
+struct iRelocApp: App {
+    private let viewModel = iRelocViewModel.shared
+    @ObservedObject private var chromeState = iRelocViewModel.shared.chromeState
+
+    init() {
+        iRelocAppShortcuts.updateAppShortcutParameters()
+        iRelocViewModel.applyLayoutDirection(isRTL: iRelocViewModel.shared.appLanguage.isRTL)
+    }
+
+    var body: some Scene {
+        let isRTL = chromeState.appLanguage.isRTL
+        WindowGroup {
+            ContentView(viewModel: viewModel)
+                .id(isRTL)
+                .tint(iRelocTheme.accent)
+                .preferredColorScheme(chromeState.appearanceMode.colorScheme)
+                .environment(\.locale, chromeState.appLanguage.locale)
+                .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
+                .onAppear {
+                    iRelocViewModel.applyLayoutDirection(isRTL: isRTL)
+                }
+                .onOpenURL { url in
+                    viewModel.handleIncomingURL(url)
+                }
+        }
+    }
+}
+
+struct ContentView: View {
+    let viewModel: iRelocViewModel
+    @ObservedObject private var chromeState: AppChromeState
+    @Environment(\.scenePhase) private var scenePhase
+
+    init(viewModel: iRelocViewModel) {
+        self.viewModel = viewModel
+        _chromeState = ObservedObject(wrappedValue: viewModel.chromeState)
+    }
+
+    var body: some View {
+        MapPickerView(viewModel: viewModel)
+            .onAppear {
+                viewModel.processPendingInboxFiles()
+            }
+        .irelocOnChange(of: scenePhase) { phase in
+            if phase == .active {
+                viewModel.processPendingInboxFiles()
+            }
+        }
+        .alert(L10n.tr("common.alert.title"), isPresented: Binding(
+            get: { chromeState.alertMessage != nil },
+            set: { if !$0 { chromeState.alertMessage = nil } }
+        )) {
+            Button(L10n.tr("common.ok"), role: .cancel) {
+                chromeState.alertMessage = nil
+            }
+        } message: {
+            Text(chromeState.alertMessage ?? "")
+        }
+    }
+}

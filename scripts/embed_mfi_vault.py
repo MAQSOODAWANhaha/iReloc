@@ -3,7 +3,7 @@
 Build-time MFi & Brand Vault generator for iReloc.
 
 1. Always emits an obfuscated, per-build randomized brand string vault
-   (official website URL, display domain, update endpoint, and repository metadata)
+   (official website URL and display domain)
    into $(DERIVED_FILE_DIR)/RLMFiVaultData.h so zero plaintext URLs appear in
    the compiled binary.
 2. When local MFi identity files (`certificate.p7b` and `identity.pk8`) exist,
@@ -20,24 +20,14 @@ import struct
 import subprocess
 import sys
 
+from brand_config import (
+    OFFICIAL_WEBSITE_DISPLAY,
+    OFFICIAL_WEBSITE_URL,
+    compute_brand_context,
+)
+
 OID_EC_PUBLIC_KEY = bytes([0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01])
 OID_PRIME256V1 = bytes([0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07])
-
-# Canonical official brand metadata (bound into MFi KDF and Mach-O seal MAC).
-OFFICIAL_WEBSITE_URL = "https://ireloc.com"
-OFFICIAL_WEBSITE_DISPLAY = "iReloc.com"
-OFFICIAL_UPDATE_HOST = "ireloc.com"
-OFFICIAL_UPDATE_PATH = "/api/version"
-OFFICIAL_GITHUB_OWNER = "copymuse"
-OFFICIAL_GITHUB_REPO = "iReloc"
-
-
-def compute_brand_context() -> bytes:
-    material = (
-        f"{OFFICIAL_WEBSITE_URL}|{OFFICIAL_WEBSITE_DISPLAY}|"
-        f"{OFFICIAL_UPDATE_HOST}{OFFICIAL_UPDATE_PATH}"
-    ).encode("utf-8")
-    return hashlib.sha256(material).digest()
 
 
 def split_and_permute(raw: bytes):
@@ -58,14 +48,10 @@ def split_and_permute(raw: bytes):
     return seg0, seg1, seg2, bytes(perm)
 
 
-def pack_brand_strings() -> bytes:
+def pack_brand_strings() -> tuple[bytes, int]:
     items = [
         OFFICIAL_WEBSITE_URL,
         OFFICIAL_WEBSITE_DISPLAY,
-        OFFICIAL_UPDATE_HOST,
-        OFFICIAL_UPDATE_PATH,
-        OFFICIAL_GITHUB_OWNER,
-        OFFICIAL_GITHUB_REPO,
     ]
     out = bytearray()
     for s in items:
@@ -74,7 +60,7 @@ def pack_brand_strings() -> bytes:
             raise ValueError(f"Brand string too long: {s}")
         out.append(len(b))
         out.extend(b)
-    return bytes(out)
+    return bytes(out), len(items)
 
 
 def read_tlv(buf: bytes, offset: int = 0):
@@ -171,12 +157,12 @@ def format_c_array(name: str, data: bytes) -> str:
     return "\n".join(lines)
 
 
-def build_brand_header_lines(brand_buf: bytes) -> list:
+def build_brand_header_lines(brand_buf: bytes, item_count: int) -> list:
     bseg0, bseg1, bseg2, bperm = split_and_permute(brand_buf)
     return [
         "#define RL_BRAND_VAULT_PRESENT 1",
         f"#define RL_BRAND_BUF_LEN {len(brand_buf)}u",
-        "#define RL_BRAND_ITEM_COUNT 6u",
+        f"#define RL_BRAND_ITEM_COUNT {item_count}u",
         "",
         format_c_array("kRLBSeg0", bseg0),
         "",
@@ -199,7 +185,7 @@ def main():
     cert_path = os.path.join(mfi_dir, "certificate.p7b")
     key_path = os.path.join(mfi_dir, "identity.pk8")
 
-    brand_buf = pack_brand_strings()
+    brand_buf, brand_item_count = pack_brand_strings()
     brand_context = compute_brand_context()
 
     lines = [
@@ -208,7 +194,7 @@ def main():
         "#include <stdint.h>",
         "",
     ]
-    lines.extend(build_brand_header_lines(brand_buf))
+    lines.extend(build_brand_header_lines(brand_buf, brand_item_count))
 
     if not (os.path.isfile(cert_path) and os.path.isfile(key_path)):
         print(
@@ -233,7 +219,7 @@ def main():
 
         # Per-build random master_seed (32B) || kdf_salt (16B) || iv (16B) = 64 bytes.
         # Encryption and MAC keys are derived from master_seed + kdf_salt + brand_context
-        # so modifying the official website URL or update endpoint breaks vault decryption.
+        # so modifying the official website URL or display domain breaks vault decryption.
         master_seed = os.urandom(32)
         kdf_salt = os.urandom(16)
         iv = os.urandom(16)

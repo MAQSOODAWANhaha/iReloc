@@ -1,0 +1,112 @@
+name: CI Build & Test
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Unit Tests (macOS)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Verify build scripts and localization files
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          ROOT = pathlib.Path(".")
+          sys.path.insert(0, str(ROOT / "scripts"))
+          import brand_config
+          import embed_mfi_vault
+          import seal_macho_integrity
+
+          ctx = brand_config.compute_brand_context()
+          assert isinstance(ctx, bytes) and len(ctx) == 32
+          assert embed_mfi_vault.compute_brand_context() == ctx
+          assert seal_macho_integrity.compute_brand_context() == ctx
+
+          brand_buf, item_count = embed_mfi_vault.pack_brand_strings()
+          hdr = "\n".join(embed_mfi_vault.build_brand_header_lines(brand_buf, item_count))
+          assert f"#define RL_BRAND_ITEM_COUNT {item_count}u" in hdr
+
+          entry_pat = re.compile(r'^"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)"\s*;$')
+          strings_files = sorted((ROOT / "iReloc/Resources").glob("*.lproj/Localizable.strings"))
+          assert len(strings_files) == 6
+          for lf in strings_files:
+              for idx, raw in enumerate(lf.read_text(encoding="utf-8").splitlines(), 1):
+                  s = raw.strip()
+                  if not s or s.startswith("//") or s.startswith("/*") or s.endswith("*/"):
+                      continue
+                  assert entry_pat.match(s), f"Invalid syntax in {lf}:{idx}: {s}"
+          print(f"Verified scripts (digest {ctx.hex()[:16]}) and {len(strings_files)} Localizable.strings")
+          PY
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run iRelocTests on iPhone Simulator (no signing required)
+        run: |
+          SIM_UDID=$(python3 - <<'PY'
+          import json, re, subprocess
+
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+          devices_map = json.loads(raw).get("devices", {})
+
+          def runtime_ver(key: str):
+              m = re.search(r"iOS-(\d+)-(\d+)", key)
+              return (int(m.group(1)), int(m.group(2))) if m else (-1, -1)
+
+          for runtime in sorted(devices_map.keys(), key=runtime_ver, reverse=True):
+              if "SimRuntime.iOS-" not in runtime:
+                  continue
+              iphones = [
+                  d for d in devices_map[runtime]
+                  if d.get("isAvailable") and "iPhone" in d.get("name", "")
+              ]
+              if iphones:
+                  iphones.sort(key=lambda d: (0 if "Pro" not in d["name"] else 1, d["name"]))
+                  print(iphones[0]["udid"])
+                  break
+          PY
+          )
+          if [[ -z "$SIM_UDID" ]]; then
+            echo "::error::No available iPhone Simulator runtime found."
+            exit 1
+          fi
+          echo "Using iPhone Simulator UDID: $SIM_UDID"
+          xcodebuild test \
+            -project iReloc.xcodeproj \
+            -scheme iReloc \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build/DerivedDataSim \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify arm64 Release build & Mach-O __TEXT sealing (no signing required)
+        run: |
+          xcodebuild build \
+            -project iReloc.xcodeproj \
+            -scheme iReloc \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedDataRelease \
+            CODE_SIGNING_ALLOWED=NO
