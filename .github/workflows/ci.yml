@@ -33,19 +33,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Cache XcodeGen
+        id: cache-xcodegen
+        uses: actions/cache@v4
+        with:
+          path: /tmp/xcodegen
+          key: xcodegen-2.49.1-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install XcodeGen (prebuilt binary)
         run: |
-          curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
-          rm -rf /tmp/xcodegen
-          unzip -q /tmp/xcodegen.zip -d /tmp
-          chmod +x /tmp/xcodegen/bin/xcodegen
+          if [[ "${{ steps.cache-xcodegen.outputs.cache-hit }}" != "true" ]]; then
+            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
+            rm -rf /tmp/xcodegen
+            unzip -q /tmp/xcodegen.zip -d /tmp
+            chmod +x /tmp/xcodegen/bin/xcodegen
+          fi
           echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
           /tmp/xcodegen/bin/xcodegen --version
 
       - name: Verify build scripts and localization files
         run: |
-          python3 - <<'PY'
-          import pathlib, re, sys
+          bash -n scripts/build_release.sh
+          /usr/bin/python3 - <<'PY'
+          import pathlib, re, struct, sys
 
           ROOT = pathlib.Path(".")
           sys.path.insert(0, str(ROOT / "scripts"))
@@ -58,20 +68,94 @@ jobs:
           assert embed_mfi_vault.compute_brand_context() == ctx
           assert seal_macho_integrity.compute_brand_context() == ctx
 
+          # Verify AES-256-CTR (CommonCrypto on darwin) against NIST SP 800-38A F.5.5
+          nist_key = bytes.fromhex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
+          nist_iv = bytes.fromhex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
+          nist_pt = bytes.fromhex("6bc1bee22e409f96e93d7e117393172a")
+          nist_ct = bytes.fromhex("601ec313775789a5b7a7f504bbf3d228")
+          assert embed_mfi_vault.aes_256_ctr_encrypt(nist_pt, nist_key, nist_iv) == nist_ct
+
           brand_buf, item_count = embed_mfi_vault.pack_brand_strings()
           hdr = "\n".join(embed_mfi_vault.build_brand_header_lines(brand_buf, item_count))
           assert f"#define RL_BRAND_ITEM_COUNT {item_count}u" in hdr
 
+          # Synthetic 64-bit Mach-O seal + verify + bounds check
+          text_payload = b"\xC0\x03\x5F\xD6" * 8
+          seal_placeholder = b"RLSEAL01" + b"\x00" * (seal_macho_integrity.SEAL_STRUCT_SIZE - 8)
+          text_off = 512
+          seal_off = text_off + len(text_payload)
+          sect_text = struct.pack(
+              "<16s16sQQIIIIIIII",
+              b"__text".ljust(16, b"\x00"),
+              b"__TEXT".ljust(16, b"\x00"),
+              0, len(text_payload), text_off, 2, 0, 0, 0, 0, 0, 0,
+          )
+          sect_seal = struct.pack(
+              "<16s16sQQIIIIIIII",
+              b"__rl_seal".ljust(16, b"\x00"),
+              b"__DATA".ljust(16, b"\x00"),
+              0, len(seal_placeholder), seal_off, 2, 0, 0, 0, 0, 0, 0,
+          )
+          seg_cmd = struct.pack(
+              "<II16sQQQQiiII",
+              seal_macho_integrity.LC_SEGMENT_64,
+              72 + 160,
+              b"__TEXT".ljust(16, b"\x00"),
+              0, 0, 0, 0, 0, 0, 2, 0,
+          ) + sect_text + sect_seal
+          macho_hdr = struct.pack(
+              "<IiiIIIII",
+              seal_macho_integrity.MH_MAGIC_64, 0, 0, 2, 1, len(seg_cmd), 0, 0
+          )
+          buf = bytearray(seal_off + len(seal_placeholder))
+          buf[:len(macho_hdr)] = macho_hdr
+          buf[32:32 + len(seg_cmd)] = seg_cmd
+          buf[text_off:text_off + len(text_payload)] = text_payload
+          buf[seal_off:seal_off + len(seal_placeholder)] = seal_placeholder
+
+          ok, modified = seal_macho_integrity.seal_macho_slice(buf, 0, len(buf), ctx)
+          assert ok and modified
+          assert seal_macho_integrity.verify_macho_slice(buf, 0, len(buf), ctx)
+          ok2, modified2 = seal_macho_integrity.seal_macho_slice(buf, 0, len(buf), ctx)
+          assert ok2 and not modified2
+
+          try:
+              seal_macho_integrity.verify_macho_slice(buf[:-4], 0, len(buf), ctx)
+              raise AssertionError("Expected truncated slice to fail")
+          except RuntimeError:
+              pass
+
           entry_pat = re.compile(r'^"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)"\s*;$')
-          strings_files = sorted((ROOT / "iReloc/Resources").glob("*.lproj/Localizable.strings"))
-          assert len(strings_files) == 6
-          for lf in strings_files:
-              for idx, raw in enumerate(lf.read_text(encoding="utf-8").splitlines(), 1):
+          fmt_pat = re.compile(r'%(?:\d+\$)?[@dDuUxXoOfeEgGcCsSpaAF]|%lld|%ld|%lu|%\.\d+f')
+
+          def parse_strings(path: pathlib.Path) -> dict[str, str]:
+              entries: dict[str, str] = {}
+              for idx, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                   s = raw.strip()
                   if not s or s.startswith("//") or s.startswith("/*") or s.endswith("*/"):
                       continue
-                  assert entry_pat.match(s), f"Invalid syntax in {lf}:{idx}: {s}"
-          print(f"Verified scripts (digest {ctx.hex()[:16]}) and {len(strings_files)} Localizable.strings")
+                  m = entry_pat.match(s)
+                  assert m, f"Invalid syntax in {path}:{idx}: {s}"
+                  key, val = m.group(1), m.group(2)
+                  assert key not in entries, f"Duplicate key in {path}:{idx}: {key}"
+                  entries[key] = val
+              return entries
+
+          strings_files = sorted((ROOT / "iReloc/Resources").glob("*.lproj/Localizable.strings"))
+          info_files = sorted((ROOT / "iReloc/Resources").glob("*.lproj/InfoPlist.strings"))
+          assert len(strings_files) == 6
+          assert len(info_files) == 6
+          parsed = {lf.parent.name: parse_strings(lf) for lf in strings_files}
+          for inf in info_files:
+              parse_strings(inf)
+          en_map = parsed["en.lproj"]
+          for loc, kv in parsed.items():
+              assert set(kv.keys()) == set(en_map.keys()), f"Key parity mismatch in {loc}"
+              for k, en_val in en_map.items():
+                  assert sorted(fmt_pat.findall(en_val)) == sorted(fmt_pat.findall(kv[k])), (
+                      f"Format specifier mismatch in {loc} for key {k}"
+                  )
+          print(f"Verified scripts (digest {ctx.hex()[:16]}), AES-256-CTR, Mach-O seal, and {len(strings_files)} locales ({len(en_map)} keys)")
           PY
 
       - name: Generate Xcode project
@@ -115,6 +199,9 @@ jobs:
             -sdk iphonesimulator \
             -destination "id=$SIM_UDID" \
             -derivedDataPath build/DerivedDataSim \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO \
             -quiet
           xcodebuild test-without-building \
@@ -127,7 +214,7 @@ jobs:
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Verify arm64 Release build & Mach-O __TEXT sealing (no signing required)
+      - name: Verify arm64 Release build, Mach-O __TEXT sealing, and stripping (no signing required)
         run: |
           xcodebuild build \
             -project iReloc.xcodeproj \
@@ -135,4 +222,15 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/DerivedDataRelease \
-            CODE_SIGNING_ALLOWED=NO
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet
+          RELEASE_BIN="build/DerivedDataRelease/Build/Products/Release-iphoneos/iReloc.app/iReloc"
+          /usr/bin/python3 scripts/seal_macho_integrity.py --verify "$RELEASE_BIN"
+          if nm -U "$RELEASE_BIN" 2>/dev/null | grep -q 'RLVerifyTextSegmentSeal'; then
+            echo "::error::Release binary still exports internal anti-tamper symbols."
+            exit 1
+          fi

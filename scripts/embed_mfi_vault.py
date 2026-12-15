@@ -12,6 +12,7 @@ Build-time MFi & Brand Vault generator for iReloc.
    the encrypted MFi vault into the same header.
 """
 
+import ctypes
 import hashlib
 import hmac
 import os
@@ -19,6 +20,7 @@ import random
 import struct
 import subprocess
 import sys
+import tempfile
 
 from brand_config import (
     OFFICIAL_WEBSITE_DISPLAY,
@@ -126,7 +128,83 @@ def extract_p256_scalar_from_pkcs8(pkcs8: bytes) -> bytes:
     return scalar.rjust(32, b"\x00")
 
 
+_COMMON_CRYPTO_LIB = None
+
+
+def _load_common_crypto():
+    global _COMMON_CRYPTO_LIB
+    if _COMMON_CRYPTO_LIB is not None:
+        return _COMMON_CRYPTO_LIB
+
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    lib.CCCryptorCreateWithMode.argtypes = [
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_int,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.CCCryptorCreateWithMode.restype = ctypes.c_int32
+
+    lib.CCCryptorUpdate.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    lib.CCCryptorUpdate.restype = ctypes.c_int32
+
+    lib.CCCryptorRelease.argtypes = [ctypes.c_void_p]
+    lib.CCCryptorRelease.restype = ctypes.c_int32
+
+    _COMMON_CRYPTO_LIB = lib
+    return lib
+
+
+def _aes_256_ctr_common_crypto(plaintext: bytes, key: bytes, iv: bytes) -> bytes:
+    lib = _load_common_crypto()
+    cryptor = ctypes.c_void_p()
+    # kCCEncrypt=0, kCCModeCTR=4, kCCAlgorithmAES=0, ccNoPadding=0, kCCModeOptionCTR_BE=2
+    status = lib.CCCryptorCreateWithMode(
+        0, 4, 0, 0, iv, key, len(key), None, 0, 0, 2, ctypes.byref(cryptor)
+    )
+    if status != 0 or not cryptor.value:
+        raise RuntimeError(f"CCCryptorCreateWithMode failed with status {status}")
+
+    try:
+        out_buf = ctypes.create_string_buffer(len(plaintext))
+        moved = ctypes.c_size_t(0)
+        if plaintext:
+            status = lib.CCCryptorUpdate(
+                cryptor, plaintext, len(plaintext), out_buf, len(plaintext), ctypes.byref(moved)
+            )
+            if status != 0 or moved.value != len(plaintext):
+                raise RuntimeError(
+                    f"CCCryptorUpdate failed: status={status}, moved={moved.value}, expected={len(plaintext)}"
+                )
+        return out_buf.raw[: moved.value]
+    finally:
+        lib.CCCryptorRelease(cryptor)
+
+
 def aes_256_ctr_encrypt(plaintext: bytes, key: bytes, iv: bytes) -> bytes:
+    if len(key) != 32:
+        raise ValueError(f"AES-256-CTR requires 32-byte key, got {len(key)}")
+    if len(iv) != 16:
+        raise ValueError(f"AES-256-CTR requires 16-byte IV, got {len(iv)}")
+
+    if sys.platform == "darwin":
+        return _aes_256_ctr_common_crypto(plaintext, key, iv)
+
     proc = subprocess.run(
         [
             "/usr/bin/openssl",
@@ -175,18 +253,92 @@ def build_brand_header_lines(brand_buf: bytes, item_count: int) -> list:
     ]
 
 
+def _atomic_write_text(path: str, content: str) -> None:
+    out_dir = os.path.dirname(os.path.abspath(path))
+    os.makedirs(out_dir, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=out_dir,
+            prefix=".rlmfi_",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp_path = f.name
+            f.write(content)
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
+def _compute_input_stamp(
+    brand_context: bytes, brand_buf: bytes, cert_data: bytes, pkcs8_data: bytes
+) -> str:
+    h = hashlib.sha256()
+    for part in (brand_context, brand_buf, cert_data, pkcs8_data):
+        h.update(struct.pack(">I", len(part)))
+        h.update(part)
+    with open(os.path.abspath(__file__), "rb") as sf:
+        script_bytes = sf.read()
+    h.update(struct.pack(">I", len(script_bytes)))
+    h.update(script_bytes)
+    return h.hexdigest()
+
+
 def main():
-    if len(sys.argv) != 3:
-        print(f"Usage: {sys.argv[0]} <mfi_dir> <output_header_path>", file=sys.stderr)
+    if len(sys.argv) not in (3, 4):
+        print(
+            f"Usage: {sys.argv[0]} <mfi_dir> <output_header_path> [configuration]",
+            file=sys.stderr,
+        )
         sys.exit(2)
 
     mfi_dir = sys.argv[1]
     output_path = sys.argv[2]
+    configuration = sys.argv[3] if len(sys.argv) == 4 else "Release"
+    is_release = configuration.strip().lower() == "release"
+    stamp_path = output_path + ".stamp"
+
     cert_path = os.path.join(mfi_dir, "certificate.p7b")
     key_path = os.path.join(mfi_dir, "identity.pk8")
+    has_cert = os.path.isfile(cert_path)
+    has_key = os.path.isfile(key_path)
+
+    if has_cert != has_key:
+        missing = "identity.pk8" if has_cert else "certificate.p7b"
+        present = "certificate.p7b" if has_cert else "identity.pk8"
+        print(
+            f"error: Incomplete MFi credentials in {mfi_dir}: found {present} but missing {missing}.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     brand_buf, brand_item_count = pack_brand_strings()
     brand_context = compute_brand_context()
+
+    cert_data = b""
+    pkcs8_data = b""
+    if has_cert and has_key:
+        with open(cert_path, "rb") as f:
+            cert_data = f.read()
+        with open(key_path, "rb") as f:
+            pkcs8_data = f.read()
+
+    input_stamp = _compute_input_stamp(brand_context, brand_buf, cert_data, pkcs8_data)
+    if not is_release and os.path.isfile(output_path) and os.path.isfile(stamp_path):
+        try:
+            with open(stamp_path, "r", encoding="utf-8") as sf:
+                if sf.read().strip() == input_stamp:
+                    return
+        except OSError:
+            pass
 
     lines = [
         "// Auto-generated at build time by scripts/embed_mfi_vault.py. Do NOT commit.",
@@ -196,7 +348,7 @@ def main():
     ]
     lines.extend(build_brand_header_lines(brand_buf, brand_item_count))
 
-    if not (os.path.isfile(cert_path) and os.path.isfile(key_path)):
+    if not (has_cert and has_key):
         print(
             f"warning: MFi identity files not found in {mfi_dir}; building without embedded MFi vault.",
             file=sys.stderr,
@@ -204,11 +356,6 @@ def main():
         lines.append("#define RL_MFI_VAULT_PRESENT 0")
         lines.append("")
     else:
-        with open(cert_path, "rb") as f:
-            cert_data = f.read()
-        with open(key_path, "rb") as f:
-            pkcs8_data = f.read()
-
         if not (1 <= len(cert_data) <= 16384):
             raise ValueError(f"certificate.p7b has invalid size: {len(cert_data)}")
 
@@ -256,11 +403,15 @@ def main():
             ]
         )
 
-    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    tmp_path = output_path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
-    os.replace(tmp_path, output_path)
+    _atomic_write_text(output_path, "\n".join(lines))
+    if is_release:
+        if os.path.exists(stamp_path):
+            try:
+                os.unlink(stamp_path)
+            except OSError:
+                pass
+    else:
+        _atomic_write_text(stamp_path, input_stamp + "\n")
 
 
 if __name__ == "__main__":

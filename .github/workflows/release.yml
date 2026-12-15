@@ -36,12 +36,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Cache XcodeGen
+        id: cache-xcodegen
+        uses: actions/cache@v4
+        with:
+          path: /tmp/xcodegen
+          key: xcodegen-2.49.1-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install XcodeGen (prebuilt binary)
         run: |
-          curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
-          rm -rf /tmp/xcodegen
-          unzip -q /tmp/xcodegen.zip -d /tmp
-          chmod +x /tmp/xcodegen/bin/xcodegen
+          if [[ "${{ steps.cache-xcodegen.outputs.cache-hit }}" != "true" ]]; then
+            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o /tmp/xcodegen.zip
+            rm -rf /tmp/xcodegen
+            unzip -q /tmp/xcodegen.zip -d /tmp
+            chmod +x /tmp/xcodegen/bin/xcodegen
+          fi
           echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
           /tmp/xcodegen/bin/xcodegen --version
 
@@ -60,17 +69,20 @@ jobs:
             exit 1
           fi
           mkdir -p iReloc/Resources/MFi
-          printf '%s' "$MFI_CERT_B64" | tr -d '[:space:]' | base64 --decode > iReloc/Resources/MFi/certificate.p7b
-          printf '%s' "$MFI_KEY_B64" | tr -d '[:space:]' | base64 --decode > iReloc/Resources/MFi/identity.pk8
+          (
+            umask 077
+            printf '%s' "$MFI_CERT_B64" | tr -d '[:space:]' | base64 --decode > iReloc/Resources/MFi/certificate.p7b
+            printf '%s' "$MFI_KEY_B64" | tr -d '[:space:]' | base64 --decode > iReloc/Resources/MFi/identity.pk8
+          )
           test -s iReloc/Resources/MFi/certificate.p7b
           test -s iReloc/Resources/MFi/identity.pk8
 
       - name: Build unsigned IPA
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            ./scripts/build_release.sh --version "${GITHUB_REF_NAME#v}"
+            ./scripts/build_release.sh --version "${GITHUB_REF_NAME#v}" --build "${GITHUB_RUN_NUMBER}"
           else
-            ./scripts/build_release.sh
+            ./scripts/build_release.sh --build "${GITHUB_RUN_NUMBER}"
           fi
 
       - name: Wipe MFi-v3 credentials from runner
@@ -81,7 +93,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: iReloc-IPA
-          path: build/iReloc-v*.ipa
+          path: |
+            build/iReloc-v*.ipa
+            build/iReloc-v*.ipa.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -90,4 +104,5 @@ jobs:
         with:
           files: |
             build/iReloc-v*.ipa
+            build/iReloc-v*.ipa.sha256
           generate_release_notes: true

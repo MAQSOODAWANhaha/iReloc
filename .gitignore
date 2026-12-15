@@ -5,6 +5,7 @@
 *~
 
 # Xcode & Build Artifacts
+iReloc.xcodeproj/
 build/
 DerivedData/
 *.xcarchive

@@ -3,7 +3,8 @@
 # Local macOS Unsigned IPA Builder for iReloc
 #
 # Compiles the unsigned Release .ipa via Xcode into build/iReloc-v<VERSION>.ipa.
-# Optionally overrides version & build number in project.yml and Info.plist.
+# Optionally overrides MARKETING_VERSION & CURRENT_PROJECT_VERSION at build time
+# without mutating tracked repository files.
 #
 # Usage:
 #   ./scripts/build_release.sh
@@ -13,7 +14,6 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PLIST_PATH="$ROOT_DIR/iReloc/Info.plist"
 PROJECT_YML="$ROOT_DIR/project.yml"
 BUILD_DIR="$ROOT_DIR/build"
 DERIVED_DATA="$BUILD_DIR/DerivedData"
@@ -24,18 +24,42 @@ OVERRIDE_BUILD=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --version) OVERRIDE_VERSION="${2#v}"; shift 2 ;;
-    --build) OVERRIDE_BUILD="$2"; shift 2 ;;
+    --version)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "Error: --version requires a value." >&2
+        exit 2
+      fi
+      OVERRIDE_VERSION="${2#v}"
+      shift 2
+      ;;
+    --build)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "Error: --build requires a value." >&2
+        exit 2
+      fi
+      OVERRIDE_BUILD="$2"
+      shift 2
+      ;;
     -h|--help)
-      sed -n '2,12p' "$0"
+      sed -n '2,13p' "$0"
       exit 0
       ;;
     *)
       echo "Unknown option: $1" >&2
-      exit 1
+      exit 2
       ;;
   esac
 done
+
+if [[ -n "$OVERRIDE_VERSION" ]] && ! [[ "$OVERRIDE_VERSION" =~ ^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "Error: Invalid --version format: $OVERRIDE_VERSION" >&2
+  exit 2
+fi
+
+if [[ -n "$OVERRIDE_BUILD" ]] && ! [[ "$OVERRIDE_BUILD" =~ ^[0-9]+$ ]]; then
+  echo "Error: Invalid --build format (expected integer): $OVERRIDE_BUILD" >&2
+  exit 2
+fi
 
 if [[ "$(uname -s)" != "Darwin" ]] || ! command -v xcodebuild >/dev/null 2>&1; then
   echo "Error: Compiling iOS IPA requires macOS with Xcode installed." >&2
@@ -60,44 +84,35 @@ if ! xcodebuild -version >/dev/null 2>&1; then
   exit 1
 fi
 
-# Sync version & build into Info.plist and project.yml if passed via CLI
-if [[ -n "$OVERRIDE_VERSION" ]]; then
-  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $OVERRIDE_VERSION" "$PLIST_PATH"
-  if [[ -f "$PROJECT_YML" ]]; then
-    python3 - "$PROJECT_YML" "$OVERRIDE_VERSION" <<'PY'
-import re, sys
-from pathlib import Path
-p = Path(sys.argv[1])
-txt = re.sub(r'(CFBundleShortVersionString:\s*)"[^"]*"', rf'\1"{sys.argv[2]}"', p.read_text(encoding="utf-8"), count=1)
-p.write_text(txt, encoding="utf-8")
-PY
-  fi
+if [[ ! -f "$PROJECT_YML" ]]; then
+  echo "Error: Missing project.yml at $PROJECT_YML" >&2
+  exit 1
 fi
 
-if [[ -n "$OVERRIDE_BUILD" ]]; then
-  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $OVERRIDE_BUILD" "$PLIST_PATH"
-  if [[ -f "$PROJECT_YML" ]]; then
-    python3 - "$PROJECT_YML" "$OVERRIDE_BUILD" <<'PY'
-import re, sys
-from pathlib import Path
-p = Path(sys.argv[1])
-txt = re.sub(r'(CFBundleVersion:\s*)"[^"]*"', rf'\1"{sys.argv[2]}"', p.read_text(encoding="utf-8"), count=1)
-p.write_text(txt, encoding="utf-8")
-PY
-  fi
+if ! command -v xcodegen >/dev/null 2>&1; then
+  echo "Error: xcodegen is required to generate iReloc.xcodeproj. Install with: brew install xcodegen" >&2
+  exit 1
 fi
 
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST_PATH")"
-BUILD_NUM="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST_PATH")"
+read -r DEFAULT_VERSION DEFAULT_BUILD < <(
+  /usr/bin/python3 - "$PROJECT_YML" <<'PY'
+import re, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+m_ver = re.search(r'^\s*MARKETING_VERSION:\s*"?([^"\n]+)"?\s*$', text, re.M)
+m_bld = re.search(r'^\s*CURRENT_PROJECT_VERSION:\s*"?([^"\n]+)"?\s*$', text, re.M)
+print(m_ver.group(1).strip() if m_ver else "1.0.0", m_bld.group(1).strip() if m_bld else "1")
+PY
+)
+
+VERSION="${OVERRIDE_VERSION:-$DEFAULT_VERSION}"
+BUILD_NUM="${OVERRIDE_BUILD:-$DEFAULT_BUILD}"
 IPA_NAME="iReloc-v${VERSION}.ipa"
 IPA_PATH="$BUILD_DIR/$IPA_NAME"
 
 echo "==> Building iReloc v${VERSION} (build ${BUILD_NUM})"
-
-if command -v xcodegen >/dev/null 2>&1 && [[ -f "$PROJECT_YML" ]]; then
-  echo "==> Running xcodegen generate..."
-  (cd "$ROOT_DIR" && xcodegen generate)
-fi
+echo "==> Running xcodegen generate..."
+(cd "$ROOT_DIR" && xcodegen generate)
 
 echo "==> Compiling Release build (CODE_SIGNING_ALLOWED=NO)..."
 xcodebuild build \
@@ -106,6 +121,12 @@ xcodebuild build \
   -configuration Release \
   -sdk iphoneos \
   -derivedDataPath "$DERIVED_DATA" \
+  -skipPackagePluginValidation \
+  -skipMacroValidation \
+  MARKETING_VERSION="$VERSION" \
+  CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+  COMPILER_INDEX_STORE_ENABLE=NO \
+  DEBUG_INFORMATION_FORMAT="${IRELOC_DEBUG_INFO_FORMAT:-dwarf}" \
   CODE_SIGNING_ALLOWED=NO \
   -quiet
 
@@ -114,15 +135,19 @@ if [[ ! -d "$APP_BUNDLE" ]]; then
   exit 1
 fi
 
-echo "==> Packaging $IPA_NAME (Mach-O __TEXT,__text already sealed by Xcode postBuildScripts)..."
+echo "==> Verifying Mach-O __TEXT,__text integrity seal..."
+/usr/bin/python3 "$ROOT_DIR/scripts/seal_macho_integrity.py" --verify "$APP_BUNDLE/iReloc"
+
+echo "==> Packaging $IPA_NAME..."
 mkdir -p "$BUILD_DIR"
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 mkdir -p "$STAGE_DIR/Payload"
 ditto "$APP_BUNDLE" "$STAGE_DIR/Payload/iReloc.app"
-rm -f "$IPA_PATH"
-(cd "$STAGE_DIR" && zip -qr "$IPA_PATH" Payload)
+rm -f "$IPA_PATH" "${IPA_PATH}.sha256"
+(cd "$STAGE_DIR" && zip -9qr "$IPA_PATH" Payload)
 
 SHA256="$(shasum -a 256 "$IPA_PATH" | awk '{print $1}')"
+printf '%s  %s\n' "$SHA256" "$IPA_NAME" > "${IPA_PATH}.sha256"
 echo "==> Unsigned IPA ready: $IPA_PATH ($(du -h "$IPA_PATH" | awk '{print $1}'))"
 echo "==> SHA-256: $SHA256"
