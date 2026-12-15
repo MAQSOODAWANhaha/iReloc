@@ -180,7 +180,8 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Run iRelocTests on iPhone Simulator (no signing required)
+      - name: Build iRelocTests and prewarm the iPhone Simulator
+        id: simulator
         run: |
           SIM_UDID=$(python3 - <<'PY'
           import json, re, subprocess
@@ -210,6 +211,10 @@ jobs:
             exit 1
           fi
           echo "Using iPhone Simulator UDID: $SIM_UDID"
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
+          # Let compilation start even if CoreSimulator takes time to respond.
+          xcrun simctl boot "$SIM_UDID" &
+          boot_pid=$!
           xcodebuild build-for-testing \
             -project iReloc.xcodeproj \
             -scheme iReloc \
@@ -223,7 +228,12 @@ jobs:
             IRELOC_ALLOW_MISSING_MFI=YES \
             CODE_SIGNING_ALLOWED=NO \
             -quiet
-          xcrun simctl boot "$SIM_UDID" || true
+          wait "$boot_pid" || echo "Simulator prewarm skipped. xcodebuild will boot it if needed."
+
+      - name: Run iRelocTests on iPhone Simulator (no signing required)
+        env:
+          SIM_UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
           xcodebuild test-without-building \
             -project iReloc.xcodeproj \
             -scheme iReloc \

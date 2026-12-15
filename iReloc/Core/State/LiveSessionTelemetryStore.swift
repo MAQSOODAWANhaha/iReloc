@@ -5,12 +5,36 @@ import Foundation
 /// 1–10 Hz NMEA/trajectory/joystick updates only re-render views that explicitly observe telemetry.
 @MainActor
 public final class LiveSessionTelemetryStore: ObservableObject {
-    @Published public var snapshot = SessionSnapshot()
-    @Published public var injectionPhase: InjectionPhase = .idle
+    /// Controls need session transitions, but not packet counters, speed or coordinates.
+    /// Keep one source of truth and notify the owning view model only on these edges.
+    var onControlsWillChange: (() -> Void)?
+
+    @Published public var snapshot = SessionSnapshot() {
+        willSet {
+            if snapshot.isRunning != newValue.isRunning
+                || snapshot.authenticated != newValue.authenticated
+                || snapshot.lastError != newValue.lastError {
+                onControlsWillChange?()
+            }
+        }
+    }
+    @Published public var injectionPhase: InjectionPhase = .idle {
+        willSet {
+            if injectionPhase != newValue { onControlsWillChange?() }
+        }
+    }
     @Published public var isAccessoryLocationConfirmed = false
-    @Published public var trajectoryProgress: TrajectoryProgress?
+    @Published public var trajectoryProgress: TrajectoryProgress? {
+        willSet {
+            if trajectoryProgress?.isPaused != newValue?.isPaused { onControlsWillChange?() }
+        }
+    }
     @Published public var joystickProgress: JoystickProgress?
-    @Published public var isStoppingSession = false
+    @Published public var isStoppingSession = false {
+        willSet {
+            if isStoppingSession != newValue { onControlsWillChange?() }
+        }
+    }
 
     public init() {}
 }

@@ -176,10 +176,10 @@ iReloc 提供 4 项 iOS 原生 **Apple 快捷指令（App Intents）**，均支�
 └── .github/workflows/  # ci.yml（无证书验证与单测）与 release.yml（IPA 打包发版）
 ```
 
-### 1. 准备 MFi-v3 凭据（可选）
+### 1. 准备 MFi-v3 凭据
 
-- **仅在本地编译或运行模拟器单元测试时无需准备**（构建脚本会在缺失凭据时自动以 `RL_MFI_VAULT_PRESENT 0` 完成编译）。
-- **如需构建可真机运行虚拟定位的 Release IPA**，请准备有效的 MFi-v3 凭据并放入以下本地路径（已配置 `.gitignore`，请勿提交到仓库）：
+- **Debug 和模拟器单测** 可以在两份凭据均缺失时编译。Release 默认会中止。仅为测试无凭据构建，可给 `xcodebuild` 传入 `IRELOC_ALLOW_MISSING_MFI=YES`，或运行 `IRELOC_ALLOW_MISSING_MFI=YES ./scripts/build_release.sh`。此选项不会排除已有的凭据。仅提供其中一份文件时构建始终失败。
+- **真机定位** 需要有效的 MFi-v3 凭据。请把以下两份文件放在本地，勿提交到仓库。
   - `iReloc/Resources/MFi/certificate.p7b`
   - `iReloc/Resources/MFi/identity.pk8`
 
@@ -209,7 +209,7 @@ xcodebuild build \
 
 ### 3. 打包未签名 IPA（可选）
 
-可直接运行仓库内置脚本一键生成 `build/iReloc-v<VERSION>.ipa` 并输出 SHA-256：
+默认需要完整的 MFi 凭据。运行仓库内置脚本可生成 `build/iReloc-v<VERSION>.ipa` 和 SHA-256 校验文件。
 
 ```bash
 ./scripts/build_release.sh
@@ -219,11 +219,13 @@ xcodebuild build \
 
 ### 4. GitHub Actions 自动化构建与发版
 
-- **日常 CI 验证（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）**：无需配置任何 Apple 开发者签名证书或 GitHub Secrets，每次 `push`/`pull_request` 自动在 `macos-15-intel` 上校验脚本、多语言文件、生成工程、运行 `iRelocTests`，并验证 arm64 Release 编译与封签。
+- **日常 CI 验证（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）** 无需 Apple 签名证书或 GitHub Secrets。推送到主分支或提交拉取请求时，在 `macos-15-intel` 上校验脚本和多语言文件、生成工程、运行 `iRelocTests`，并验证 arm64 Release 编译与封签。仅变更 `README*.md`、`docs/**` 或 `LICENSE` 时跳过。
 - **正式打包与发版（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）**：同样使用 `CODE_SIGNING_ALLOWED=NO` 输出未签名 IPA，**无需 Apple `.p12` 签名证书**；仅需在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中配置以下两项 MFi-v3 凭据 Secret（支持单行 Base64）：
   - `MFI_CERTIFICATE_P7B_B64`：`certificate.p7b` 的 Base64 内容
   - `MFI_IDENTITY_PK8_B64`：`identity.pk8` 的 Base64 内容
-  手动运行时填写 `draft_tag`（如 `v1.0.0`），IPA 和 SHA-256 文件仅附在 Release 草稿中，供有写入权限的用户下载。分支上留空会上传仓库读者可下载的 Actions 产物。仅在测试打包时可用 `allow_without_mfi` 允许缺少凭据。推送 `v*` 标签会公开发布 Release。
+  - **含 MFi 的私有交付** 请在手动运行时填写 `draft_tag`（如 `v1.0.0`）。IPA 和 SHA-256 文件仅附在 Release 草稿中，供有写入权限的用户下载。已有标签保留原提交。
+  - **无凭据测试** 仅限手动选择分支、留空 `draft_tag` 并勾选 `allow_without_mfi`。即使已配置完整的 Secrets，也会跳过解码。只配置其中一项会导致构建失败。此测试包无法启动 MFi 定位。
+  - **公开仓库请注意** 分支上留空 `draft_tag` 会上传仓库读者可下载的 Actions 产物。推送 `v*` 标签会公开发布 Release。含 MFi 的 IPA 可被提取出私钥，切勿公开分享。
 
 ---
 

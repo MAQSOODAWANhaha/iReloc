@@ -194,48 +194,35 @@ public final class iRelocViewModel: ObservableObject {
     @Published public var routePlanningNotice: String?
     @Published public var importedRouteTitle: String?
     @Published public var pendingCameraFocus: CLLocationCoordinate2D?
-    private var freehandBasePoints: [RoutePoint] = []
-    private var freehandUndoStack: [[RoutePoint]] = []
-    private var isCurrentRouteImportedGPX = false
-    private var importedGPXWaypoints: [RouteWaypoint] = []
+    let routeEditor = RouteEditorStore()
     private var cachedRouteMapPolyline: [CLLocationCoordinate2D] = []
     private var cachedRouteMapWaypoints: [CLLocationCoordinate2D] = []
     public var isCurrentRouteFreehand: Bool {
-        routeCreationMode == .freehand || !freehandBasePoints.isEmpty
+        routeCreationMode == .freehand || routeEditor.hasTrack
     }
     public var canUndoFreehandRoute: Bool {
-        !freehandBasePoints.isEmpty || !freehandUndoStack.isEmpty
+        routeEditor.canUndo
     }
     public var canContinueFreehandRoute: Bool {
-        !isRouteSessionActive && !freehandBasePoints.isEmpty
+        !isRouteSessionActive && routeEditor.hasTrack
     }
     public var freehandContinuationHeadMapCoordinate: CLLocationCoordinate2D? {
-        guard isFreehandDrawing, isFreehandAppending, let first = freehandBasePoints.first else {
-            return nil
-        }
-        return toMapCoordinate(first.coordinate)
+        guard isFreehandDrawing, isFreehandAppending else { return nil }
+        return routeEditor.head.map { toMapCoordinate($0.coordinate) }
     }
     public var freehandContinuationTailMapCoordinate: CLLocationCoordinate2D? {
-        guard isFreehandDrawing, isFreehandAppending, freehandBasePoints.count >= 2 else {
-            return nil
-        }
-        if freehandBasePoints.count >= 3,
-           let first = freehandBasePoints.first,
-           let last = freehandBasePoints.last,
-           RouteGeometry.distanceMeters(from: first, to: last) < 2.5 {
-            return toMapCoordinate(freehandBasePoints[freehandBasePoints.count - 2].coordinate)
-        }
-        return freehandBasePoints.last.map { toMapCoordinate($0.coordinate) }
+        guard isFreehandDrawing, isFreehandAppending else { return nil }
+        return routeEditor.continuationTail.map { toMapCoordinate($0.coordinate) }
     }
     @Published public var routePreset: RouteTransportPreset {
         didSet {
             store.routePreset = routePreset
             if oldValue != routePreset {
-                if !suppressRouteReplan {
+                if !routeEditor.suppressReplan {
                     routeSpeedMps = routePreset.defaultSpeedMps
                 }
                 session?.setTrajectoryPreset(routePreset)
-                if !suppressRouteReplan && !isRouteSessionActive && freehandBasePoints.isEmpty && routeWaypoints.count >= 2 && !oldValue.hasSameRoadTopology(as: routePreset) {
+                if !routeEditor.suppressReplan && !isRouteSessionActive && !routeEditor.hasTrack && routeWaypoints.count >= 2 && !oldValue.hasSameRoadTopology(as: routePreset) {
                     replanCurrentRoute()
                 }
             }
@@ -251,8 +238,8 @@ public final class iRelocViewModel: ObservableObject {
         didSet {
             store.routeLoopMode = routeLoopMode
             session?.setTrajectoryLoopMode(routeLoopMode)
-            if !suppressRouteReplan && !isRouteSessionActive {
-                if !freehandBasePoints.isEmpty {
+            if !routeEditor.suppressReplan && !isRouteSessionActive {
+                if routeEditor.hasTrack {
                     rebuildFreehandRouteForLoopMode()
                 } else if routeWaypoints.count >= 3 && (oldValue == .loop || routeLoopMode == .loop) {
                     replanCurrentRoute()
@@ -313,7 +300,10 @@ public final class iRelocViewModel: ObservableObject {
     }
     public var injectionPhase: InjectionPhase {
         get { telemetryStore.injectionPhase }
-        set { telemetryStore.injectionPhase = newValue }
+        set {
+            guard telemetryStore.injectionPhase != newValue else { return }
+            telemetryStore.injectionPhase = newValue
+        }
     }
     public var isAccessoryLocationConfirmed: Bool {
         get { telemetryStore.isAccessoryLocationConfirmed }
@@ -352,9 +342,6 @@ public final class iRelocViewModel: ObservableObject {
     private var pendingBackgroundSnapshot: SessionSnapshot?
     private var pendingBackgroundTrajectoryProgress: TrajectoryProgress?
     private var pendingBackgroundJoystickProgress: JoystickProgress?
-    private var routePlanningTask: Task<Void, Never>?
-    private var routePlanningGeneration: Int = 0
-    private var suppressRouteReplan = false
     private var speedPersistTask: Task<Void, Never>?
     private var incomingURLTask: Task<Void, Never>?
     private var pendingStopTask: Task<Void, Never>?
@@ -487,6 +474,10 @@ public final class iRelocViewModel: ObservableObject {
         self.lastKnownRealLocation = store.loadCachedRealLocation()
         self.lastPersistedRealLocation = self.lastKnownRealLocation
         self.keepAlive.setBackgroundIndicatorEnabled(self.backgroundLocationIndicatorEnabled)
+
+        telemetryStore.onControlsWillChange = { [weak self] in
+            self?.objectWillChange.send()
+        }
 
         LocationRefreshPresenter.shared.onGuideClosed = { [weak self] in
             self?.handleRefreshGuideClosed()
@@ -755,7 +746,7 @@ public final class iRelocViewModel: ObservableObject {
     }
 
     public var canDragRouteWaypoints: Bool {
-        controlMode == .route && !isRouteSessionActive && !isFreehandDrawing && freehandBasePoints.isEmpty && !routeWaypoints.isEmpty
+        controlMode == .route && !isRouteSessionActive && !isFreehandDrawing && !routeEditor.hasTrack && !routeWaypoints.isEmpty
     }
 
     public var canStartRouteSession: Bool {
@@ -775,524 +766,6 @@ public final class iRelocViewModel: ObservableObject {
             return loc
         }
         return targetLocation
-    }
-
-    // MARK: - Trajectory Route Planning & Saved Routes
-
-    public func addRouteWaypoint(fromMapCoordinate mapCoord: CLLocationCoordinate2D, name: String? = nil) {
-        guard !isRouteSessionActive else { return }
-        let wgs = fromMapCoordinate(mapCoord)
-        let defaultName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = (defaultName?.isEmpty == false)
-            ? defaultName!
-            : String(format: "%.5f, %.5f", wgs.latitude, wgs.longitude)
-        addRouteWaypointWGS(
-            RoutePoint(latitude: wgs.latitude, longitude: wgs.longitude, altitude: inspectedLocation.altitude),
-            name: resolvedName
-        )
-    }
-
-    public func addRouteWaypoint(
-        fromSearchCoordinate searchCoord: CLLocationCoordinate2D,
-        isoCountryCode: String? = nil,
-        isPureWGS84: Bool = false,
-        name: String? = nil
-    ) {
-        guard !isRouteSessionActive else { return }
-        let wgs = resolveSearchCoordinateToWGS84(
-            searchCoord,
-            isoCountryCode: isoCountryCode,
-            isPureWGS84: isPureWGS84
-        )
-        let defaultName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = (defaultName?.isEmpty == false)
-            ? defaultName!
-            : String(format: "%.5f, %.5f", wgs.latitude, wgs.longitude)
-        addRouteWaypointWGS(
-            RoutePoint(latitude: wgs.latitude, longitude: wgs.longitude, altitude: inspectedLocation.altitude),
-            name: resolvedName
-        )
-    }
-
-    /// Moves an existing road-route waypoint after dragging its pin on the map and replans the route.
-    public func moveRouteWaypoint(at index: Int, toMapCoordinate mapCoord: CLLocationCoordinate2D) {
-        guard !isRouteSessionActive,
-              freehandBasePoints.isEmpty,
-              routeWaypoints.indices.contains(index) else { return }
-        let wgs = fromMapCoordinate(mapCoord)
-        var updated = routeWaypoints[index]
-        updated.latitude = wgs.latitude
-        updated.longitude = wgs.longitude
-        updated.name = String(format: "%.5f, %.5f", wgs.latitude, wgs.longitude)
-        routeWaypoints[index] = updated
-        routeStartProgress = 0.0
-        if routeWaypoints.count >= 2 {
-            replanCurrentRoute()
-        } else {
-            plannedRoutePoints = [updated.routePoint]
-            plannedRouteDistanceMeters = 0
-        }
-    }
-
-    public func replaceRouteWaypoint(
-        at index: Int,
-        fromSearchCoordinate searchCoord: CLLocationCoordinate2D,
-        isoCountryCode: String? = nil,
-        isPureWGS84: Bool = false,
-        name: String? = nil
-    ) {
-        guard !isRouteSessionActive,
-              freehandBasePoints.isEmpty,
-              routeWaypoints.indices.contains(index) else { return }
-        let wgs = resolveSearchCoordinateToWGS84(
-            searchCoord,
-            isoCountryCode: isoCountryCode,
-            isPureWGS84: isPureWGS84
-        )
-        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = (trimmed?.isEmpty == false)
-            ? trimmed!
-            : String(format: "%.5f, %.5f", wgs.latitude, wgs.longitude)
-        replaceRouteWaypointWGS(
-            at: index,
-            point: RoutePoint(latitude: wgs.latitude, longitude: wgs.longitude, altitude: inspectedLocation.altitude),
-            name: resolvedName
-        )
-    }
-
-    public func replaceRouteWaypointWGS(at index: Int, point: RoutePoint, name: String) {
-        guard !isRouteSessionActive,
-              freehandBasePoints.isEmpty,
-              routeWaypoints.indices.contains(index) else { return }
-        activeSavedRouteID = nil
-        routeCreationMode = .road
-        routeWaypoints[index] = RouteWaypoint(
-            id: routeWaypoints[index].id,
-            name: name,
-            latitude: point.latitude,
-            longitude: point.longitude,
-            altitude: point.altitude
-        )
-        routeStartProgress = 0.0
-        if routeWaypoints.count >= 2 {
-            replanCurrentRoute()
-        } else {
-            plannedRoutePoints = [point]
-            plannedRouteDistanceMeters = 0
-            routePlanningNotice = nil
-        }
-    }
-
-    public func removeRouteWaypoint(at index: Int) {
-        guard !isRouteSessionActive,
-              freehandBasePoints.isEmpty,
-              routeWaypoints.indices.contains(index) else { return }
-        activeSavedRouteID = nil
-        routeWaypoints.remove(at: index)
-        routeStartProgress = 0.0
-        if routeWaypoints.count >= 2 {
-            replanCurrentRoute()
-        } else {
-            routePlanningTask?.cancel()
-            routePlanningTask = nil
-            isPlanningRoute = false
-            plannedRoutePoints = routeWaypoints.map(\.routePoint)
-            plannedRouteDistanceMeters = 0
-            routePlanningNotice = nil
-        }
-    }
-
-    public func moveRouteWaypoints(fromOffsets source: IndexSet, toOffset destination: Int) {
-        guard !isRouteSessionActive,
-              freehandBasePoints.isEmpty,
-              routeWaypoints.count >= 2 else { return }
-        activeSavedRouteID = nil
-        routeWaypoints.move(fromOffsets: source, toOffset: destination)
-        routeStartProgress = 0.0
-        replanCurrentRoute()
-    }
-
-    public func addRouteWaypointWGS(_ point: RoutePoint, name: String) {
-        guard !isRouteSessionActive else { return }
-        if !freehandBasePoints.isEmpty {
-            freehandBasePoints = []
-            freehandUndoStack = []
-            isCurrentRouteImportedGPX = false
-            importedGPXWaypoints = []
-            importedRouteTitle = nil
-            routeWaypoints = []
-            plannedRoutePoints = []
-            plannedRouteDistanceMeters = 0
-        }
-        activeSavedRouteID = nil
-        routeCreationMode = .road
-        let wp = RouteWaypoint(
-            name: name,
-            latitude: point.latitude,
-            longitude: point.longitude,
-            altitude: point.altitude
-        )
-        routeWaypoints.append(wp)
-        if routeWaypoints.count >= 2 {
-            replanCurrentRoute()
-        } else {
-            plannedRoutePoints = [point]
-            plannedRouteDistanceMeters = 0
-            routePlanningNotice = nil
-        }
-    }
-
-    private func pushFreehandUndoSnapshot(_ points: [RoutePoint]) {
-        guard !points.isEmpty else { return }
-        freehandUndoStack.append(points)
-        if freehandUndoStack.count > 20 {
-            freehandUndoStack.removeFirst(freehandUndoStack.count - 20)
-        }
-    }
-
-    public func beginFreehandDrawing(append: Bool = false) {
-        guard !isRouteSessionActive else { return }
-        controlMode = .route
-        routeCreationMode = .freehand
-        isFreehandAppending = append && !freehandBasePoints.isEmpty
-        isFreehandDrawing = true
-    }
-
-    public func resetFreehandStrokeForRedraw() {
-        guard !isRouteSessionActive else { return }
-        routePlanningTask?.cancel()
-        routePlanningTask = nil
-        isPlanningRoute = false
-        pushFreehandUndoSnapshot(freehandBasePoints)
-        freehandBasePoints = []
-        isCurrentRouteImportedGPX = false
-        importedGPXWaypoints = []
-        importedRouteTitle = nil
-        activeSavedRouteID = nil
-        routeWaypoints = []
-        plannedRoutePoints = []
-        plannedRouteDistanceMeters = 0
-        routeStartProgress = 0.0
-        routePlanningNotice = nil
-        isFreehandAppending = false
-        isFreehandDrawing = true
-    }
-
-    public func cancelFreehandDrawing() {
-        isFreehandDrawing = false
-    }
-
-    /// Commits a user-drawn map-coordinate stroke as a smooth freehand trajectory,
-    /// either starting a new path or appending onto the previous stroke's tail.
-    public func commitFreehandStroke(mapCoordinates: [CLLocationCoordinate2D]) {
-        guard !isRouteSessionActive else { return }
-        let wgsCoords = mapCoordinates.map { fromMapCoordinate($0) }
-        let shouldAppend = isFreehandAppending && !freehandBasePoints.isEmpty
-        let result: FreehandRouteResult?
-        if shouldAppend {
-            result = FreehandRouteProcessor.appendStroke(
-                to: freehandBasePoints,
-                rawCoordinates: wgsCoords,
-                defaultAltitude: inspectedLocation.altitude,
-                preferredLoopMode: routeLoopMode
-            )
-        } else {
-            result = FreehandRouteProcessor.processStroke(
-                rawCoordinates: wgsCoords,
-                defaultAltitude: inspectedLocation.altitude,
-                preferredLoopMode: routeLoopMode
-            )
-        }
-        guard let result else { return }
-
-        routePlanningTask?.cancel()
-        routePlanningGeneration += 1
-        let gen = routePlanningGeneration
-
-        pushFreehandUndoSnapshot(freehandBasePoints)
-        freehandBasePoints = result.basePoints
-        isCurrentRouteImportedGPX = false
-        importedGPXWaypoints = []
-        importedRouteTitle = nil
-        activeSavedRouteID = nil
-        routeCreationMode = .freehand
-        routePlanningNotice = nil
-        routeStartProgress = 0.0
-
-        if result.detectedClosedLoop {
-            if routeLoopMode != .loop {
-                suppressRouteReplan = true
-                routeLoopMode = .loop
-                suppressRouteReplan = false
-            }
-            isFreehandDrawing = false
-            isFreehandAppending = false
-        } else {
-            // Stay in drawing mode ready to continue from the tail after 2-finger panning/zooming.
-            isFreehandDrawing = true
-            isFreehandAppending = true
-        }
-
-        applyFreehandPoints(result.points, closed: result.isClosedLoop)
-
-        // Enrich freehand vertices with smooth real terrain elevation in the background.
-        let snapshotBase = freehandBasePoints
-        routePlanningTask = Task { @MainActor [weak self] in
-            let enrichedBase = await RoadRoutePlanner.enrichElevationProfile(for: snapshotBase)
-            guard !Task.isCancelled,
-                  let self,
-                  !self.isRouteSessionActive,
-                  !self.isCurrentRouteImportedGPX,
-                  self.routePlanningGeneration == gen,
-                  !self.freehandBasePoints.isEmpty else {
-                return
-            }
-            self.freehandBasePoints = enrichedBase
-            let closed = self.routeLoopMode == .loop
-            let rebuilt = FreehandRouteProcessor.buildPolyline(fromBase: enrichedBase, closed: closed)
-            self.applyFreehandPoints(rebuilt, closed: closed)
-        }
-    }
-
-    private func buildExactPolyline(from base: [RoutePoint], closed: Bool) -> [RoutePoint] {
-        guard base.count >= 2 else { return base }
-        if closed,
-           let first = base.first,
-           let last = base.last,
-           RouteGeometry.distanceMeters(from: first, to: last) > 1.0 {
-            return base + [first]
-        }
-        return base
-    }
-
-    private func rebuildFreehandRouteForLoopMode() {
-        guard !freehandBasePoints.isEmpty else { return }
-        let closed = routeLoopMode == .loop
-        if isCurrentRouteImportedGPX {
-            let rebuilt = buildExactPolyline(from: freehandBasePoints, closed: closed)
-            applyFreehandPoints(rebuilt, closed: closed, customWaypoints: importedGPXWaypoints)
-        } else {
-            let rebuilt = FreehandRouteProcessor.buildPolyline(fromBase: freehandBasePoints, closed: closed)
-            applyFreehandPoints(rebuilt, closed: closed)
-        }
-    }
-
-    private func applyFreehandPoints(
-        _ points: [RoutePoint],
-        closed: Bool,
-        customWaypoints: [RouteWaypoint]? = nil
-    ) {
-        plannedRoutePoints = points
-        plannedRouteDistanceMeters = RouteGeometry.totalDistance(of: points)
-        if let customWaypoints, !customWaypoints.isEmpty {
-            routeWaypoints = customWaypoints
-            return
-        }
-        guard let first = points.first, let last = points.last else {
-            routeWaypoints = []
-            return
-        }
-        let startWP = RouteWaypoint(
-            name: L10n.tr("route.pin.start"),
-            latitude: first.latitude,
-            longitude: first.longitude,
-            altitude: first.altitude
-        )
-        if closed || RouteGeometry.distanceMeters(from: first, to: last) <= 20.0 {
-            routeWaypoints = [startWP]
-        } else {
-            let endWP = RouteWaypoint(
-                name: L10n.tr("route.pin.end"),
-                latitude: last.latitude,
-                longitude: last.longitude,
-                altitude: last.altitude
-            )
-            routeWaypoints = [startWP, endWP]
-        }
-    }
-
-    public func undoLastRouteWaypoint() {
-        guard !isRouteSessionActive else { return }
-        if !freehandBasePoints.isEmpty || !freehandUndoStack.isEmpty {
-            routePlanningTask?.cancel()
-            routePlanningTask = nil
-            isPlanningRoute = false
-            activeSavedRouteID = nil
-            if let prev = freehandUndoStack.popLast(), !prev.isEmpty {
-                freehandBasePoints = prev
-                isCurrentRouteImportedGPX = false
-                importedGPXWaypoints = []
-                if isFreehandDrawing {
-                    isFreehandAppending = true
-                }
-                rebuildFreehandRouteForLoopMode()
-            } else {
-                clearRoute()
-            }
-            return
-        }
-        guard !routeWaypoints.isEmpty else { return }
-        activeSavedRouteID = nil
-        routeWaypoints.removeLast()
-        if routeWaypoints.count >= 2 {
-            replanCurrentRoute()
-        } else {
-            routePlanningTask?.cancel()
-            routePlanningTask = nil
-            isPlanningRoute = false
-            plannedRoutePoints = routeWaypoints.map(\.routePoint)
-            plannedRouteDistanceMeters = 0
-            routePlanningNotice = nil
-        }
-    }
-
-    public func reverseRouteWaypoints() {
-        guard !isRouteSessionActive else { return }
-        routeStartProgress = 0.0
-        if !freehandBasePoints.isEmpty {
-            freehandBasePoints.reverse()
-            rebuildFreehandRouteForLoopMode()
-            return
-        }
-        guard routeWaypoints.count >= 2 else { return }
-        routeWaypoints.reverse()
-        replanCurrentRoute()
-    }
-
-    public func clearRoute() {
-        guard !isRouteSessionActive else { return }
-        routePlanningTask?.cancel()
-        routePlanningTask = nil
-        isPlanningRoute = false
-        freehandBasePoints = []
-        freehandUndoStack = []
-        isFreehandAppending = false
-        isCurrentRouteImportedGPX = false
-        importedGPXWaypoints = []
-        importedRouteTitle = nil
-        activeSavedRouteID = nil
-        routeWaypoints = []
-        plannedRoutePoints = []
-        plannedRouteDistanceMeters = 0
-        routeStartProgress = 0.0
-        routePlanningNotice = nil
-        if routeCreationMode == .freehand {
-            isFreehandDrawing = true
-        }
-    }
-
-    public func replanCurrentRoute() {
-        routePlanningTask?.cancel()
-        routePlanningGeneration += 1
-        let gen = routePlanningGeneration
-        let waypoints = routeWaypoints
-        let preset = routePreset
-        let loopMode = routeLoopMode
-        let gcj02 = gcj02CorrectionEnabled
-
-        guard waypoints.count >= 2 else {
-            isPlanningRoute = false
-            plannedRoutePoints = waypoints.map(\.routePoint)
-            plannedRouteDistanceMeters = 0
-            routePlanningNotice = nil
-            return
-        }
-
-        isPlanningRoute = true
-        routePlanningNotice = nil
-        routePlanningTask = Task { @MainActor [weak self] in
-            let result = await RoadRoutePlanner.planRoute(
-                waypoints: waypoints,
-                preset: preset,
-                loopMode: loopMode,
-                gcj02CorrectionEnabled: gcj02
-            )
-            guard !Task.isCancelled, let self, self.routePlanningGeneration == gen else { return }
-            self.isPlanningRoute = false
-            self.plannedRoutePoints = result.points
-            self.plannedRouteDistanceMeters = result.totalDistanceMeters
-            if result.usedStraightFallback && !result.usedRoadRouting {
-                self.routePlanningNotice = L10n.tr("route.notice.straight_fallback")
-            } else if result.usedStraightFallback {
-                self.routePlanningNotice = L10n.tr("route.notice.partial_fallback")
-            } else {
-                self.routePlanningNotice = nil
-            }
-        }
-    }
-
-    public func saveCurrentRoute(name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, plannedRoutePoints.count >= 2 else { return }
-        let route = SavedRoute(
-            name: trimmed,
-            waypoints: routeWaypoints,
-            points: plannedRoutePoints,
-            preset: routePreset,
-            speedMetersPerSecond: routeSpeedMps,
-            loopMode: routeLoopMode,
-            totalDistanceMeters: plannedRouteDistanceMeters,
-            isFreehand: !freehandBasePoints.isEmpty,
-            targetDistanceMeters: effectiveRouteTargetDistanceMeters,
-            targetLaps: effectiveRouteTargetLaps
-        )
-        savedRoutes.insert(route, at: 0)
-        activeSavedRouteID = route.id
-        store.saveSavedRoutes(savedRoutes)
-        iRelocAppShortcuts.updateAppShortcutParameters()
-    }
-
-    public func renameSavedRoute(id: UUID, newName: String) {
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let idx = savedRoutes.firstIndex(where: { $0.id == id }) else { return }
-        savedRoutes[idx].name = trimmed
-        store.saveSavedRoutes(savedRoutes)
-        iRelocAppShortcuts.updateAppShortcutParameters()
-    }
-
-    public func deleteSavedRoute(id: UUID) {
-        savedRoutes.removeAll { $0.id == id }
-        if activeSavedRouteID == id {
-            activeSavedRouteID = nil
-        }
-        store.saveSavedRoutes(savedRoutes)
-        iRelocAppShortcuts.updateAppShortcutParameters()
-    }
-
-    public func loadSavedRoute(_ route: SavedRoute) {
-        guard !snapshot.isRunning else { return }
-        routePlanningTask?.cancel()
-        routePlanningTask = nil
-        isPlanningRoute = false
-        suppressRouteReplan = true
-        defer { suppressRouteReplan = false }
-        controlMode = .route
-        isFreehandDrawing = false
-        isFreehandAppending = false
-        routeCreationMode = route.isFreehand ? .freehand : .road
-        freehandBasePoints = route.isFreehand ? route.points : []
-        isCurrentRouteImportedGPX = route.isFreehand
-        importedGPXWaypoints = route.isFreehand ? route.waypoints : []
-        freehandUndoStack = []
-        importedRouteTitle = route.isFreehand ? route.name : nil
-        activeSavedRouteID = route.id
-        routeWaypoints = route.waypoints
-        plannedRoutePoints = route.points
-        plannedRouteDistanceMeters = route.totalDistanceMeters
-        routePreset = route.preset
-        routeSpeedMps = route.speedMetersPerSecond
-        routeLoopMode = route.loopMode
-        routeStartProgress = 0.0
-        if let distGoal = route.targetDistanceMeters, distGoal >= 200.0 {
-            routeStopGoalKind = .distance
-            routeTargetDistanceKm = (distGoal / 100.0).rounded() / 10.0
-        } else if let lapGoal = route.targetLaps, lapGoal >= 1 {
-            routeStopGoalKind = .laps
-            routeTargetLaps = lapGoal
-        } else {
-            routeStopGoalKind = .none
-        }
-        routePlanningNotice = nil
     }
 
     // MARK: - GPX Import & Export
@@ -1334,54 +807,7 @@ public final class iRelocViewModel: ObservableObject {
             return false
         }
 
-        routePlanningTask?.cancel()
-        routePlanningGeneration += 1
-        let gen = routePlanningGeneration
-
-        pushFreehandUndoSnapshot(freehandBasePoints)
-        controlMode = .route
-        isFreehandDrawing = false
-        isFreehandAppending = false
-        activeSavedRouteID = nil
-        routeCreationMode = .freehand
-        isCurrentRouteImportedGPX = true
-        importedGPXWaypoints = result.waypoints
-        freehandBasePoints = result.points
-        importedRouteTitle = result.name
-        routePlanningNotice = nil
-        routeStartProgress = 0.0
-
-        let shouldLoop = result.isClosedLoop
-        suppressRouteReplan = true
-        routeLoopMode = shouldLoop ? .loop : (routeLoopMode == .loop ? .once : routeLoopMode)
-        suppressRouteReplan = false
-
-        let activeClosed = routeLoopMode == .loop
-        let finalPoints = buildExactPolyline(from: result.points, closed: activeClosed)
-        applyFreehandPoints(finalPoints, closed: activeClosed, customWaypoints: result.waypoints)
-        if let first = finalPoints.first {
-            pendingCameraFocus = toMapCoordinate(first.coordinate)
-        }
-
-        if !result.hasElevation {
-            let snapshotBase = freehandBasePoints
-            let snapshotWaypoints = result.waypoints
-            routePlanningTask = Task { @MainActor [weak self] in
-                let enrichedBase = await RoadRoutePlanner.enrichElevationProfile(for: snapshotBase)
-                guard !Task.isCancelled,
-                      let self,
-                      !self.isRouteSessionActive,
-                      !self.snapshot.isRunning,
-                      self.routePlanningGeneration == gen,
-                      !self.freehandBasePoints.isEmpty else {
-                    return
-                }
-                self.freehandBasePoints = enrichedBase
-                let closed = self.routeLoopMode == .loop
-                let rebuilt = self.buildExactPolyline(from: enrichedBase, closed: closed)
-                self.applyFreehandPoints(rebuilt, closed: closed, customWaypoints: snapshotWaypoints)
-            }
-        }
+        applyImportedTrack(result)
         return true
     }
 
@@ -2031,7 +1457,7 @@ public final class iRelocViewModel: ObservableObject {
         let startLoc = driver.currentTargetLocation()
         targetLocation = startLoc
         pendingLocation = nil
-        if !freehandBasePoints.isEmpty {
+        if routeEditor.hasTrack {
             selectedPlaceName = importedRouteTitle ?? "\(L10n.tr("route.creation.freehand")) · \(RouteGeometry.formatDistance(plannedRouteDistanceMeters))"
         } else if let firstName = routeWaypoints.first?.name, let lastName = routeWaypoints.last?.name {
             selectedPlaceName = "\(firstName) → \(lastName)"
