@@ -23,6 +23,32 @@ public final class LiveSessionTelemetryStore: ObservableObject {
             if injectionPhase != newValue { onControlsWillChange?() }
         }
     }
+    var fixedDisplayState: FixedLocationDisplayState? {
+        willSet {
+            if fixedDisplayState != newValue {
+                objectWillChange.send()
+                onControlsWillChange?()
+            }
+        }
+    }
+
+    var fixedProgress: FixedLocationProgress? {
+        willSet {
+            if fixedProgress != newValue {
+                objectWillChange.send()
+                onControlsWillChange?()
+            }
+        }
+    }
+
+    var measuredSummary: FixedMeasuredSummary? {
+        willSet {
+            if measuredSummary != newValue {
+                objectWillChange.send()
+            }
+        }
+    }
+
     /// A new explanation can arrive without a phase transition. Suppress repeated
     /// reports of the same condition, including for views observing this store.
     var locationNotice: LocationNotice? {

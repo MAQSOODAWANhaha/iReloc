@@ -1,8 +1,61 @@
 import Combine
+import Foundation
 import XCTest
 @testable import iReloc
 
 final class LiveSessionTelemetryStoreTests: XCTestCase {
+    @MainActor
+    func testFixedPositionUpdatesRefreshOnlyTelemetryUntilStatusChanges() async {
+        let store = LiveSessionTelemetryStore()
+        store.fixedDisplayState = .confirmed
+        var controlUpdates = 0
+        var liveUpdates = 0
+        store.onControlsWillChange = { controlUpdates += 1 }
+        let observation = store.objectWillChange.sink { liveUpdates += 1 }
+        defer { observation.cancel() }
+
+        for tick in 1...3 {
+            let sample = FixedMeasuredSummary(
+                distanceMeters: 0.03, horizontalAccuracyMeters: 5,
+                lastUpdatedAt: Date(timeIntervalSince1970: Double(tick)),
+                isHistorical: false, deviationStreak: 0, verticalRisk: false
+            )
+            store.measuredSummary = sample
+            store.measuredSummary = sample
+            store.fixedDisplayState = .confirmed
+        }
+        XCTAssertEqual(store.measuredSummary?.lastUpdatedAt, Date(timeIntervalSince1970: 3))
+        XCTAssertEqual(controlUpdates, 0)
+        XCTAssertEqual(liveUpdates, 3)
+
+        store.fixedDisplayState = .awaitingUpdate
+        XCTAssertEqual(controlUpdates, 1)
+        XCTAssertEqual(liveUpdates, 4)
+    }
+
+    @MainActor
+    func testFixedProgressChangesNotifyControlsOnceEvenWithinTheSamePhase() async {
+        let store = LiveSessionTelemetryStore()
+        store.injectionPhase = .recovering
+        store.fixedDisplayState = .awaitingUpdate
+        var controlUpdates = 0
+        var liveUpdates = 0
+        store.onControlsWillChange = { controlUpdates += 1 }
+        let observation = store.objectWillChange.sink { liveUpdates += 1 }
+        defer { observation.cancel() }
+
+        let steps: [FixedLocationProgress] = [.connecting, .reconnecting, .waitingSubscription, .waitingForSecond, .awaitingDwell]
+        for step in steps {
+            store.fixedProgress = step
+            store.fixedProgress = step
+        }
+        store.fixedProgress = nil
+        XCTAssertEqual(controlUpdates, steps.count + 1)
+        XCTAssertEqual(liveUpdates, controlUpdates)
+        XCTAssertEqual(store.fixedDisplayState, .awaitingUpdate)
+        XCTAssertFalse(store.isAccessoryLocationConfirmed)
+    }
+
     @MainActor
     func testLocationNoticePublishesOnlyChangesWithinAPhase() async {
         let store = LiveSessionTelemetryStore()

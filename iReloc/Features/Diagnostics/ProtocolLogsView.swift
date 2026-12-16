@@ -42,35 +42,13 @@ struct ProtocolLogsView: View {
         return f
     }()
 
-    // Keep session milestones and recovery events visible without per-packet traffic.
-    private static let diagnosticEventNames: Set<String> = [
-        "session_started", "session_stop_requested", "session_ended", "target_changed", "app_background", "app_foreground",
-        "network_changed", "network_offline_lock_boost", "location_sample", "location_error",
-        "location_batch_source_changed", "location_batch_device_observed", "authorization_changed",
-        "location_quality_degraded", "location_quality_recovered",
-        "reduced_accuracy_detected", "accessory_location_confirmed", "accessory_lock_lost",
-        "accessory_screening_blocked", "real_location_recovery_started", "real_location_restored", "real_location_recovery_ended",
-        "refresh_required", "refresh_started", "refresh_countdown_started", "subscription_resumed",
-        "settings_url_opened", "manual_retry",
-        "keepalive_prepared", "keepalive_location_activated",
-        "post_refresh_wake_subscription", "post_refresh_soft_reconnect", "auto_lock_nudge",
-        "auto_subscription_pulse", "auto_subscription_reconnect", "auto_subscription_recovery_after_stop",
-        "keepalive_refreshed", "keepalive_location_stalled_nudged", "keepalive_location_restarted",
-        "keepalive_location_pulsed", "keepalive_location_nudged", "location_stall_recovery",
-        "keepalive_location_resumed_after_pause", "trajectory_lock_released", "joystick_lock_released",
-        "trajectory_held_for_relock", "joystick_held_for_relock", "virtual_accessory_reconnecting",
-        "virtual_accessory_error", "virtual_accessory_input_rejected", "virtual_accessory_output_failed",
-        "virtual_accessory_closed", "virtual_accessory_cleanup_error", "iap2_link_reset_sent", "link_ready", "identification_accepted",
-        "authentication_succeeded", "location_requested", "location_stopped", "finished", "stopped", "error"
-    ]
-
     private var filteredEvents: [ProtocolEvent] {
         let base: [ProtocolEvent]
         switch categoryFilter {
         case .all:
             base = logStore.events
         case .diagnostics:
-            base = logStore.events.filter { $0.isError || Self.diagnosticEventNames.contains($0.name) }
+            base = logStore.events.filter { $0.isError || ProtocolLogStore.diagnosticEventNames.contains($0.name) }
         case .nmea:
             base = logStore.events.filter {
                 $0.name.localizedCaseInsensitiveContains("location")
@@ -169,7 +147,9 @@ struct ProtocolLogsView: View {
                 .font(.caption)
                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 if logStore.droppedEvents > 0 {
-                    Text(L10n.format("logs.dropped", logStore.droppedEvents))
+                    let total = L10n.format("logs.dropped", logStore.droppedEvents)
+                    let channels = L10n.format("logs.dropped_channels", logStore.droppedDiagnosticEvents, logStore.droppedTransportEvents)
+                    Text(total + " · " + channels)
                         .font(.caption2)
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 }
@@ -478,6 +458,12 @@ private struct ProtocolTelemetryDashboardView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         if let target = fixedTarget { targetMetric(target) }
+                        if running, !permissionBlocked, let summary = telemetryStore.measuredSummary,
+                           summary.isHistorical, let age = summary.elapsedSeconds(at: Date()) {
+                            Text(L10n.format("map.fixed.awaiting_update.historical_detail", summary.formattedDistance, age))
+                                .font(.caption)
+                                .foregroundStyle(iRelocTheme.onSurfaceVariant)
+                        }
                         Text(L10n.tr(running || monitor.isMonitoring ? "logs.telemetry.waiting" : "logs.telemetry.hint"))
                             .font(.caption)
                             .foregroundStyle(iRelocTheme.onSurfaceVariant)
@@ -513,7 +499,7 @@ private struct ProtocolTelemetryDashboardView: View {
 
     private func reading(_ fix: LiveLocationTelemetry, age: TimeInterval) -> some View {
         let validAge = age.isFinite && age >= 0
-        let expiry = telemetryStore.snapshot.isRunning ? viewModel.locationSilenceLimit : LocationFixAssessment.maximumAge
+        let expiry = telemetryStore.snapshot.isRunning ? viewModel.locationAwaitingUpdateThreshold : LocationFixAssessment.maximumAge
         let stale = !validAge || age >= expiry
         let ageLabel = validAge
             ? L10n.format(stale ? "logs.telemetry.stale_age" : "logs.telemetry.age", age.rounded(.down))

@@ -9,20 +9,31 @@ enum ProtocolLogExport {
         text(for: [event])
     }
 
-    static func text(for events: [ProtocolEvent], droppedEvents: Int = 0) -> String {
+    static func text(
+        for events: [ProtocolEvent],
+        droppedDiagnosticEvents: Int = 0,
+        droppedTransportEvents: Int = 0
+    ) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return events.enumerated().map { index, event in
-            let line = json(for: event, droppedEvents: index == 0 ? droppedEvents : 0)
+            let line = json(for: event,
+                            diagnosticsDropped: index == 0 ? droppedDiagnosticEvents : 0,
+                            transportDropped: index == 0 ? droppedTransportEvents : 0)
             return "[\(formatter.string(from: event.timestamp))] \(line)"
         }.joined(separator: "\n")
     }
 
-    private static func json(for event: ProtocolEvent, droppedEvents: Int) -> String {
+    private static func json(for event: ProtocolEvent, diagnosticsDropped: Int, transportDropped: Int) -> String {
         let name = knownEvents.contains(event.name) ? event.name : "unknown"
         var output: [String: Any] = ["event": name]
-        if droppedEvents > 0 { output["dropped_events"] = droppedEvents }
+        // All drop counts come from the store. Raw event details cannot supply or override them.
+        if diagnosticsDropped > 0 || transportDropped > 0 {
+            output["dropped_events"] = diagnosticsDropped + transportDropped
+            output["dropped_diagnostic_events"] = diagnosticsDropped
+            output["dropped_protocol_events"] = transportDropped
+        }
         if let sessionID = event.sessionID { output["session_id"] = sessionID.uuidString }
         if event.isError { output["is_error"] = true }
 
@@ -49,8 +60,9 @@ enum ProtocolLogExport {
         "session_started", "session_stop_requested", "session_ended", "network_changed", "location_sample", "location_error",
         "location_batch_source_changed", "location_batch_device_observed", "authorization_changed",
         "location_quality_degraded", "location_quality_recovered", "location_stall_recovery",
+        "location_update_silent", "location_observation_advisory",
         "refresh_required", "refresh_started", "refresh_countdown_started", "subscription_resumed",
-        "manual_retry", "target_changed",
+        "manual_retry", "manual_retry_blocked", "target_changed",
         "network_offline_lock_boost", "real_location_recovery_started", "real_location_restored", "real_location_recovery_ended",
         "auto_subscription_pulse", "auto_subscription_reconnect", "auto_subscription_recovery_after_stop",
         "auto_lock_nudge", "reduced_accuracy_detected", "accessory_location_confirmed",
@@ -89,8 +101,8 @@ enum ProtocolLogExport {
         "location_quality_degraded", "location_quality_recovered"
     ]
     static let evidenceEvents = accuracyEvents.union([
-        "refresh_required", "network_changed", "manual_retry", "session_ended", "session_stop_requested",
-        "location_stall_recovery", "keepalive_location_pulsed"
+        "refresh_required", "network_changed", "manual_retry", "manual_retry_blocked", "session_ended", "session_stop_requested",
+        "location_stall_recovery", "keepalive_location_pulsed", "location_update_silent", "location_observation_advisory"
     ])
     private static let evidenceChoices: [String: Set<String>] = [
         "position_status": ["unknown", "uncertain", "near_target", "checking_deviation", "outside_target"],
@@ -99,10 +111,15 @@ enum ProtocolLogExport {
         "last_fix_source": ["unknown", "simulated", "accessory", "non_accessory"],
         "baseline_relation": ["unknown", "near", "far"],
         "movement_band": ["unknown", "stationary", "local", "large"],
-        "notice": Set(LocationNotice.allCases.map(\.rawValue))
+        "notice": Set(LocationNotice.allCases.map(\.rawValue)),
+        "display_state": Set(FixedLocationDisplayState.allCases.map(\.rawValue)),
+        "candidate_reset_reason": ["expired", "disqualified", "cadence_changed", "reconnecting", "interrupted", "confirmed", "target_changed"],
+        "reference_status": ["valid", "expired", "unavailable"]
     ]
     private static let evidenceNumbers: Set<String> = [
-        "last_fix_distance_m", "last_fix_accuracy_m", "last_fix_age_s", "device_streak", "outside_streak"
+        "last_fix_distance_m", "last_fix_accuracy_m", "last_fix_age_s", "device_streak", "outside_streak",
+        "observed_interval_s", "pairing_window_s", "awaiting_update_s", "stall_threshold_s",
+        "valid_sample_count", "required_fixes", "candidate_remaining_s", "dwell_remaining_s", "last_historical_match_s"
     ]
 
     private static let networks: Set<String> = [
@@ -133,23 +150,31 @@ enum ProtocolLogExport {
         "no_subscription", "awaiting_ack", "stale_fix", "unknown_source",
         "non_accessory", "outside_target", "quality_degraded", "low_accuracy"
     ]
+    private static let refreshReasons: Set<String> = [
+        "subscription_timeout", "confirmation_timeout", "quality_degraded", "post_refresh_timeout", "recovery_timeout"
+    ]
+    private static let retryBlockedReasons: Set<String> = [
+        "already_confirmed", "reconnecting", "awaiting_second_fix", "awaiting_dwell", "guide_active", "cooldown"
+    ]
     private static let reasons: [String: Set<String>] = [
         "virtual_accessory_reconnecting": reconnectReasons,
         "iap2_link_reset_sent": reconnectReasons,
         "stopped": ["user_cancelled"],
         "accessory_lock_lost": fixReasons.union([
             "dead_reckoning_screening_block", "coordinate_drift", "callback_timeout",
-            "authorization_lost", "reconnecting", "subscription_stopped", "subscription_withdrawn",
-            "clock_changed", "fix_timeout", "quality_timeout"
+            "authorization_lost", "authorization_regained", "reconnecting", "subscription_stopped", "subscription_withdrawn",
+            "clock_changed", "fix_timeout", "quality_timeout", "deviation", "interrupted"
         ]),
-        "location_quality_degraded": fixReasons.union(["callback_timeout", "fix_timeout", "quality_timeout"]),
+        "location_quality_degraded": fixReasons.union([
+            "callback_timeout", "fix_timeout", "quality_timeout", "deviation", "interrupted"
+        ]),
         "location_stall_recovery": ["requested", "no_sample"],
         "session_stop_requested": ["user_stop", "switch"],
         "session_ended": ["user_stop", "switch", "completed", "error"],
-        "refresh_required": [
-            "subscription_timeout", "confirmation_timeout", "quality_degraded", "post_refresh_timeout", "recovery_timeout"
-        ],
-        "location_sample": fixReasons.union(["matched", "awaiting_stability"])
+        "refresh_required": refreshReasons,
+        "location_observation_advisory": refreshReasons,
+        "location_update_silent": ["callback_timeout", "fix_timeout", "quality_timeout"],
+        "location_sample": fixReasons.union(["matched", "awaiting_stability", "awaiting_dwell"])
     ]
 
     private static func safeValue(_ value: Any, for key: String, event: String) -> Any? {
@@ -164,6 +189,15 @@ enum ProtocolLogExport {
             }
             if key == "advice", event == "refresh_required", let advice = value as? String,
                ["observe", "check"].contains(advice) { return advice }
+            if key == "advice", event == "location_observation_advisory", value as? String == "observe" {
+                return "observe"
+            }
+            if key == "retry_blocked_reason", event == "manual_retry_blocked",
+               let text = value as? String, retryBlockedReasons.contains(text) { return text }
+        }
+        if key == "reference_source", event == "session_started" || event == "target_changed",
+           let source = value as? String, ["live", "cached", "none"].contains(source) {
+            return source
         }
         if key == "recovery_result", let text = value as? String,
            let result = LocationSessionDiagnostics.RecoveryResult(rawValue: text) {
@@ -185,7 +219,13 @@ enum ProtocolLogExport {
             return number
         }
         if (diagnostic && key == "has_lock") || (event == "location_sample" && key == "backfilled")
-            || (evidenceEvents.contains(event) && (key == "awaiting_second_fix" || key == "candidate_expired")) {
+            || (event == "keepalive_location_activated" && key == "forced_restart")
+            || (event == "subscription_resumed" && key == "listener_active")
+            || (evidenceEvents.contains(event) && (
+                key == "awaiting_second_fix" || key == "candidate_expired"
+                || key == "vertical_risk" || key == "has_historical_confirmation"
+                || key == "awaiting_recovery_dwell" || key == "requires_strict_reconfirmation"
+            )) {
             guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
             return number.boolValue
         }

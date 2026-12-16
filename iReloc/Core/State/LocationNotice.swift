@@ -1,3 +1,5 @@
+import Foundation
+
 /// Explanation for a fixed target. This never grants or releases a movement lock.
 enum LocationNotice: String, Equatable, Sendable, CaseIterable {
     case waitingForSecond = "waiting_for_second"
@@ -12,4 +14,45 @@ enum LocationNotice: String, Equatable, Sendable, CaseIterable {
     case checkingDeviation = "checking_deviation"
 
     var isQualityWarning: Bool { self == .lowAccuracy || self == .verticalTrend }
+}
+
+/// Unified 9-state user-facing status model for fixed-target mode.
+enum FixedLocationDisplayState: String, Equatable, Sendable, CaseIterable {
+    case confirmed = "confirmed"
+    case horizontalMatchVerticalRisk = "horizontal_match_vertical_risk"
+    case waitingInitialConfirmation = "waiting_initial_confirmation"
+    case awaitingUpdate = "awaiting_update"
+    case qualityInsufficient = "quality_insufficient"
+    case reviewingDeviation = "reviewing_deviation"
+    case sustainedDeviation = "sustained_deviation"
+    case suspectedSnapback = "suspected_snapback"
+    case serviceFault = "service_fault"
+
+    var isConfirmedHorizontally: Bool {
+        self == .confirmed || self == .horizontalMatchVerticalRisk
+    }
+
+    var isDeviationAlert: Bool {
+        self == .sustainedDeviation || self == .suspectedSnapback
+    }
+
+    var isActionableProblem: Bool {
+        self == .sustainedDeviation || self == .suspectedSnapback || self == .serviceFault
+    }
+}
+
+/// Temporary work that takes precedence over the last fixed-position result.
+/// While it is in flight the map shows progress without offering another retry.
+enum FixedLocationProgress: String, Sendable {
+    case connecting, reconnecting, waitingSubscription, waitingForSecond, awaitingDwell
+}
+
+/// Snapshot of system-reported measurement vs target for fixed-target UI.
+struct FixedMeasuredSummary: Equatable, Sendable {
+    let distanceMeters: Double?
+    let horizontalAccuracyMeters: Double?
+    let lastUpdatedAt: Date?
+    let isHistorical: Bool
+    let deviationStreak: Int
+    let verticalRisk: Bool
 }

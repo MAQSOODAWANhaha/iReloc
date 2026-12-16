@@ -33,56 +33,76 @@ final class LocationEvidenceTests: XCTestCase {
         let away = fix(distance: 10_000, accessory: false)
         _ = log.observe(away, state: .degraded, location: reading(1, device: true), now: 1)
         log.recordIgnoredSample(.duplicate, now: 9)
-        // The sample timestamps are only 9 seconds apart, but the callback gap is 10.
+        // A 10s slow delivery remains within the 60s fixed deviation continuity limit,
+        // while a >= 60s gap between accepted deliveries must reset the streak.
         _ = log.observe(fix(distance: 10_000, accessory: false, age: 1), state: .recovering,
                         location: reading(10, device: true), now: 11)
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 11), .checkingDeviation)
-        log.recordIgnoredSample(.stale, now: 11.5)
-        _ = log.observe(away, state: .recovering, location: reading(12, device: true), now: 12)
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 12), .checkingDeviation)
+        XCTAssertEqual(log.notice(silenceLimit: 20, now: 11), .outsideTarget)
+        log.recordIgnoredSample(.duplicate, now: 69)
+        _ = log.observe(fix(distance: 10_000, accessory: false, age: 1), state: .recovering,
+                        location: reading(70, device: true), now: 71)
+        XCTAssertEqual(log.notice(silenceLimit: 20, now: 71), .checkingDeviation)
+        log.recordIgnoredSample(.stale, now: 71.5)
+        _ = log.observe(away, state: .recovering, location: reading(72, device: true), now: 72)
+        XCTAssertEqual(log.notice(silenceLimit: 20, now: 72), .checkingDeviation)
+        _ = log.observe(away, state: .recovering, location: reading(73, device: true), now: 73)
+        XCTAssertEqual(log.notice(silenceLimit: 20, now: 73), .outsideTarget)
     }
 
-    func testQualityWarningReleasesAtOneSecondWithNoFurtherCallback() throws {
+    func testQualityWarningCannotCreateOrHideAnUnrelatedCandidate() {
         for warning in [fix(accuracy: 200), fix(frozen: true)] {
             var log = LocationSessionDiagnostics()
+            var filter = LocationConfirmationFilter(fixed: true)
             log.start(UUID(), now: 0, fixed: true)
-            _ = log.observe(warning, state: .recovering, location: reading(0), now: 0)
-            _ = log.observe(fix(), state: .recovering, location: reading(0.5), now: 0.5)
-            XCTAssertTrue(log.notice(silenceLimit: 10, now: 0.5)?.isQualityWarning == true)
-            XCTAssertEqual(log.nextEvidenceExpiry(silenceLimit: 10, now: 0.5), 0.5)
-            XCTAssertEqual(log.notice(silenceLimit: 10, now: 1), .waitingForSecond)
-            XCTAssertEqual(try XCTUnwrap(log.nextEvidenceExpiry(silenceLimit: 10, now: 1)), 9.49, accuracy: 0.001)
+            filter.evaluate(warning, at: time(0))
+            _ = log.observe(warning, state: filter.state, location: reading(0), now: 0,
+                            decision: filter.decision(at: time(0)))
+            filter.evaluate(fix(), at: time(0.5))
+            let d = filter.decision(at: time(0.5))
+            _ = log.observe(fix(), state: d.state, location: reading(0.5), now: 0.5, decision: d)
+            let notice = log.notice(silenceLimit: filter.silenceLimit, now: 0.5, decision: d)
+            if warning.lowAccuracy {
+                XCTAssertEqual(notice, .waitingForSecond)
+                XCTAssertEqual(d.validSampleCount, 1)
+            } else {
+                XCTAssertNil(notice)
+                XCTAssertEqual(d.state, .confirmed)
+                XCTAssertFalse(d.verticalRiskActive)
+            }
         }
     }
 
     func testDwellSamplesDoNotMoveTheFirstCandidateDeadline() throws {
-        var log = LocationSessionDiagnostics()
-        var filter = LocationConfirmationFilter()
-        log.start(UUID(), now: 0, fixed: true)
+        var filter = LocationConfirmationFilter(fixed: true)
         filter.evaluate(fix(), at: time(-2))
         filter.evaluate(fix(), at: time(-1))
-        filter.interrupt()
-        for (t, sample) in [(1.9, fix(accuracy: 200)), (2.0, fix(age: 0.3)), (2.8, fix(age: 0.2))] {
-            let arrival = t + sample.age
-            filter.evaluate(sample, at: time(t))
-            _ = log.observe(sample, state: filter.state, location: reading(t),
-                            candidateAge: filter.candidateAge(at: time(arrival)), now: arrival)
-        }
+        filter.interrupt(kind: .deviationOrNonAccessory)
+        filter.evaluate(fix(accuracy: 200), at: time(1.9))
+        filter.evaluate(fix(age: 0.3), at: time(2))
+        filter.evaluate(fix(), at: time(2.8))
+        let during = filter.decision(at: time(2.85))
+        XCTAssertTrue(during.awaitingRecoveryDwell)
+        XCTAssertFalse(during.awaitingSecondFix)
+        XCTAssertEqual(during.validSampleCount, 2)
+        XCTAssertEqual(try XCTUnwrap(during.dwellRemainingSeconds), 0.05, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(filter.checkFreshness(at: time(2.85))), 0.05, accuracy: 0.001)
+        _ = filter.checkFreshness(at: time(3))
+        let after = filter.decision(at: time(3))
+        XCTAssertFalse(after.awaitingRecoveryDwell)
+        XCTAssertTrue(after.awaitingSecondFix)
+        XCTAssertEqual(after.validSampleCount, 1)
         XCTAssertEqual(filter.state, .recovering)
-        XCTAssertEqual(filter.candidateGraceRemaining(at: time(8)), 4, accuracy: 0.001)
-        XCTAssertEqual(try XCTUnwrap(log.nextEvidenceExpiry(silenceLimit: 10, now: 8)), 4, accuracy: 0.001)
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 11.9), .waitingForSecond)
-        let expired = log.evidenceFields(silenceLimit: 10, now: 12.1)
-        XCTAssertEqual(expired["awaiting_second_fix"] as? Bool, false)
-        XCTAssertEqual(expired["candidate_expired"] as? Bool, true)
-        XCTAssertEqual(expired["callback_status"] as? String, "recent")
-        XCTAssertEqual(expired["last_fix_age_s"] as? Double, 9.3)
-        XCTAssertNil(log.notice(silenceLimit: 10, now: 12.1))
-        filter.evaluate(fix(age: 0), at: time(12.1))
-        _ = log.observe(fix(age: 0), state: filter.state, location: reading(12.1),
-                        candidateAge: filter.candidateAge(at: time(12.1)), now: 12.1)
+        XCTAssertEqual(filter.candidateGraceRemaining(at: time(8)), 19, accuracy: 0.001)
+        _ = filter.checkFreshness(at: time(27))
+        let expired = filter.decision(at: time(27))
+        XCTAssertTrue(expired.candidateExpired)
+        XCTAssertFalse(expired.awaitingRecoveryDwell)
+        XCTAssertEqual(expired.validSampleCount, 0)
+        filter.evaluate(fix(), at: time(27.1))
         XCTAssertEqual(filter.state, .recovering)
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 12.1), .waitingForSecond)
+        XCTAssertTrue(filter.decision(at: time(27.1)).awaitingSecondFix)
+        filter.evaluate(fix(), at: time(28.1))
+        XCTAssertEqual(filter.state, .confirmed)
     }
 
     func testCadenceChangeDropsThePendingNoticeButRetainsTheLastReading() {
@@ -91,37 +111,34 @@ final class LocationEvidenceTests: XCTestCase {
         log.start(UUID(), now: 0, fixed: true)
         filter.evaluate(fix(), at: time(0))
         _ = log.observe(fix(), state: filter.state, location: reading(0), now: 0)
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 1), .waitingForSecond)
+        XCTAssertEqual(log.notice(silenceLimit: filter.silenceLimit, now: 1, decision: filter.decision(at: time(1))), .waitingForSecond)
         filter.setSubscriptionInterval(10)
-        log.discardCandidate(silenceLimit: filter.silenceLimit, now: 1)
-        let fields = log.evidenceFields(silenceLimit: filter.silenceLimit, now: 1)
+        let fields = log.evidenceFields(silenceLimit: filter.silenceLimit, now: 1, decision: filter.decision(at: time(1)))
         XCTAssertEqual(fields["awaiting_second_fix"] as? Bool, false)
         XCTAssertEqual(fields["last_fix_distance_m"] as? Double, 0.12)
         XCTAssertNil(log.notice(silenceLimit: filter.silenceLimit, now: 1))
         filter.evaluate(fix(), at: time(2))
         _ = log.observe(fix(), state: filter.state, location: reading(2), now: 2)
         XCTAssertEqual(filter.state, .pending)
-        XCTAssertEqual(log.notice(silenceLimit: filter.silenceLimit, now: 2), .waitingForSecond)
+        XCTAssertEqual(log.notice(silenceLimit: filter.silenceLimit, now: 2, decision: filter.decision(at: time(2))), .waitingForSecond)
     }
 
-    func testLockExpiryDiscardsRecentCandidateAfterNoiseButKeepsExpiredEvidence() {
-        var log = LocationSessionDiagnostics()
-        var filter = LocationConfirmationFilter()
-        log.start(UUID(), now: 0, fixed: true)
+    func testSingleMatchInDwellDoesNotRenewFixedLockOrCreateAPair() {
+        var filter = LocationConfirmationFilter(fixed: true)
         for (t, sample) in [(-1.0, fix()), (0, fix()), (23.5, fix(accuracy: 200)), (24, fix())] {
             _ = filter.checkFreshness(at: time(t))
             filter.evaluate(sample, at: time(t))
-            _ = log.observe(sample, state: filter.state, location: reading(t), now: t)
         }
+        let during = filter.decision(at: time(24))
+        XCTAssertTrue(during.awaitingRecoveryDwell)
+        XCTAssertFalse(during.awaitingSecondFix)
+        XCTAssertNil(during.candidateRemainingSeconds)
+        XCTAssertEqual(filter.checkFreshness(at: time(25)), 20)
         XCTAssertEqual(filter.state, .degraded)
-        XCTAssertNil(filter.checkFreshness(at: time(25)))
+        XCTAssertFalse(filter.decision(at: time(25)).awaitingRecoveryDwell)
+        XCTAssertNil(filter.checkFreshness(at: time(45)))
         XCTAssertEqual(filter.state, .recovering)
-        var expired = log
-        log.discardCandidate(silenceLimit: 10, now: 25)
-        XCTAssertNil(log.notice(silenceLimit: 10, now: 25))
-        XCTAssertEqual(log.evidenceFields(silenceLimit: 10, now: 25)["awaiting_second_fix"] as? Bool, false)
-        expired.discardCandidate(silenceLimit: 10, now: 35)
-        XCTAssertEqual(expired.evidenceFields(silenceLimit: 10, now: 35)["candidate_expired"] as? Bool, true)
+        XCTAssertEqual(filter.decision(at: time(45)).validSampleCount, 0)
     }
 
     func testOnlyTheTransitionToNearBaselineBypassesOrdinarySampling() {
@@ -144,22 +161,24 @@ final class LocationEvidenceTests: XCTestCase {
     }
 
     func testFixedRefreshWaitsForSecondFixThroughTheMatchingWindow() {
-        var filter = LocationConfirmationFilter()
+        var filter = LocationConfirmationFilter(fixed: true)
         filter.evaluate(fix(), at: time(-2))
         filter.evaluate(fix(), at: time(-1))
-        filter.interrupt()
-        // Build 10 prompted 29 ms before the second good callback, 6.021 s after the first.
+        filter.interrupt(kind: .deviationOrNonAccessory)
+        // Strict reconfirmation after deviation uses the fixed pairing window (>= 25s).
         filter.evaluate(fix(), at: time(2))
         XCTAssertEqual(filter.state, .recovering)
-        XCTAssertEqual(filter.candidateGraceRemaining(at: time(7.992)), 4.008, accuracy: 0.001)
-        XCTAssertEqual(filter.candidateGraceRemaining(at: time(12)), 0)
+        let window = filter.candidatePairingWindow
+        XCTAssertGreaterThanOrEqual(window, 25)
+        XCTAssertEqual(filter.candidateGraceRemaining(at: time(10)), window - 8, accuracy: 0.001)
+        XCTAssertEqual(filter.candidateGraceRemaining(at: time(2 + window)), 0)
         XCTAssertEqual(filter.candidateGraceRemaining(at: time(1)), 0)
         var invalidated = filter
         invalidated.evaluate(fix(ack: false), at: time(7))
         XCTAssertEqual(invalidated.candidateGraceRemaining(at: time(8)), 0)
-        filter.evaluate(fix(), at: time(8.021))
+        filter.evaluate(fix(), at: time(18))
         XCTAssertEqual(filter.state, .confirmed)
-        XCTAssertEqual(filter.candidateGraceRemaining(at: time(9)), 0)
+        XCTAssertEqual(filter.candidateGraceRemaining(at: time(19)), 0)
     }
 
     func testFixedGraceDoesNotChangeMotionTimingOrExtendExpiredCandidates() {
@@ -167,30 +186,32 @@ final class LocationEvidenceTests: XCTestCase {
         motion.evaluate(fix(fixed: false), at: time(2))
         XCTAssertEqual(motion.candidateGraceRemaining(at: time(5)), 0)
         for step in [1.0, 10, 25] {
-            var filter = LocationConfirmationFilter(expectedInterval: step)
+            var filter = LocationConfirmationFilter(expectedInterval: step, fixed: true)
             filter.evaluate(fix(), at: time(1))
             filter.evaluate(fix(), at: time(1))
             XCTAssertEqual(filter.state, .pending)
-            XCTAssertEqual(filter.candidateGraceRemaining(at: time(3)), filter.silenceLimit - 2)
-            XCTAssertEqual(filter.candidateGraceRemaining(at: time(1 + filter.silenceLimit)), 0)
-            filter.evaluate(fix(), at: time(1 + filter.silenceLimit))
+            let pairingWindow = filter.candidatePairingWindow
+            XCTAssertGreaterThanOrEqual(pairingWindow, 25)
+            XCTAssertEqual(filter.candidateGraceRemaining(at: time(3)), pairingWindow - 2, accuracy: 0.001)
+            XCTAssertEqual(filter.candidateGraceRemaining(at: time(1 + pairingWindow)), 0)
+            filter.evaluate(fix(), at: time(1 + pairingWindow))
             XCTAssertEqual(filter.state, .pending)
-            filter.interrupt()
-            XCTAssertEqual(filter.candidateGraceRemaining(at: time(2 + filter.silenceLimit)), 0)
+            filter.interrupt(kind: .targetChanged)
+            XCTAssertEqual(filter.candidateGraceRemaining(at: time(2 + pairingWindow)), 0)
         }
     }
 
     func testFixedCandidateAfterNoiseCanDelayPromptWithoutRelaxingConfirmation() {
-        var filter = LocationConfirmationFilter()
+        var filter = LocationConfirmationFilter(fixed: true)
         filter.evaluate(fix(), at: time(-2))
         filter.evaluate(fix(), at: time(-1))
-        filter.interrupt()
+        filter.interrupt(kind: .deviationOrNonAccessory)
         filter.evaluate(fix(accuracy: 200), at: time(1.9))
         filter.evaluate(fix(), at: time(2))
         filter.evaluate(fix(), at: time(2.1))
         XCTAssertEqual(filter.state, .recovering)
-        XCTAssertEqual(filter.candidateGraceRemaining(at: time(8)), 4)
-        filter.evaluate(fix(), at: time(8.1))
+        XCTAssertEqual(filter.candidateGraceRemaining(at: time(8)), filter.candidatePairingWindow - 6, accuracy: 0.001)
+        filter.evaluate(fix(), at: time(18))
         XCTAssertEqual(filter.state, .confirmed)
     }
 
@@ -205,7 +226,9 @@ final class LocationEvidenceTests: XCTestCase {
             log.recordIgnoredSample(.duplicate, now: Double(i))
             XCTAssertEqual(log.takeStallRecovery(foreground: true, currentSubscription: true, now: Double(i)), i == 58)
         }
-        let first = log.observe(fix(), state: .recovering, now: 59)
+        var filter = LocationConfirmationFilter(fixed: true)
+        filter.evaluate(fix(), at: time(59))
+        let first = log.observe(fix(), state: filter.state, now: 59, decision: filter.decision(at: time(59)))
         XCTAssertEqual(first?["after_stall_request_s"] as? Double, 1)
         XCTAssertEqual(first?["reason"] as? String, "awaiting_stability")
         XCTAssertEqual(first?["confirmed"] as? Bool, false)
@@ -220,15 +243,15 @@ final class LocationEvidenceTests: XCTestCase {
         log.start(UUID(), now: 0, fixed: true)
         _ = log.observe(fix(), state: .confirmed, location: reading(1), now: 1)
         let warning = fix(distance: 0.05, accuracy: 4.65, frozen: true)
-        _ = log.observe(warning, state: .recovering, location: reading(30), now: 30)
-        let current = log.evidenceFields(silenceLimit: 10, now: 31)
+        _ = log.observe(warning, state: .confirmed, location: reading(30), now: 30)
+        let current = log.evidenceFields(silenceLimit: 20, now: 31)
         XCTAssertEqual(current["position_status"] as? String, "near_target")
         XCTAssertEqual(current["quality_status"] as? String, "vertical_trend")
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 31), .verticalTrend)
-        let expired = log.evidenceFields(silenceLimit: 10, now: 55)
+        XCTAssertEqual(log.notice(silenceLimit: 20, now: 31), .verticalTrend)
+        let expired = log.evidenceFields(silenceLimit: 20, now: 60)
         XCTAssertEqual(expired["position_status"] as? String, "unknown")
         XCTAssertEqual(expired["last_fix_distance_m"] as? Double, 0.05)
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 55), .noUpdates)
+        XCTAssertEqual(log.notice(silenceLimit: 20, now: 60), .noUpdates)
     }
 
     func testReconnectRestartsOnlyTheUnusedWaitingPeriodAndNeverCarriesEvidence() {
@@ -284,9 +307,11 @@ final class LocationEvidenceTests: XCTestCase {
         XCTAssertEqual(log.notice(silenceLimit: 10, now: 11), .noUpdates)
         XCTAssertNil(log.nextEvidenceExpiry(silenceLimit: 10, now: 11))
 
-        _ = log.observe(fix(), state: .degraded, location: reading(15), now: 15)
+        var filter = LocationConfirmationFilter(fixed: true)
+        filter.evaluate(fix(), at: time(15))
+        _ = log.observe(fix(), state: filter.state, location: reading(15), now: 15, decision: filter.decision(at: time(15)))
         log.recordIgnoredSample(.duplicate, now: 20)
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 20), .waitingForSecond)
+        XCTAssertEqual(log.notice(silenceLimit: 10, now: 20, decision: filter.decision(at: time(20))), .waitingForSecond)
         XCTAssertEqual(try XCTUnwrap(log.nextEvidenceExpiry(silenceLimit: 10, now: 20)), 4.99, accuracy: 0.001)
         XCTAssertEqual(log.notice(silenceLimit: 10, now: 25), .unusable)
         XCTAssertEqual(log.nextEvidenceExpiry(silenceLimit: 10, now: 25), 5)
@@ -420,9 +445,10 @@ final class LocationEvidenceTests: XCTestCase {
 
     private func fix(distance: Double = 0.12, accuracy: Double = 4, accessory: Bool? = true,
                      frozen: Bool = false, fixed: Bool = true, simulated: Bool = false,
-                     age: Double = 0.01, ack: Bool = true, subscribed: Bool = true) -> LocationFixAssessment {
+                     age: Double = 0.01, ack: Bool = true, subscribed: Bool = true,
+                     range: LocationTargetRange = .far) -> LocationFixAssessment {
         LocationFixAssessment(
-            range: .far, accessory: accessory, simulated: simulated, horizontal: accuracy,
+            range: range, accessory: accessory, simulated: simulated, horizontal: accuracy,
             vertical: frozen ? 21.01 : 9.5, age: age, distance: distance, tolerance: 80,
             increases: frozen ? 11 : 0, subscribed: subscribed, hasAcknowledgement: ack,
             frozen: frozen, fixed: fixed
@@ -430,22 +456,28 @@ final class LocationEvidenceTests: XCTestCase {
     }
 
     func testFixedVerticalUncertaintyDoesNotGrantOrImmediatelyRevokeConfirmation() {
-        var filter = LocationConfirmationFilter()
+        var filter = LocationConfirmationFilter(fixed: true)
+        // First fix with vertical frozen flag still starts pairing for initial distant confirmation.
         filter.evaluate(fix(frozen: true), at: time(0))
         XCTAssertEqual(filter.state, .pending)
+        XCTAssertTrue(filter.decision(at: time(0)).verticalRiskActive)
         filter.evaluate(fix(), at: time(1))
-        filter.evaluate(fix(), at: time(2))
         XCTAssertEqual(filter.state, .confirmed)
-        var motion = filter
+        XCTAssertTrue(filter.decision(at: time(1)).protocolLock)
+
+        // Motion mode (fixed: false) MUST still reject frozen vertical readings immediately.
+        var motion = LocationConfirmationFilter(fixed: false)
+        motion.evaluate(fix(fixed: false), at: time(1))
+        motion.evaluate(fix(fixed: false), at: time(2))
+        XCTAssertEqual(motion.state, .confirmed)
         motion.evaluate(fix(frozen: true, fixed: false), at: time(3))
         XCTAssertEqual(motion.state, .recovering)
+
+        // Fixed mode continues holding horizontal confirmation while monitoring vertical risk separately.
         for t in 3...8 { filter.evaluate(fix(frozen: true), at: time(Double(t))) }
-        XCTAssertEqual(filter.state, .degraded)
-        XCTAssertNil(filter.checkFreshness(at: time(27)))
-        XCTAssertEqual(filter.state, .recovering)
-        filter.evaluate(fix(), at: time(28))
-        XCTAssertEqual(filter.state, .recovering)
-        filter.evaluate(fix(), at: time(29))
+        XCTAssertEqual(filter.state, .confirmed)
+        XCTAssertTrue(filter.decision(at: time(8)).verticalRiskActive)
+        XCTAssertNotNil(filter.checkFreshness(at: time(27)))
         XCTAssertEqual(filter.state, .confirmed)
         XCTAssertNotEqual(fix(simulated: true).reason, .matched)
         XCTAssertEqual(fix(distance: 1_000, frozen: true).reason, .outsideTarget)
@@ -504,8 +536,9 @@ final class LocationEvidenceTests: XCTestCase {
         XCTAssertEqual(step(12, device), .deviceSource)
         _ = step(13, fix(), confirmed: true)
         XCTAssertEqual(step(14, device), .checkingDeviation)
-        XCTAssertEqual(step(30, device), .checkingDeviation)
-        _ = step(301, device)
+        XCTAssertEqual(step(30, device), .nearBaseline)
+        XCTAssertEqual(step(301, device), .checkingDeviation)
+        XCTAssertEqual(evidence.referenceStatus, "expired")
         XCTAssertEqual(step(302, device), .outsideTarget)
     }
 
@@ -527,39 +560,38 @@ final class LocationEvidenceTests: XCTestCase {
     func testOneCandidateAfterSilenceExplainsBothClocks() throws {
         var log = LocationSessionDiagnostics()
         log.start(UUID(), now: 0, fixed: true)
-        var filter = LocationConfirmationFilter()
+        var filter = LocationConfirmationFilter(fixed: true)
         for i in 0...52 {
             let t = Double(i)
             filter.evaluate(fix(), at: time(t))
-            _ = log.observe(fix(), state: filter.state, location: reading(t), now: t)
+            _ = log.observe(fix(), state: filter.state, silenceLimit: filter.silenceLimit,
+                            location: reading(t), now: t, decision: filter.decision(at: time(t)))
         }
         XCTAssertEqual(filter.state, .confirmed)
-        _ = filter.checkFreshness(at: time(62.026))
+        // Enter awaitingUpdate at >= 20s silence (t = 73 = 52 + 21).
+        _ = filter.checkFreshness(at: time(73))
         XCTAssertEqual(filter.state, .degraded)
-        filter.evaluate(fix(), at: time(65.077))
-        let candidate = try XCTUnwrap(log.observe(fix(), state: filter.state, location: reading(65.077), now: 65.077))
-        XCTAssertEqual(candidate["reason"] as? String, "awaiting_stability")
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 65.077), .waitingForSecond)
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 75.1), .noUpdates)
-        XCTAssertEqual(log.context(now: 65.077)["sample_count"] as? Int, 54)
-        let info = log.evidenceFields(silenceLimit: 10, now: 77.086)
-        XCTAssertEqual(log.context(now: 77.086)["since_confirmed_callback_s"] as? Double, 25.086)
-        XCTAssertEqual(info["callback_status"] as? String, "silent")
-        XCTAssertEqual(info["awaiting_second_fix"] as? Bool, false)
-        XCTAssertEqual(info["candidate_expired"] as? Bool, true)
-        XCTAssertEqual(log.context(now: 77.086)["last_match_s"] as? Double, 12.009)
-        XCTAssertNil(filter.checkFreshness(at: time(77.086)))
+        XCTAssertTrue(filter.decision(at: time(73)).protocolLock)
+        // After prolonged silence (>= 45s at t = 98), transitions to recovering while preserving historical facts.
+        XCTAssertNil(filter.checkFreshness(at: time(98)))
         XCTAssertEqual(filter.state, .recovering)
+        // Single fresh matched fix restores confirmed immediately after pure silence.
+        filter.evaluate(fix(), at: time(99))
+        XCTAssertEqual(filter.state, .confirmed)
+        let restored = try XCTUnwrap(log.observe(fix(), state: filter.state, silenceLimit: filter.silenceLimit,
+                                                 location: reading(99), now: 99, decision: filter.decision(at: time(99))))
+        XCTAssertEqual(restored["reason"] as? String, "matched")
+        XCTAssertEqual(restored["confirmed"] as? Bool, true)
     }
 
     func testFixedTargetNeverConfirmsFromACKsOrAStaleOrContradictoryFix() {
-        var filter = LocationConfirmationFilter()
+        var filter = LocationConfirmationFilter(fixed: true)
         var log = LocationSessionDiagnostics()
         log.start(UUID(), now: 0, fixed: true)
         let nonMatching = [
             fix(distance: 10_957_000, accessory: false),
             fix(distance: 80), fix(distance: -1), fix(distance: .nan), fix(accuracy: 216.15), fix(accuracy: -1),
-            fix(accessory: nil), fix(simulated: true), fix(frozen: true),
+            fix(accessory: nil), fix(simulated: true), fix(frozen: true, fixed: false),
             fix(age: 10), fix(age: -0.1), fix(ack: false), fix(subscribed: false)
         ]
         for (index, bad) in nonMatching.enumerated() {
@@ -570,17 +602,315 @@ final class LocationEvidenceTests: XCTestCase {
         }
         for i in 21...22 { filter.evaluate(fix(), at: time(Double(i))) }
         XCTAssertEqual(filter.state, .confirmed)
-        _ = log.observe(fix(), state: filter.state, location: reading(22), now: 22)
+        _ = log.observe(fix(), state: filter.state, silenceLimit: filter.silenceLimit, location: reading(22), now: 22)
         for i in 23...25 {
             let uncertain = fix(distance: 0.05, accuracy: 216.15)
             filter.evaluate(uncertain, at: time(Double(i)))
-            _ = log.observe(uncertain, state: filter.state, location: reading(Double(i)), now: Double(i))
+            _ = log.observe(uncertain, state: filter.state, silenceLimit: filter.silenceLimit, location: reading(Double(i)), now: Double(i))
         }
-        let status = log.evidenceFields(silenceLimit: 10, now: 25)
+        let status = log.evidenceFields(silenceLimit: filter.silenceLimit, now: 25)
         XCTAssertEqual(status["position_status"] as? String, "near_target")
         XCTAssertEqual(status["quality_status"] as? String, "low_accuracy")
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 25), .lowAccuracy)
+        XCTAssertEqual(log.notice(silenceLimit: filter.silenceLimit, now: 25), .lowAccuracy)
         XCTAssertEqual(filter.state, .recovering)
-        XCTAssertEqual(log.notice(silenceLimit: 10, now: 117.8), .noUpdates)
+        XCTAssertEqual(log.notice(silenceLimit: filter.silenceLimit, now: 117.8), .noUpdates)
+    }
+
+    // MARK: - New Acceptance Coverage
+
+    func testDiagnosticCountsStayAlignedWithColdCandidateUntilItsDeadline() {
+        var filter = LocationConfirmationFilter(fixed: true)
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        let first = fix(age: 0)
+        filter.evaluate(first, at: time(0))
+        _ = log.observe(first, state: filter.state, silenceLimit: filter.silenceLimit,
+                        location: reading(0), now: 0, decision: filter.decision(at: time(0)))
+        for t in [21.0, 25, 26] {
+            _ = filter.checkFreshness(at: time(t))
+            let decision = filter.decision(at: time(t))
+            let fields = log.evidenceFields(silenceLimit: filter.silenceLimit, now: t, decision: decision)
+            XCTAssertEqual(decision.awaitingSecondFix, t < 25)
+            XCTAssertEqual(decision.validSampleCount, t < 25 ? 1 : 0)
+            XCTAssertEqual(fields["awaiting_second_fix"] as? Bool, decision.awaitingSecondFix)
+            XCTAssertEqual(fields["candidate_expired"] as? Bool, t >= 25)
+            XCTAssertEqual(fields["valid_sample_count"] as? Int, decision.validSampleCount)
+            XCTAssertEqual(fields["candidate_remaining_s"] as? Double, decision.candidateRemainingSeconds)
+        }
+    }
+
+    func testRecoveryDwellExpiresWithoutAnotherCallbackOrAutomaticConfirmation() {
+        var filter = LocationConfirmationFilter(fixed: true)
+        filter.evaluate(fix(), at: time(0))
+        filter.evaluate(fix(), at: time(1))
+        filter.interrupt(kind: .softReconnect)
+        filter.evaluate(fix(ack: false), at: time(3))
+        filter.evaluate(fix(), at: time(3.3))
+        XCTAssertTrue(filter.decision(at: time(3.4)).awaitingRecoveryDwell)
+        XCTAssertEqual(filter.checkFreshness(at: time(3.5)), 0.5)
+        // A delayed watchdog must also see the wait as over before its timer has run.
+        let after = filter.decision(at: time(63))
+        XCTAssertFalse(after.awaitingRecoveryDwell)
+        XCTAssertFalse(after.awaitingSecondFix)
+        XCTAssertEqual(after.validSampleCount, 0)
+        XCTAssertNil(filter.checkFreshness(at: time(63)))
+        XCTAssertEqual(filter.state, .recovering)
+        filter.evaluate(fix(), at: time(64))
+        XCTAssertEqual(filter.state, .confirmed)
+    }
+
+    func testLongInterruptionRequiresSamePairWhetherOrNotTimerRan() {
+        for deadlines in [[21.0, 46], [131], []] {
+            var filter = LocationConfirmationFilter(fixed: true)
+            filter.evaluate(fix(), at: time(0))
+            filter.evaluate(fix(), at: time(1))
+            for t in deadlines { _ = filter.checkFreshness(at: time(t)) }
+            filter.evaluate(fix(), at: time(132))
+            let first = filter.decision(at: time(132))
+            XCTAssertFalse(first.protocolLock)
+            XCTAssertTrue(first.requiresStrictReconfirmation)
+            XCTAssertTrue(first.awaitingSecondFix)
+            XCTAssertEqual(first.requiredFixes, 2)
+            filter.evaluate(fix(), at: time(133))
+            XCTAssertEqual(filter.state, .confirmed)
+            XCTAssertFalse(filter.requiresStrictReconfirmation)
+        }
+    }
+
+    func testSustainedAccessoryDepartureReleasesLockAndRequiresPairEvenForNearTarget() {
+        var filter = LocationConfirmationFilter(fixed: true)
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        filter.setTargetRange(.near)
+        XCTAssertEqual(filter.decision(at: time(0)).requiredFixes, 1)
+        func step(_ t: Double, distance: Double, accuracy: Double = 4) -> ConfirmationDecision {
+            let sample = fix(distance: distance, accuracy: accuracy, age: 0, range: .near)
+            let location = reading(t)
+            let evidence = log.positionEvidence(sample, location: location, now: t)
+            filter.evaluate(sample, at: time(t), sustainedDeviation: evidence.position == "outside_target")
+            let decision = filter.decision(at: time(t))
+            _ = log.observe(sample, state: filter.state, silenceLimit: filter.silenceLimit,
+                            location: location, now: t, decision: decision, positionEvidence: evidence)
+            return decision
+        }
+        XCTAssertEqual(step(0, distance: 0).state, .confirmed)
+        let inaccurate = step(1, distance: 1000, accuracy: 200)
+        XCTAssertFalse(inaccurate.requiresStrictReconfirmation)
+        XCTAssertEqual(step(2, distance: 0).state, .confirmed)
+        XCTAssertTrue(step(3, distance: 1000).protocolLock)
+        XCTAssertFalse(step(5, distance: 1000).protocolLock)
+        XCTAssertEqual(log.notice(silenceLimit: filter.silenceLimit, now: 5), .outsideTarget)
+        let first = step(7, distance: 0)
+        XCTAssertTrue(first.requiresStrictReconfirmation)
+        XCTAssertTrue(first.awaitingSecondFix)
+        XCTAssertEqual(first.requiredFixes, 2)
+        XCTAssertEqual(step(8, distance: 0).state, .confirmed)
+        XCTAssertFalse(filter.requiresStrictReconfirmation)
+    }
+
+    func testDelayedSecondFixCannotResurrectExpiredPair() {
+        var filter = LocationConfirmationFilter(fixed: true)
+        filter.evaluate(fix(), at: time(0))
+        // Timestamp inside the window but delivered after the 25s cutoff.
+        filter.evaluate(fix(age: 2), at: time(24))
+        let candidate = filter.decision(at: time(26))
+        XCTAssertTrue(candidate.awaitingSecondFix)
+        XCTAssertFalse(candidate.candidateExpired)
+        XCTAssertEqual(candidate.candidateResetReason, "expired")
+        XCTAssertEqual(candidate.validSampleCount, 1)
+        filter.evaluate(fix(), at: time(28))
+        XCTAssertEqual(filter.state, .confirmed)
+    }
+
+    func testFixed15sColdStartAndSteadyStateNeverDropsLock() {
+        var filter = LocationConfirmationFilter(expectedInterval: 1, fixed: true)
+        // Cold start under 15s Core Location cadence: pair succeeds within >= 25s pairing window.
+        filter.evaluate(fix(), at: time(0))
+        XCTAssertEqual(filter.state, .pending)
+        XCTAssertTrue(filter.decision(at: time(10)).awaitingSecondFix)
+        XCTAssertGreaterThan(filter.decision(at: time(10)).candidateRemainingSeconds ?? 0, 14)
+
+        filter.evaluate(fix(), at: time(15))
+        XCTAssertEqual(filter.state, .confirmed)
+        XCTAssertTrue(filter.decision(at: time(15)).protocolLock)
+
+        // Steady-state 15s callbacks must remain confirmed with zero false degraded flips.
+        for cycle in 2...6 {
+            let t = Double(cycle) * 15.0
+            _ = filter.checkFreshness(at: time(t - 0.1))
+            XCTAssertEqual(filter.state, .confirmed)
+            filter.evaluate(fix(), at: time(t))
+            XCTAssertEqual(filter.state, .confirmed)
+        }
+
+        // Pure 24s silence (> awaitingUpdateThreshold) enters awaitingUpdate (.degraded) while holding protocolLock.
+        let last = 90.0
+        _ = filter.checkFreshness(at: time(last + 25.0))
+        XCTAssertEqual(filter.state, .degraded)
+        XCTAssertTrue(filter.decision(at: time(last + 25.0)).protocolLock)
+
+        // Single fresh matched fix restores .confirmed immediately (requiredFixes == 1 for pure silence).
+        filter.evaluate(fix(), at: time(last + 26.0))
+        XCTAssertEqual(filter.state, .confirmed)
+        XCTAssertEqual(filter.decision(at: time(last + 26.0)).requiredFixes, 1)
+    }
+
+    func testFixedVerticalTrendNeverVetoesHorizontalConfirmationAndBypassesLogThrottle() {
+        var filter = LocationConfirmationFilter(fixed: true)
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+
+        func step(_ t: Double, _ vertical: Double) -> [String: Any]? {
+            let f = fix(frozen: vertical >= 20)
+            filter.evaluate(f, at: time(t))
+            let decision = filter.decision(at: time(t))
+            return log.observe(f, state: filter.state, silenceLimit: filter.silenceLimit,
+                               location: reading(t, vertical: vertical), now: t, decision: decision)
+        }
+
+        _ = step(0, 10)
+        _ = step(1, 15)
+        XCTAssertEqual(filter.state, .confirmed)
+
+        // Immediate emission when vertical risk appears (bypasses 60s healthy heartbeat throttle).
+        let appeared = step(5, 65)
+        XCTAssertNotNil(appeared)
+        XCTAssertEqual(appeared?["vertical_risk"] as? Bool, true)
+        XCTAssertEqual(filter.state, .confirmed)
+        XCTAssertEqual(
+            log.fixedDisplayState(decision: filter.decision(at: time(5)), permissionBlocked: false,
+                                  reducedAccuracy: false, authenticated: true, subscribed: true,
+                                  reconnecting: false, silenceLimit: filter.silenceLimit, now: 5),
+            .horizontalMatchVerticalRisk
+        )
+
+        // Immediate emission when vertical risk clears.
+        let cleared = step(6, 5)
+        XCTAssertNotNil(cleared)
+        XCTAssertEqual(cleared?["vertical_risk"] as? Bool, false)
+        XCTAssertEqual(filter.state, .confirmed)
+
+        // Horizontal lowAccuracy still blocks confirmation even with nominal vertical accuracy.
+        filter.evaluate(fix(accuracy: 250), at: time(7))
+        filter.evaluate(fix(accuracy: 250), at: time(8))
+        filter.evaluate(fix(accuracy: 250), at: time(9))
+        XCTAssertEqual(filter.state, .recovering)
+    }
+
+    func testSoftReconnectPreservesHistoricalFactsWhileTargetChangeClearsThem() {
+        var filter = LocationConfirmationFilter(fixed: true)
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        for t in [1.0, 2.0] {
+            filter.evaluate(fix(), at: time(t))
+            _ = log.observe(fix(), state: filter.state, silenceLimit: filter.silenceLimit,
+                            location: reading(t), now: t, decision: filter.decision(at: time(t)))
+        }
+        XCTAssertTrue(filter.hasConfirmedTarget)
+        XCTAssertTrue(log.hasHistoricalConfirmation)
+
+        // Soft reconnect preserves historical confirmation facts, clears current window & ACKs.
+        filter.interrupt(kind: .softReconnect)
+        log.resetWindow(now: 5)
+        XCTAssertEqual(filter.state, .recovering)
+        XCTAssertTrue(filter.hasConfirmedTarget)
+        XCTAssertTrue(log.hasHistoricalConfirmation)
+        XCTAssertEqual(
+            log.fixedDisplayState(decision: filter.decision(at: time(5)), permissionBlocked: false,
+                                  reducedAccuracy: false, authenticated: true, subscribed: false,
+                                  reconnecting: true, silenceLimit: filter.silenceLimit, now: 5),
+            .awaitingUpdate
+        )
+
+        // Target change clears all historical confirmation facts and restores 2-fix cold confirmation.
+        filter.interrupt(kind: .targetChanged)
+        log.targetChanged()
+        XCTAssertEqual(filter.state, .pending)
+        XCTAssertFalse(filter.hasConfirmedTarget)
+        XCTAssertFalse(log.hasHistoricalConfirmation)
+        XCTAssertEqual(filter.requiredFixes(for: .far, fixed: true), 2)
+    }
+
+    func testLowFrequency15sAnd30sDeparturesStillTriggerSustainedDeviationAndSnapback() {
+        for cadence in [15.0, 30.0] {
+            var filter = LocationConfirmationFilter(fixed: true)
+            var log = LocationSessionDiagnostics()
+            log.start(UUID(), now: 0, fixed: true, reference: reading(-1, device: true), at: time(0))
+            filter.evaluate(fix(), at: time(0))
+            _ = log.observe(fix(), state: filter.state, silenceLimit: filter.silenceLimit, location: reading(0), now: 0)
+            filter.evaluate(fix(), at: time(1))
+            _ = log.observe(fix(), state: filter.state, silenceLimit: filter.silenceLimit, location: reading(1), now: 1)
+            XCTAssertEqual(filter.state, .confirmed)
+
+            let away1 = fix(distance: 10_000, accessory: false)
+            filter.evaluate(away1, at: time(1 + cadence))
+            _ = log.observe(away1, state: filter.state, silenceLimit: filter.silenceLimit,
+                            location: reading(1 + cadence, device: true), now: 1 + cadence,
+                            decision: filter.decision(at: time(1 + cadence)))
+
+            let away2 = fix(distance: 10_000, accessory: false)
+            filter.evaluate(away2, at: time(1 + 2 * cadence))
+            _ = log.observe(away2, state: filter.state, silenceLimit: filter.silenceLimit,
+                            location: reading(1 + 2 * cadence, device: true), now: 1 + 2 * cadence,
+                            decision: filter.decision(at: time(1 + 2 * cadence)))
+
+            XCTAssertEqual(filter.state, .recovering)
+            XCTAssertTrue(filter.requiresStrictReconfirmation)
+            XCTAssertEqual(log.evidenceFields(silenceLimit: filter.silenceLimit, now: 1 + 2 * cadence)["outside_streak"] as? Int, 2)
+            XCTAssertEqual(log.notice(silenceLimit: filter.silenceLimit, now: 1 + 2 * cadence), .nearBaseline)
+            XCTAssertEqual(
+                log.fixedDisplayState(decision: filter.decision(at: time(1 + 2 * cadence)),
+                                      permissionBlocked: false, reducedAccuracy: false,
+                                      authenticated: true, subscribed: true, reconnecting: false,
+                                      silenceLimit: filter.silenceLimit, now: 1 + 2 * cadence),
+                .suspectedSnapback
+            )
+
+            // Reconfirming after deviation requires 2 fresh matched fixes, then clears requiresStrictReconfirmation.
+            filter.evaluate(fix(), at: time(2 + 2 * cadence))
+            XCTAssertEqual(filter.state, .recovering)
+            filter.evaluate(fix(), at: time(3 + 2 * cadence))
+            XCTAssertEqual(filter.state, .confirmed)
+            XCTAssertFalse(filter.requiresStrictReconfirmation)
+        }
+    }
+
+    func testMonotonicThresholdsNeverInvertForSlowSubscriptionsAndExpiredCandidatesNeverRevive() {
+        for expected in [1.0, 10.0, 15.0, 25.0] {
+            for observed in [1.0, 15.0, 25.0] {
+                var filter = LocationConfirmationFilter(expectedInterval: expected, fixed: true)
+                filter.evaluate(fix(), at: time(100))
+                filter.evaluate(fix(), at: time(100 + observed))
+                filter.evaluate(fix(), at: time(100 + 2 * observed))
+                let d = filter.decision(at: time(100 + 2 * observed))
+                XCTAssertGreaterThan(d.awaitingUpdateThreshold, LocationFixAssessment.maximumAge)
+                XCTAssertGreaterThan(d.candidatePairingWindow, d.awaitingUpdateThreshold)
+                XCTAssertGreaterThan(d.prolongedSilenceThreshold, d.candidatePairingWindow)
+            }
+        }
+
+        // Expired candidate cannot retroactively pair with an earlier fix.
+        var filter = LocationConfirmationFilter(fixed: true)
+        filter.evaluate(fix(), at: time(0))
+        let deadline = filter.candidatePairingWindow
+        _ = filter.checkFreshness(at: time(deadline + 0.1))
+        XCTAssertNil(filter.decision(at: time(deadline + 0.1)).candidateRemainingSeconds)
+        XCTAssertTrue(filter.decision(at: time(deadline + 0.1)).candidateExpired)
+        filter.evaluate(fix(), at: time(deadline + 1))
+        XCTAssertEqual(filter.state, .pending)
+    }
+
+    func testFixedUnifiedStallRecoveryWaitsForProlongedSilenceThreshold() {
+        var filter = LocationConfirmationFilter(fixed: true)
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        filter.evaluate(fix(), at: time(0))
+        _ = log.observe(fix(), state: .confirmed, silenceLimit: filter.silenceLimit, location: reading(0), now: 0)
+
+        let stall = filter.prolongedSilenceThreshold
+        XCTAssertGreaterThanOrEqual(stall, 45)
+        XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, stallThreshold: stall, now: 25))
+        XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, stallThreshold: stall, now: 30))
+        XCTAssertTrue(log.takeStallRecovery(foreground: true, currentSubscription: true, stallThreshold: stall, now: stall))
     }
 }

@@ -70,6 +70,10 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     public var onDiagnostic: ((String, [String: Any]) -> Void)?
     /// Returns true when the session has already requested a listener restart.
     var onStallCheck: (() -> Bool)?
+    /// Provides the unified prolonged-silence threshold so background and foreground recovery stay aligned.
+    var stallThresholdProvider: (() -> TimeInterval)?
+    /// True while CoreLocation updates and the external subscription are both active.
+    var isActivelyListening: Bool { isLocationUpdating && locationSubscriptionActive }
     /// Scoped to the synchronous onLocationUpdate callback.
     private(set) var lastDelivery: LocationDelivery?
     public var onLocationUpdate: ((CLLocation) -> Void)?
@@ -152,7 +156,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         } else {
             startBackgroundLocation(forceRestart: safeForceRestart)
         }
-        emitStatus("keepalive_location_activated")
+        emitStatus("keepalive_location_activated", forcedRestart: safeForceRestart)
     }
 
     /// Gently nudges `locationd` to re-evaluate the external MFi GPS provider without stopping
@@ -253,7 +257,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         // restarting CLBackgroundActivitySession before authorization recovers causes a 0xFFFC/0xFFFA bounce loop.
         guard status == .authorizedAlways || status == .authorizedWhenInUse else { return }
         let now = Self.monotonicNow
-        guard now - lastRefreshToggleAt >= 1.5 else { return }
+        guard !isLocationUpdating || now - lastRefreshToggleAt >= 1.5 else { return }
         lastRefreshToggleAt = now
         let inBackground = UIApplication.shared.applicationState == .background
         // Avoid tearing down an existing CLBackgroundActivitySession while in the background;
@@ -364,15 +368,17 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func emitStatus(_ event: String, appStateOverride: String? = nil) {
+    private func emitStatus(_ event: String, appStateOverride: String? = nil, forcedRestart: Bool? = nil) {
         let appState = appStateOverride ?? (UIApplication.shared.applicationState == .background ? "background" : "foreground")
-        onDiagnostic?(event, [
+        var details: [String: Any] = [
             "auth": locationManager.authorizationStatus.diagnosticName,
             "accuracy": locationManager.accuracyAuthorization == .fullAccuracy ? "full" : "reduced",
             "mode": "location_only",
             "indicator": showsBackgroundIndicator,
             "app_state": appState,
-        ])
+        ]
+        if let forcedRestart { details["forced_restart"] = forcedRestart }
+        onDiagnostic?(event, details)
     }
 
     // MARK: - Transient Background Task & Low-Wakeup Health Watchdog
@@ -433,8 +439,9 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
                 let referenceTime = self.lastLocationCallbackAt > 0
                     ? self.lastLocationCallbackAt
                     : self.subscriptionActivatedAt
+                let threshold = self.stallThresholdProvider?() ?? LocationConfirmationFilter.stallTimeout
                 let stalled = referenceTime > 0
-                    && (Self.monotonicNow - referenceTime) >= LocationConfirmationFilter.stallTimeout
+                    && (Self.monotonicNow - referenceTime) >= threshold
                 if !self.isLocationUpdating {
                     self.startBackgroundLocation(forceRestart: false)
                     self.emitStatus("keepalive_location_restarted")

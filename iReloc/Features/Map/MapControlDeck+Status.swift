@@ -28,7 +28,9 @@ extension MapControlDeck {
         } else if viewModel.isLocationReducedAccuracy {
             return "reduced"
         } else if viewModel.snapshot.isRunning {
-            let reason = viewModel.telemetryStore.displayedLocationNotice?.rawValue ?? ""
+            let reason = viewModel.telemetryStore.fixedProgress?.rawValue
+                ?? viewModel.telemetryStore.fixedDisplayState?.rawValue
+                ?? viewModel.telemetryStore.displayedLocationNotice?.rawValue ?? ""
             return "running-\(viewModel.injectionPhase)-\(viewModel.needsLocationServiceRefresh)-\(reason)"
         } else if viewModel.isRestoringRealLocation || viewModel.needsRestoreLocationRefresh {
             return "restoring-\(viewModel.needsRestoreLocationRefresh)"
@@ -222,20 +224,169 @@ extension MapControlDeck {
 
     @ViewBuilder
     private var liveTriggerStatusBanner: some View {
-        if let notice = viewModel.telemetryStore.displayedLocationNotice {
+        if let progress = viewModel.telemetryStore.fixedProgress {
+            locationProgressBanner(progress.detail, allowRefresh: false)
+        } else if let fixedState = viewModel.telemetryStore.fixedDisplayState {
+            // Measurements can change without a phase change. Observe them here
+            // so the timestamp and distance advance together without redrawing the map.
+            TelemetryObserved(telemetryStore: viewModel.telemetryStore) { telemetry in
+                fixedModeStatusBanner(fixedState, measured: telemetry.measuredSummary)
+            }
+        } else if let notice = viewModel.telemetryStore.displayedLocationNotice {
             if viewModel.needsLocationServiceRefresh && notice != .waitingForSecond {
                 locationRefreshBanner(notice.detail)
-            } else if viewModel.injectionPhase == .recovering && !viewModel.isLocationRefreshGuideActive {
+            } else if viewModel.injectionPhase == .recovering
+                        && notice != .waitingForSecond
+                        && !viewModel.isLocationRefreshGuideActive {
                 locationRefreshBanner(notice.detail, optional: true)
             } else {
                 locationProgressBanner(
                     notice.detail,
-                    allowRefresh: viewModel.injectionPhase == .injectingPendingLock && !viewModel.isLocationRefreshGuideActive
+                    allowRefresh: notice != .waitingForSecond && viewModel.injectionPhase == .injectingPendingLock
+                        && !viewModel.isLocationRefreshGuideActive
                 )
             }
         } else {
             phaseStatusBanner
         }
+    }
+
+    @ViewBuilder
+    private func fixedModeStatusBanner(_ state: FixedLocationDisplayState, measured: FixedMeasuredSummary?) -> some View {
+        switch state {
+        case .confirmed, .horizontalMatchVerticalRisk:
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                fixedConfirmedCard(
+                    title: state.title,
+                    subtitle: fixedConfirmedSubtitle(summary: measured, now: ctx.date, state: state),
+                    icon: state == .confirmed ? "checkmark.seal.fill" : "checkmark.circle.fill",
+                    accent: iRelocTheme.tertiary,
+                    fill: iRelocTheme.routeGreen.opacity(0.12),
+                    stroke: iRelocTheme.routeGreen.opacity(0.28)
+                )
+            }
+
+        case .waitingInitialConfirmation:
+            if viewModel.needsLocationServiceRefresh && !viewModel.isLocationRefreshGuideActive {
+                locationRefreshBanner(L10n.tr("map.fixed.waiting_initial.detail"))
+            } else {
+                locationProgressBanner(
+                    L10n.tr("map.fixed.waiting_initial.detail"),
+                    allowRefresh: !viewModel.isLocationRefreshGuideActive
+                )
+            }
+
+        case .awaitingUpdate:
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                let detail = fixedAwaitingUpdateDetail(summary: measured, now: ctx.date)
+                if viewModel.needsLocationServiceRefresh && !viewModel.isLocationRefreshGuideActive {
+                    locationRefreshBanner(detail, optional: true)
+                } else {
+                    fixedInfoBanner(detail, icon: "clock.arrow.circlepath", accent: iRelocTheme.accent)
+                }
+            }
+
+        case .qualityInsufficient:
+            let detail = viewModel.telemetryStore.locationNotice?.detail ?? L10n.tr("map.fixed.quality_insufficient.detail")
+            locationProgressBanner(detail, allowRefresh: !viewModel.isLocationRefreshGuideActive)
+
+        case .reviewingDeviation:
+            locationProgressBanner(L10n.tr("map.fixed.reviewing_deviation.detail"), allowRefresh: false)
+
+        case .sustainedDeviation, .suspectedSnapback:
+            if let measured, !measured.isHistorical, measured.deviationStreak > 0 {
+                let key = state == .suspectedSnapback
+                    ? "map.fixed.suspected_snapback.detail" : "map.fixed.sustained_deviation.detail"
+                fixedProblemBanner(L10n.format(key, measured.deviationStreak, measured.formattedDistance))
+            } else {
+                fixedInfoBanner(LocationNotice.noUpdates.detail, icon: "clock.arrow.circlepath", accent: iRelocTheme.accent)
+            }
+
+        case .serviceFault:
+            fixedProblemBanner(L10n.tr("map.fixed.service_fault.detail"))
+        }
+    }
+
+    @ViewBuilder
+    private func fixedProblemBanner(_ detail: String) -> some View {
+        if viewModel.isLocationRefreshGuideActive {
+            fixedInfoBanner(detail, icon: "exclamationmark.triangle", accent: iRelocTheme.amber)
+        } else {
+            locationRefreshBanner(detail)
+        }
+    }
+
+    private func fixedConfirmedSubtitle(summary: FixedMeasuredSummary?, now: Date, state: FixedLocationDisplayState) -> String {
+        guard let summary, !summary.isHistorical, let accuracy = summary.roundedAccuracy else {
+            return L10n.tr("map.live.confirmed.subtitle")
+        }
+        if state == .horizontalMatchVerticalRisk {
+            let detail = L10n.format("map.fixed.measured.vertical_risk_note", summary.formattedDistance, accuracy)
+            guard let age = summary.elapsedSeconds(at: now) else { return detail }
+            return detail + " · " + L10n.format("logs.telemetry.age", Double(age))
+        }
+        if let age = summary.elapsedSeconds(at: now) {
+            return L10n.format("map.fixed.measured.confirmed_detail", summary.formattedDistance, accuracy, age)
+        }
+        return L10n.format("map.fixed.measured.confirmed_no_age", summary.formattedDistance, accuracy)
+    }
+
+    private func fixedAwaitingUpdateDetail(summary: FixedMeasuredSummary?, now: Date) -> String {
+        guard let summary, let age = summary.elapsedSeconds(at: now) else {
+            return L10n.tr("map.fixed.awaiting_update.no_age")
+        }
+        let key = summary.isHistorical ? "map.fixed.awaiting_update.historical_detail" : "map.fixed.awaiting_update.detail"
+        return L10n.format(key, summary.formattedDistance, age)
+    }
+
+    private func fixedConfirmedCard(
+        title: String,
+        subtitle: String,
+        icon: String,
+        accent: Color,
+        fill: Color,
+        stroke: Color
+    ) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon)
+                .foregroundStyle(accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accent)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(iRelocTheme.onSurfaceVariant)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(fill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(stroke, lineWidth: 0.85)
+        )
+    }
+
+    private func fixedInfoBanner(_ detail: String, icon: String, accent: Color) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon)
+                .foregroundStyle(accent)
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(iRelocTheme.onSurfaceVariant)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(accent.opacity(0.24), lineWidth: 0.85)
+        )
     }
 
     @ViewBuilder

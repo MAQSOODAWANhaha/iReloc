@@ -38,8 +38,12 @@ struct LocationVerticalTrend {
 
 /// Evidence about a fixed target, independent of the motion gate and packet counters.
 struct LocationEvidence {
+    static let deviationContinuityLimit: TimeInterval = 60
+    static let referenceLifetime: TimeInterval = 300
+
     private var reference: LiveLocationTelemetry?
-    private var confirmedTarget = false
+    private(set) var confirmedTarget = false
+    private(set) var referenceStatus = "unavailable"
     private var firstOutside: Date?
     private var previousOutside: Date?
     private var outsideAccessory: Bool?
@@ -55,16 +59,33 @@ struct LocationEvidence {
         if let reference, reference.isSimulatedBySoftware == false,
            reference.isUsableDeviceFix(at: now, maximumAge: 15) {
             self.reference = reference
+            self.referenceStatus = "valid"
         }
     }
 
-    mutating func resetWindow(discardReference: Bool = false) {
-        let retained = discardReference ? nil : reference
+    mutating func resetWindow(discardReference: Bool = false, preserveConfirmedTarget: Bool = false) {
+        let retainedRef = discardReference ? nil : reference
+        let retainedConfirmed = !discardReference && preserveConfirmedTarget && confirmedTarget
+        let retainedRefStatus: String
+        if discardReference {
+            retainedRefStatus = "unavailable"
+        } else if retainedRef != nil {
+            retainedRefStatus = "valid"
+        } else {
+            retainedRefStatus = referenceStatus == "expired" ? "expired" : "unavailable"
+        }
         self = Self()
-        reference = retained
+        reference = retainedRef
+        confirmedTarget = retainedConfirmed
+        referenceStatus = retainedRefStatus
     }
 
     mutating func breakStreak() {
+        if position == "outside_target" || position == "checking_deviation" {
+            position = "unknown"
+            notice = nil
+            baselineRelation = "unknown"
+        }
         firstOutside = nil
         firstNearReference = nil
         previousOutside = nil
@@ -72,6 +93,8 @@ struct LocationEvidence {
         outsideStreak = 0
         deviceStreak = 0
     }
+
+    mutating func confirmTarget() { confirmedTarget = true }
 
     mutating func observe(_ fix: LocationFixAssessment, location: LiveLocationTelemetry,
                           confirmed: Bool, silenceLimit: TimeInterval, now: Date) {
@@ -114,9 +137,10 @@ struct LocationEvidence {
         }
 
         let time = location.timestamp
+        let deviationGapLimit = fix.fixed ? max(Self.deviationContinuityLimit, silenceLimit) : silenceLimit
         if let previousOutside {
             let gap = time.timeIntervalSince(previousOutside)
-            if gap <= 0 || gap >= silenceLimit || outsideAccessory != accessory { breakStreak() }
+            if gap <= 0 || gap >= deviationGapLimit || outsideAccessory != accessory { breakStreak() }
         }
         previousOutside = time
         outsideAccessory = accessory
@@ -132,7 +156,8 @@ struct LocationEvidence {
             return
         }
         deviceStreak += 1
-        guard let reference, reference.isUsableDeviceFix(at: now, maximumAge: 300) else {
+        guard let reference, reference.isUsableDeviceFix(at: now, maximumAge: Self.referenceLifetime) else {
+            if self.reference != nil { referenceStatus = "expired" }
             self.reference = nil
             firstNearReference = nil
             return

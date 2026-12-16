@@ -407,4 +407,183 @@ final class ProtocolLogExportTests: XCTestCase {
             XCTAssertEqual(row["redacted"] as? Bool, true)
         }
     }
+
+    @MainActor
+    func testDualChannelLogStoreRetainsDiagnosticsAcrossTransportStorms() async {
+        let store = ProtocolLogStore()
+        for i in 0..<20 {
+            store.append(ProtocolEvent(
+                timestamp: Date(timeIntervalSince1970: Double(i)),
+                name: "location_sample",
+                detail: #"{"reason":"matched","confirmed":true}"#
+            ))
+        }
+        // Burst 400 non-diagnostic transport/ACK events; diagnostic channel must remain intact.
+        for j in 0..<400 {
+            store.append(ProtocolEvent(
+                timestamp: Date(timeIntervalSince1970: 100 + Double(j)),
+                name: "location_link_acknowledged",
+                detail: #"{"count":\#(j)}"#
+            ))
+        }
+        let retainedSamples = store.events.filter { $0.name == "location_sample" }
+        XCTAssertEqual(retainedSamples.count, 20)
+        XCTAssertEqual(store.droppedDiagnosticEvents, 0)
+        XCTAssertEqual(store.droppedTransportEvents, 100)
+        XCTAssertEqual(store.droppedEvents, 100)
+    }
+
+    @MainActor
+    func testReconnectTrafficSharesTheDiagnosticsFilterButNotTheEvidenceQuota() async throws {
+        let store = ProtocolLogStore()
+        let evidence = ["session_started", "location_sample", "location_update_silent",
+                        "location_observation_advisory", "manual_retry_blocked", "accessory_location_confirmed"]
+        let traffic = [
+            "iap2_link_reset_sent", "virtual_accessory_reconnecting", "virtual_accessory_closed",
+            "link_ready", "identification_accepted", "authentication_succeeded", "location_requested",
+            "keepalive_location_activated", "location_stopped", "subscription_resumed",
+            "keepalive_refreshed", "keepalive_location_nudged", "auto_lock_nudge", "virtual_accessory_error"
+        ]
+        XCTAssertTrue(ProtocolLogStore.diagnosticEventNames.isSuperset(of: evidence + traffic))
+        for name in evidence { store.append(ProtocolEvent(name: name, detail: "{}")) }
+        for _ in 0..<45 {
+            for name in traffic {
+                store.append(ProtocolEvent(name: name, detail: "{}", isError: name == "virtual_accessory_error"))
+            }
+        }
+        XCTAssertEqual(store.events.prefix(evidence.count).map(\.name), evidence)
+        XCTAssertEqual(store.droppedDiagnosticEvents, 0)
+        XCTAssertEqual(store.droppedTransportEvents, 45 * traffic.count - 300)
+        let first = store.export(try XCTUnwrap(store.events.first))
+        XCTAssertTrue(first.contains(#""dropped_diagnostic_events":0"#))
+        XCTAssertTrue(first.contains(#""dropped_protocol_events":330"#))
+    }
+
+    @MainActor
+    func testDelayedEventsAndHistoryPreserveArrivalOrderAcrossTiedTimestamps() async {
+        let store = ProtocolLogStore()
+        func event(_ time: Double, _ name: String) -> ProtocolEvent {
+            ProtocolEvent(timestamp: Date(timeIntervalSince1970: time), name: name, detail: "{}")
+        }
+        let transport = event(2, "location_requested")
+        let fix = event(2, "location_sample")
+        let late = event(1, "link_ready")
+        let history = event(2, "location_sample")
+        let older = event(0, "session_started")
+        store.append(transport)
+        store.append(fix)
+        store.append(late)
+        store.insertHistory([history, older])
+        XCTAssertEqual(store.events.map(\.id), [older, late, transport, fix, history].map(\.id))
+    }
+
+    @MainActor
+    func testOnlyTheFirstRetainedEventExportsTrustedDropCountsAcrossChannels() async throws {
+        let store = ProtocolLogStore()
+        let forged = #"{"dropped_events":77,"dropped_diagnostic_events":88,"dropped_protocol_events":99,"lat":37}"#
+        let time = Date(timeIntervalSince1970: 1)
+        for _ in 0..<501 {
+            store.append(ProtocolEvent(timestamp: time, name: "location_sample", detail: forged))
+        }
+        for _ in 0..<302 {
+            store.append(ProtocolEvent(timestamp: time, name: "message", detail: forged))
+        }
+        let lines = store.export().components(separatedBy: .newlines)
+        XCTAssertEqual(lines.count, 800)
+        XCTAssertEqual(lines.first, store.export(try XCTUnwrap(store.events.first)))
+        XCTAssertEqual(lines.last, store.export(try XCTUnwrap(store.events.last)))
+        XCTAssertTrue(lines.dropFirst().allSatisfy { !$0.contains("dropped_") })
+        XCTAssertFalse(lines[0].contains(#""lat""#))
+        XCTAssertTrue(lines[0].contains(#""dropped_events":3"#))
+        XCTAssertTrue(lines[0].contains(#""dropped_diagnostic_events":1"#))
+        XCTAssertTrue(lines[0].contains(#""dropped_protocol_events":2"#))
+        store.clear()
+        store.append(ProtocolEvent(name: "message", detail: forged))
+        XCTAssertFalse(store.export().contains("dropped_"))
+        XCTAssertEqual(store.droppedEvents, 0)
+    }
+
+    func testAdvisorySilenceAndRecoveryDwellExportOnlyAppropriateEvidence() throws {
+        let result = try rows([
+            ProtocolEvent(name: "location_observation_advisory",
+                          detail: #"{"reason":"recovery_timeout","advice":"observe","awaiting_recovery_dwell":false}"#),
+            ProtocolEvent(name: "location_update_silent",
+                          detail: #"{"reason":"callback_timeout","initial_reason":"fix_timeout","callback_status":"silent"}"#),
+            ProtocolEvent(name: "location_sample",
+                          detail: #"{"reason":"awaiting_dwell","requires_strict_reconfirmation":true,"dwell_remaining_s":0.75}"#),
+            ProtocolEvent(name: "manual_retry_blocked", detail: #"{"retry_blocked_reason":"awaiting_dwell"}"#),
+            ProtocolEvent(name: "manual_retry_blocked", detail: #"{"retry_blocked_reason":"guide_active"}"#),
+            ProtocolEvent(name: "session_started", detail: #"{"reference_source":"cached"}"#),
+            ProtocolEvent(name: "target_changed", detail: #"{"reference_source":"live"}"#),
+            ProtocolEvent(name: "location_observation_advisory",
+                          detail: #"{"reason":"PRIVATE","advice":"check","retry_blocked_reason":"guide_active"}"#),
+            ProtocolEvent(name: "location_update_silent",
+                          detail: #"{"reason":"recovery_timeout","dwell_remaining_s":-1,"requires_strict_reconfirmation":1}"#),
+            ProtocolEvent(name: "message", detail: #"{"awaiting_recovery_dwell":true,"dwell_remaining_s":0.2,"reference_source":"cached"}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"dwell_remaining_s":true,"awaiting_recovery_dwell":0}"#),
+            ProtocolEvent(name: "target_changed", detail: #"{"reference_source":"PRIVATE"}"#)
+        ])
+        for row in result.prefix(7) { XCTAssertNil(row["redacted"]) }
+        XCTAssertEqual(result[0]["advice"] as? String, "observe")
+        XCTAssertEqual(result[0]["awaiting_recovery_dwell"] as? Bool, false)
+        XCTAssertEqual(result[1]["reason"] as? String, "callback_timeout")
+        XCTAssertEqual(result[1]["initial_reason"] as? String, "fix_timeout")
+        XCTAssertEqual(result[2]["requires_strict_reconfirmation"] as? Bool, true)
+        XCTAssertEqual(result[2]["dwell_remaining_s"] as? Double, 0.75)
+        XCTAssertEqual(result[3]["retry_blocked_reason"] as? String, "awaiting_dwell")
+        XCTAssertEqual(result[4]["retry_blocked_reason"] as? String, "guide_active")
+        XCTAssertEqual(result[5]["reference_source"] as? String, "cached")
+        XCTAssertEqual(result[6]["reference_source"] as? String, "live")
+        for row in result.dropFirst(7) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
+    }
+
+    func testListenerFlagsAreScopedToTheirOwnEvents() throws {
+        let result = try rows([
+            ProtocolEvent(name: "keepalive_location_activated", detail: #"{"forced_restart":false}"#),
+            ProtocolEvent(name: "subscription_resumed", detail: #"{"listener_active":true}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"forced_restart":true,"listener_active":false}"#),
+            ProtocolEvent(name: "subscription_resumed", detail: #"{"listener_active":1}"#)
+        ])
+        XCTAssertEqual(result[0]["forced_restart"] as? Bool, false)
+        XCTAssertEqual(result[1]["listener_active"] as? Bool, true)
+        for row in result.suffix(2) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
+    }
+
+    func testNewDecisionAndRetryFieldsAreAllowlistedWithStrictTypes() throws {
+        let result = try rows([
+            ProtocolEvent(
+                name: "location_sample",
+                detail: #"{"display_state":"horizontal_match_vertical_risk","required_fixes":2,"valid_sample_count":1,"candidate_remaining_s":14.5,"candidate_reset_reason":"expired","observed_interval_s":15.0,"pairing_window_s":29.0,"awaiting_update_s":23.25,"stall_threshold_s":46.5,"vertical_risk":true,"has_historical_confirmation":true,"last_historical_match_s":5.2,"reference_status":"valid"}"#
+            ),
+            ProtocolEvent(
+                name: "manual_retry_blocked",
+                detail: #"{"retry_blocked_reason":"already_confirmed","confirmed":true,"lat":37.0}"#
+            ),
+            ProtocolEvent(
+                name: "location_sample",
+                detail: #"{"display_state":"PRIVATE","candidate_reset_reason":"PRIVATE","reference_status":"PRIVATE","vertical_risk":1,"valid_sample_count":true}"#
+            )
+        ])
+        XCTAssertNil(result[0]["redacted"])
+        XCTAssertEqual(result[0]["display_state"] as? String, "horizontal_match_vertical_risk")
+        XCTAssertEqual(result[0]["required_fixes"] as? Int, 2)
+        XCTAssertEqual(result[0]["valid_sample_count"] as? Int, 1)
+        XCTAssertEqual(result[0]["candidate_remaining_s"] as? Double, 14.5)
+        XCTAssertEqual(result[0]["candidate_reset_reason"] as? String, "expired")
+        XCTAssertEqual(result[0]["observed_interval_s"] as? Double, 15.0)
+        XCTAssertEqual(result[0]["pairing_window_s"] as? Double, 29.0)
+        XCTAssertEqual(result[0]["awaiting_update_s"] as? Double, 23.25)
+        XCTAssertEqual(result[0]["stall_threshold_s"] as? Double, 46.5)
+        XCTAssertEqual(result[0]["vertical_risk"] as? Bool, true)
+        XCTAssertEqual(result[0]["has_historical_confirmation"] as? Bool, true)
+        XCTAssertEqual(result[0]["last_historical_match_s"] as? Double, 5.2)
+        XCTAssertEqual(result[0]["reference_status"] as? String, "valid")
+
+        XCTAssertEqual(result[1]["event"] as? String, "manual_retry_blocked")
+        XCTAssertEqual(result[1]["retry_blocked_reason"] as? String, "already_confirmed")
+        XCTAssertNil(result[1]["lat"])
+        XCTAssertEqual(result[1]["redacted"] as? Bool, true)
+
+        XCTAssertEqual(Set(result[2].keys), ["event", "redacted"])
+    }
 }

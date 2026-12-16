@@ -187,6 +187,7 @@ private func performLocationRefreshHandoff(
     }
     try checkOwnership()
     guard showGuide || autoJump else { return nil }
+    let handoffStarted = Date()
     let activeDeadline = ProcessInfo.processInfo.systemUptime + 1.5
     while UIApplication.shared.applicationState != .active && ProcessInfo.processInfo.systemUptime < activeDeadline {
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -195,11 +196,13 @@ private func performLocationRefreshHandoff(
 
     // A manual or URL refresh can start a new guide without changing the session.
     guard vm.refreshGuideID == initialGuideID else { throw CancellationError() }
+    if !isRestore && vm.hasConfirmedLocation(since: handoffStarted) { return nil }
     if showGuide {
         // Keep the shortcut in control of the jump even if PiP fails to start.
         if isRestore {
             vm.launchOneTapRestoreRefresh(skipAutoSettingsJump: true)
         } else {
+            guard !vm.isLocationRefreshGuideActive else { return nil }
             vm.launchOneTapLocationRefresh(skipAutoSettingsJump: true)
         }
         let guideID = vm.refreshGuideID
@@ -214,7 +217,12 @@ private func performLocationRefreshHandoff(
     }
 
     guard autoJump else { return nil }
-    vm.openLocationServicesSettings(for: commandID, restoring: isRestore)
+    let guideID = showGuide && !isRestore ? vm.refreshGuideID : nil
+    if !isRestore {
+        if let guideID, vm.completedRefreshGuideID == guideID { return nil }
+        if vm.hasConfirmedLocation(since: handoffStarted) { return nil }
+    }
+    vm.openLocationServicesSettings(for: commandID, restoring: isRestore, guideID: guideID)
     return systemLocationServicesPrefsURL
 }
 
