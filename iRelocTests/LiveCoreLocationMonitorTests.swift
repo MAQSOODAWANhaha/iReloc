@@ -5,23 +5,32 @@ import XCTest
 @testable import iReloc
 
 final class LiveCoreLocationMonitorTests: XCTestCase {
+    // Supply known and unknown sources without relying on a simulator's sourceInfo round-trip.
+    private final class FixtureLocation: CLLocation, @unchecked Sendable {
+        private let fixtureSource: CLLocationSourceInformation?
+        override var sourceInformation: CLLocationSourceInformation? { fixtureSource }
+
+        init(horizontalAccuracy: Double, timestamp: Date, source: CLLocationSourceInformation?) {
+            fixtureSource = source
+            super.init(
+                coordinate: CLLocationCoordinate2D(latitude: 37, longitude: -122),
+                altitude: 0, horizontalAccuracy: horizontalAccuracy, verticalAccuracy: -1, timestamp: timestamp
+            )
+        }
+
+        required init?(coder: NSCoder) { return nil }
+    }
+
     private func fix(
         horizontalAccuracy: Double = 5, accessory: Bool? = nil, simulated: Bool = false, age: TimeInterval = 0
     ) -> CLLocation {
-        let coordinate = CLLocationCoordinate2D(latitude: 37, longitude: -122)
-        let timestamp = Date(timeIntervalSinceNow: -age)
-        guard let accessory else {
-            return CLLocation(
-                coordinate: coordinate, altitude: 0, horizontalAccuracy: horizontalAccuracy,
-                verticalAccuracy: -1, timestamp: timestamp
+        let source = accessory.map {
+            CLLocationSourceInformation(
+                softwareSimulationState: simulated, andExternalAccessoryState: $0
             )
         }
-        return CLLocation(
-            coordinate: coordinate, altitude: 0, horizontalAccuracy: horizontalAccuracy, verticalAccuracy: -1,
-            course: -1, courseAccuracy: -1, speed: -1, speedAccuracy: -1, timestamp: timestamp,
-            sourceInfo: CLLocationSourceInformation(
-                softwareSimulationState: simulated, andExternalAccessoryState: accessory
-            )
+        return FixtureLocation(
+            horizontalAccuracy: horizontalAccuracy, timestamp: Date(timeIntervalSinceNow: -age), source: source
         )
     }
 
@@ -92,6 +101,8 @@ final class LiveCoreLocationMonitorTests: XCTestCase {
         XCTAssertEqual(fields["fresh_device_count"] as? Int, 0)
         XCTAssertEqual(updates.count, 1)
         XCTAssertEqual(updates.first?.timestamp, last.timestamp)
+        XCTAssertEqual(updates.first?.isProducedByAccessory, true)
+        XCTAssertEqual(updates.first?.isSimulatedBySoftware, false)
         XCTAssertEqual(monitor.latestRaw, updates.first)
         XCTAssertEqual(monitor.latest, updates.first)
     }
