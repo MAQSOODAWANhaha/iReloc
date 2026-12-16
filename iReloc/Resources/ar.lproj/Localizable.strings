@@ -47,13 +47,13 @@
 "settings.micro_jitter" = "الاهتزاز الدقيق (±0.6 متر انجراف GPS)";
 "settings.dynamic_island.title" = "مؤشر الجزيرة الديناميكية";
 "settings.dynamic_island.on_hint" = "يعرض شريط الموقع الأزرق في الجزيرة الديناميكية / شريط الحالة";
-"settings.dynamic_island.off_ready" = "مخفي (موقع الخلفية الصامت نشط)";
+"settings.dynamic_island.off_ready" = "طُلب الإخفاء. يحدد iOS ما يظهر";
 "settings.dynamic_island.off_need_always" = "يتطلب ضبط صلاحية الموقع على \"دائمًا\" للإخفاء";
 "settings.background_mode.title" = "وضع الخلفية";
-"settings.background_mode.always" = "الموقع الخلفي الأصلي جاهز";
+"settings.background_mode.always" = "سُمح بالوصول الدائم إلى الموقع";
 "settings.background_mode.upgrade_hint" = "اضبط صلاحية الموقع على \"دائمًا\" لأفضل استقرار طويل الأمد";
 "settings.background_mode.action" = "الإعدادات";
-"settings.background_mode.footer" = "للجلسات الممتدة بشاشة مقفلة، يُنصح بضبط صلاحية موقع iReloc على \"دائمًا\" في إعدادات iOS.";
+"settings.background_mode.footer" = "لتلقّي تحديثات أثناء القفل، يمكنك السماح بالوصول دائمًا. قد يوقف النظام التحديثات مؤقتًا.";
 "settings.section.appearance" = "الخريطة والمظهر";
 "settings.appearance" = "المظهر";
 "settings.language" = "اللغة";
@@ -62,12 +62,12 @@
 "settings.apple_map_style" = "نمط خرائط Apple";
 "settings.appearance.footer" = "يستخدم خرائط Apple (MapKit) افتراضيًا. بدّل إلى الشوارع العالمية أو OpenStreetMap أو الأقمار الصناعية العالمية للحصول على بلاطات WGS-84 الدولية الخالصة.";
 "settings.section.shortcuts" = "الاختصارات";
-"settings.shortcuts.start_summary" = "اختر المفضلة ← ابدأ GPS ← انتقل إلى خدمات الموقع لمسح الذاكرة المؤقتة";
-"settings.shortcuts.stop_summary" = "أوقف GPS ← ألحق مؤقت PiP 7 ثوانٍ وانتقل إلى خدمات الموقع لـ GPS الحقيقي";
+"settings.shortcuts.start_summary" = "اختر مكانًا مفضلًا وابدأ مع دليل تحديث اختياري";
+"settings.shortcuts.stop_summary" = "أوقف الجلسة وانتظر موقعًا جديدًا من الجهاز";
 "settings.shortcuts.open_app" = "فتح اختصارات Apple";
 "settings.shortcuts.copy_prefs_title" = "نسخ الرابط المعمّق لخدمات الموقع";
 "settings.shortcuts.copied" = "تم النسخ";
-"settings.shortcuts.footer" = "ابحث عن iReloc في تطبيق الاختصارات لإضافة هذين الإجراءين. لاستخدام إجراء فتح الرابط الخاص بالاختصارات بدلاً من ذلك، مرّر prefs:root=Privacy&path=LOCATION بعد بدء الموقع الافتراضي.";
+"settings.shortcuts.footer" = "ابحث عن iReloc في الاختصارات. عند الحاجة، افتح الإعدادات ← الخصوصية والأمن ← خدمات الموقع يدويًا.";
 
 /* Map Picker */
 "map.search.placeholder" = "ابحث عن مكان أو خط العرض، خط الطول";
@@ -77,7 +77,8 @@
 "map.menu.style" = "نمط خرائط Apple";
 "map.menu.coordinates" = "الإحداثيات";
 "map.menu.manual_input" = "إدخال الإحداثيات";
-"map.pin.active" = "الموقع النشط";
+"map.pin.active" = "الموقع المستهدف";
+"map.pin.simulated" = "الموقع المحاكى";
 "map.pin.pending" = "الموقع المعلق";
 "map.unknown_place" = "مكان غير معروف";
 "map.selected_place" = "الموقع المحدد";
@@ -88,12 +89,34 @@
 "map.status.quality_degraded" = "الموقع غير مستقر";
 "map.status.recovering" = "جارٍ التحقق مجددًا…";
 "map.status.recovery_pending" = "بانتظار عودة الموقع";
-"map.status.pending_refresh" = "يلزم التحديث · ACK %d";
+"map.status.permission_off" = "الوصول إلى الموقع متوقف";
+"map.status.reduced" = "الموقع الدقيق متوقف";
+"map.status.pending_refresh" = "غير مؤكّد · ACK %d";
 "map.status.switching" = "جارٍ قفل GPS · ACK %d";
-"map.status.auth_refresh" = "تمت المصادقة · يلزم التحديث";
+"map.status.auth_refresh" = "تم التحقق · بانتظار الاشتراك";
 "map.status.auth_waking" = "تمت المصادقة · جارٍ الاشتراك…";
 "map.status.connecting" = "جارٍ بدء الموقع…";
 "map.status.idle" = "جاهز";
+"map.notice.waiting_for_second.title" = "بانتظار التأكيد";
+"map.notice.waiting_for_second.detail" = "وصلت قراءة مطابقة. ننتظر قراءة أخرى للتأكيد.";
+"map.notice.low_accuracy.title" = "دقة أفقية منخفضة";
+"map.notice.low_accuracy.detail" = "هامش الخطأ الأفقي كبير. يتعذّر تأكيد الموقع حاليًا.";
+"map.notice.vertical_trend.title" = "انخفضت دقة الارتفاع";
+"map.notice.vertical_trend.detail" = "آخر إحداثيات قريبة من الهدف. يزداد هامش الخطأ في الارتفاع. جارٍ التحقق.";
+"map.notice.no_updates.title" = "لا تحديث للموقع";
+"map.notice.no_updates.detail" = "لم تصل قراءة جديدة. الموقع الحالي غير معروف. راجع آخر قراءة في التشخيص.";
+"map.notice.unusable.title" = "لا قراءة صالحة";
+"map.notice.unusable.detail" = "وصلت بيانات الموقع لكن لا تكفي لتأكيده حاليًا.";
+"map.notice.unknown_source.title" = "المصدر غير مؤكّد";
+"map.notice.unknown_source.detail" = "معلومات المصدر لا تؤكد أن الموقع من الملحق. ننتظر قراءة جديدة.";
+"map.notice.outside_target.title" = "ابتعاد مستمر عن الهدف";
+"map.notice.outside_target.detail" = "أظهرت قراءات متتالية ابتعادًا واضحًا عن الهدف. راجع الموقع والمصدر.";
+"map.notice.near_baseline.title" = "قرب موقع ما قبل البدء";
+"map.notice.near_baseline.detail" = "تقترب قراءات الجهاز المتتالية من موقعه قبل البدء وتبتعد عن الهدف.";
+"map.notice.device_source.title" = "مصدر غير الملحق";
+"map.notice.device_source.detail" = "تشير القراءة الأخيرة إلى مصدر غير الملحق.";
+"map.notice.checking_deviation.title" = "جارٍ التحقق من الفرق";
+"map.notice.checking_deviation.detail" = "تختلف الإحداثيات عن الهدف. ننتظر قراءة جديدة للتأكد.";
 
 "map.altitude.resolving" = "جارٍ حساب الارتفاع…";
 "map.altitude.value" = "الارتفاع %.1f م";
@@ -103,20 +126,20 @@
 
 "map.stop_confirm.title" = "إيقاف المحاكاة واستعادة الموقع الحقيقي؟";
 "map.stop_confirm.button" = "إيقاف واستعادة";
-"map.stop_confirm.message" = "بعد الإيقاف، سيعود iOS إلى موقع GPS الحقيقي لجهازك.";
+"map.stop_confirm.message" = "بعد الإيقاف، سينتظر iReloc قراءة جديدة من الجهاز.";
 
 "map.permission.denied" = "صلاحية الموقع معطلة؛ لا يمكن تفعيل اشتراك الإكسسوار.";
 "map.permission.reduced" = "الموقع الدقيق معطل؛ قد يفشل GPS الإكسسوار في القفل أو ينجرف.";
-"map.restored.notice" = "تمت استعادة موقع GPS الحقيقي للجهاز";
+"map.restored.notice" = "وصلت قراءة موقع جديدة من الجهاز";
 "map.last_error" = "آخر خطأ: %@";
 
 "map.button.update_location" = "تحديث إلى هنا";
 "map.button.stop_restore" = "إيقاف واستعادة";
 "map.button.start" = "بدء الموقع";
 
-"map.restore.banner.stale" = "انقطع الإكسسوار، لكن iOS لا يزال يخزّن الموقع السابق مؤقتًا (شائع داخل المباني). انقر أدناه للتحديث بنقرة واحدة لاستعادة GPS الحقيقي.";
-"map.restore.banner.button" = "تحديث خدمات الموقع بنقرة واحدة (استعادة)";
-"map.restore.banner.working" = "قطع الاتصال وإلغاء NMEA المُرسَل. جارٍ إيقاظ GPS الداخلي…";
+"map.restore.banner.stale" = "لم يتأكد موقع جديد للجهاز بعد. يمكنك التحديث يدويًا ثم مراجعة آخر قراءة.";
+"map.restore.banner.button" = "تحديث خدمات الموقع";
+"map.restore.banner.working" = "بانتظار موقع جديد من الجهاز…";
 "map.restore.banner.refresh_now" = "تحديث الآن";
 
 "map.live.confirmed.title" = "تم تأكيد موقع الملحق";
@@ -126,12 +149,12 @@
 "map.live.recovery_pending" = "لم تتم استعادة موقع الملحق بعد. يمكنك إعادة المحاولة أو تحديث خدمات الموقع.";
 "map.live.waiting_sub.detail" = "لم يشترك iOS بعد في تحديثات الموقع من الملحق. يمكنك إعادة المحاولة أو تحديث خدمات الموقع.";
 "map.live.pending_lock.detail" = "جارٍ إرسال الموقع الجديد. لم يتأكد بعد أن iOS يستخدمه. يمكنك إعادة المحاولة أو تحديث خدمات الموقع.";
-"map.live.pending_lock.distant_detail" = "يبعد الهدف أكثر من 15 كم عن موقعك الفعلي. لم يتأكد بعد استقرار تحديد الموقع عبر الملحق. يمكنك مراجعة دقة الموقع ومصدره في «البيانات والسجلات».";
+"map.live.pending_lock.distant_detail" = "يبعد الهدف أكثر من 15 كم عن آخر موقع معروف للجهاز. راجع التشخيص للتحقق.";
 "map.live.refresh_button" = "تحديث خدمات الموقع بنقرة واحدة (دليل PiP)";
 "map.live.connecting" = "جارٍ إنشاء قناة الإكسسوار المحلية ومصادقة MFi…";
 "map.live.waking_sub" = "تمت المصادقة. جارٍ إيقاظ اشتراك GPS الإكسسوار…";
 "map.live.injecting" = "جارٍ بث NMEA بمعدل عالٍ، في انتظار قفل النظام…";
-"map.live.force_refresh" = "تحديث";
+"map.live.force_refresh" = "تحديث يدوي";
 
 "map.search.error.not_found" = "لم يُعثر على أماكن مطابقة. جرب كلمة بحث أخرى.";
 "map.search.error.throttled" = "عمليات بحث كثيرة جدًا. الرجاء المحاولة مجددًا بعد قليل.";
@@ -235,11 +258,11 @@
 "gpx.error.too_large" = "يتجاوز ملف GPX حد الحجم البالغ 20 ميجابايت.";
 "gpx.error.invalid_xml" = "صيغة XML لـ GPX غير صالحة: %@";
 "gpx.error.no_coordinates" = "لم يُعثر على إحداثيات صالحة في ملف GPX هذا.";
-"gpx.error.stop_session_first" = "أوقف محاكاة المسار النشطة قبل استيراد ملف GPX.";
+"gpx.error.stop_session_first" = "أوقف الجلسة الحالية قبل استيراد ملف GPX هذا.";
 
 /* Backup & Migration (JSON) */
 "settings.section.backup" = "النسخ الاحتياطي والترحيل";
-"settings.backup.footer" = "صدّر جميع الأماكن والمسارات المحفوظة كنسخة احتياطية JSON لنقل الجهاز أو المشاركة. يدمج الاستيراد العناصر بأمان دون تكرار؛ يمكنك أيضًا استيراد مسارات GPX مباشرة هنا.";
+"settings.backup.footer" = "يمكن تصدير الأماكن والمسارات بصيغة JSON أو استيراد GPX. قد يؤدي الدمج إلى تحديث عناصر حالية. أنشئ نسخة احتياطية أولًا.";
 "backup.action.export" = "تصدير الأماكن والمسارات (JSON)";
 "backup.action.import" = "استيراد نسخة احتياطية (JSON)";
 "backup.action.import_any" = "استيراد نسخة احتياطية أو GPX";
@@ -284,15 +307,23 @@
 "logs.copy_entry" = "نسخ هذا السجل مع إخفاء البيانات الحساسة";
 "logs.copy_hint" = "اضغط على زر النسخ لنسخ كل السجلات أو اضغط مطولًا على سجل لنسخه وحده. تُخفى الإحداثيات في الحالتين.";
 "logs.events_count" = "%d حدث";
+"logs.dropped" = "عدد السجلات القديمة المحذوفة %d";
 "logs.empty.title" = "لا توجد أحداث بروتوكول";
 "logs.empty.subtitle" = "ابدأ جلسة موقع لفحص مصافحات iAP2 المباشرة وتدفقات NMEA.";
 "logs.search.prompt" = "تصفية الأحداث (مثل FFFA / acknowledged)";
 "logs.telemetry.title" = "بيانات CoreLocation المباشرة";
+"logs.telemetry.age" = "آخر قراءة قبل %.0f ث";
+"logs.telemetry.stale_age" = "قراءة قديمة قبل %.0f ث";
+"logs.telemetry.invalid_time" = "وقت القراءة غير صالح";
+"logs.telemetry.vertical" = "الخطأ الرأسي ±%.1f م";
+"logs.telemetry.target" = "الهدف · WGS-84";
+"logs.telemetry.distance" = "قراءة الموقع عن الهدف";
+"logs.telemetry.waiting" = "بانتظار قراءة جديدة…";
 "logs.telemetry.monitoring" = "قراءة مصدر الموقع المباشر المُبلَّغ عنه من iOS";
 "logs.telemetry.idle" = "التحقق مما إذا كان iOS يتعرف على GPS الخارجي";
 "logs.telemetry.start" = "مراقبة";
-"logs.telemetry.coords" = "خط العرض / خط الطول";
-"logs.telemetry.acc_alt" = "الدقة / الارتفاع";
+"logs.telemetry.coords" = "الموقع الوارد · WGS-84";
+"logs.telemetry.acc_alt" = "الدقة الأفقية / الارتفاع";
 "logs.telemetry.simulated" = "محاكاة برمجية";
 "logs.telemetry.accessory" = "إكسسوار";
 "logs.telemetry.hint" = "انقر على \"مراقبة\" أعلاه لفحص علامات sourceInformation في iOS بشكل فوري.";
@@ -305,28 +336,28 @@
 "pip.step1.headline" = "① أوقف خدمات الموقع";
 "pip.step1.subtitle" = "الخصوصية والأمان ← خدمات الموقع\nيبدأ العد التنازلي 7 ثوانٍ تلقائيًا عند الإيقاف";
 "pip.step1.subtitle_seconds" = "الخصوصية والأمان ← خدمات الموقع\nيبدأ العد التنازلي %d ثانية تلقائيًا عند الإيقاف";
-"pip.step1.distant_subtitle_seconds" = "الخصوصية والأمان ← خدمات الموقع\nمؤقت %d ثانية؛ أوقف Wi-Fi من الإعدادات أيضًا";
-"pip.step1.restore.subtitle" = "الخصوصية والأمان ← خدمات الموقع\nيمسح الذاكرة ويبدأ العد التنازلي 7 ثوانٍ تلقائيًا";
-"pip.step2.headline" = "② جارٍ مسح ذاكرة الموقع المؤقتة للنظام";
-"pip.step2.restore.headline" = "② جارٍ مسح ذاكرة الإكسسوار المؤقتة";
+"pip.step1.distant_subtitle_seconds" = "الخصوصية والأمن ← خدمات الموقع\nانتظر %d ث بعد الإيقاف ثم تحقّق من الموقع";
+"pip.step1.restore.subtitle" = "الخصوصية والأمن ← خدمات الموقع\nانتظر انتهاء العد التنازلي بعد الإيقاف";
+"pip.step2.headline" = "② العد التنازلي للتحديث";
+"pip.step2.restore.headline" = "② العد التنازلي للاستعادة";
 "pip.step2.subtitle" = "أبقِ خدمات الموقع مُوقفة حتى ينتهي المؤقت";
 "pip.step3.enable.headline" = "③ شغّل خدمات الموقع";
-"pip.step3.enable.subtitle" = "سيقفل iReloc GPS الإكسسوار تلقائيًا";
-"pip.step3.restore.subtitle" = "سيعود iOS إلى GPS الحقيقي فورًا";
+"pip.step3.enable.subtitle" = "بعد التشغيل ينتظر iReloc قراءة جديدة من الملحق";
+"pip.step3.restore.subtitle" = "بعد التشغيل انتظر موقعًا جديدًا من الجهاز";
 "pip.step3.reopened.headline" = "③ أُعيد تفعيل خدمات الموقع";
-"pip.step3.reopened.subtitle" = "جارٍ قفل GPS الإكسسوار، انتظر من 1 إلى 2 ثانية…";
+"pip.step3.reopened.subtitle" = "بانتظار بيانات موقع جديدة…";
 "pip.step3.subscribed.headline" = "③ تم الاشتراك في GPS الإكسسوار";
-"pip.step3.subscribed.subtitle" = "جارٍ قفل الإحداثيات المستهدفة، انتظر من 1 إلى 2 ثانية…";
-"pip.step3.retry_longer.headline" = "لا يزال يُقفل · أوقف مجددًا";
-"pip.step3.retry_longer.subtitle" = "أوقف خدمات الموقع مجددًا لمدة %d ثانية وتحقق من إيقاف Wi-Fi في الإعدادات";
-"pip.step3.restoring.headline" = "③ جارٍ الحصول على GPS الحقيقي…";
-"pip.step3.restoring.subtitle" = "أُعيد تفعيل خدمات الموقع، انتظر من 1 إلى 2 ثانية";
+"pip.step3.subscribed.subtitle" = "جارٍ التحقق من الموقع والدقة…";
+"pip.step3.retry_longer.headline" = "الموقع غير مؤكّد";
+"pip.step3.retry_longer.subtitle" = "راجع التشخيص. عند الإيقاف مجددًا يبدأ عدّ تنازلي لمدة %d ث";
+"pip.step3.restoring.headline" = "③ بانتظار موقع الجهاز";
+"pip.step3.restoring.subtitle" = "خدمات الموقع مفعّلة. بانتظار قراءة جديدة…";
 "pip.countdown.seconds" = "%d ث";
 "pip.countdown.now" = "شغّل الآن!";
-"pip.finish.succeeded.headline" = "GPS الإكسسوار نشط";
-"pip.finish.succeeded.message" = "تم قفل \"%@\". آمن التبديل إلى أي تطبيق.";
-"pip.finish.restored.headline" = "تمت استعادة GPS الحقيقي";
-"pip.finish.restored.message" = "تم التبديل إلى GPS الجهاز. آمن التبديل بين التطبيقات.";
+"pip.finish.succeeded.headline" = "تم تأكيد موقع الملحق";
+"pip.finish.succeeded.message" = "تطابق آخر قراءة للملحق «%@»";
+"pip.finish.restored.headline" = "تم استلام موقع الجهاز";
+"pip.finish.restored.message" = "وصلت قراءة جديدة من الجهاز بعد الإيقاف";
 "pip.finish.cancelled.headline" = "تم إلغاء تحديث الموقع";
 "pip.finish.stopped.message" = "توقفت جلسة الموقع";
 
@@ -348,14 +379,14 @@
 "intent.prompt.choose_favorite" = "أي مكان محفوظ تريد تحديد موقعه؟";
 
 "intent.start_favorite.title" = "بدء الموقع الافتراضي";
-"intent.start_favorite.desc" = "اختر مفضلة، وابدأ GPS الافتراضي، وشغّل مؤقت PiP للتحديث 7 ثوانٍ، وانتقل إلى خدمات موقع iOS لمسح الذاكرة المؤقتة (يُخرج أيضًا prefs: URL).";
+"intent.start_favorite.desc" = "ابدأ من مكان مفضّل. يمكنك عرض دليل التحديث أو محاولة فتح إعدادات الموقع.";
 "intent.start_favorite.short" = "بدء الموقع";
-"Locate ${place} and refresh cache" = "تحديد موقع ${place} وتحديث الذاكرة المؤقتة";
+"Locate ${place} and refresh cache" = "تعيين الموقع إلى ${place}";
 
 "intent.stop.title" = "إيقاف الموقع الافتراضي";
-"intent.stop.desc" = "افصل الإكسسوار الافتراضي، وشغّل مؤقت PiP للاستعادة 7 ثوانٍ، وانتقل مباشرة إلى خدمات موقع iOS لمسح الذاكرة المؤقتة المتبقية.";
+"intent.stop.desc" = "افصل الملحق وانتظر موقعًا جديدًا من الجهاز. يمكنك عرض دليل الاستعادة.";
 "intent.stop.short" = "إيقاف الموقع";
-"Stop virtual location and refresh cache" = "إيقاف الموقع الافتراضي وتحديث الذاكرة المؤقتة";
+"Stop virtual location and refresh cache" = "إيقاف الموقع الافتراضي";
 
 /* Joystick (Free-Roam) */
 "mode.joystick" = "ذراع التحكم";
@@ -396,26 +427,26 @@
 "route.status.moving_lap_goal" = "جارٍ المحاكاة · الدورة %d/%d";
 
 /* Distant Location Warning & Anti-Snapback Proxy Rules */
-"map.distant.warning" = "يبعد %@ عن موقعك الحقيقي (>15 كم) وقد يرتد. استخدم وضع الطيران (مع إيقاف Wi-Fi من الإعدادات) أو اضغط على قواعد الوكيل يمينًا.";
+"map.distant.warning" = "يبعد الهدف %@ عن آخر موقع معروف للجهاز. بعد 15 كم يتطلب التأكيد قراءتين صالحتين متتاليتين.";
 "map.distant.rules_button" = "قواعد الوكيل";
 "settings.refresh_countdown.title" = "عداد تحديث PiP";
 "settings.refresh_countdown.auto" = "تلقائي (7 ث / 18 ث)";
 "settings.refresh_countdown.seconds" = "%d ثانية";
 "route.action.reverse" = "عكس المسار";
 "settings.proxy_rules.title" = "قواعد وكيل منع الارتداد";
-"settings.proxy_rules.subtitle" = "قواعد gs-loc آمنة لـ Surge / Shadowrocket / Loon";
+"settings.proxy_rules.subtitle" = "إعدادات شبكة اختيارية تختلف نتائجها حسب البيئة";
 "settings.shortcuts.route_summary" = "اختر مسارًا محفوظًا وابدأ محاكاة المسار مباشرة";
 "settings.shortcuts.coord_summary" = "مرّر خط عرض/طول مخصص (WGS-84 أو GCJ-02) من الأتمتة";
 
 "proxy_rules.title" = "قواعد منع الارتداد";
-"proxy_rules.intro.title" = "استقرار الأقفال بعيدة المدى (>15 كم)";
-"proxy_rules.intro.body" = "حجب نقاط التحقق من Wi-Fi/الشبكة الخاصة بـ Apple gs-loc يمنع الإحداثيات البعيدة من الارتداد دون تبديل وضع الطيران.";
+"proxy_rules.intro.title" = "قواعد شبكة اختيارية";
+"proxy_rules.intro.body" = "قد تؤثر القواعد في خدمات الموقع ولا تضمن الاستقرار. لا يبيّن مسار الشبكة القواعد التي طُبقت.";
 "proxy_rules.format.header" = "تنسيق القاعدة";
 "proxy_rules.format.label" = "تطبيق الوكيل";
 "proxy_rules.copy" = "نسخ القواعد";
 "proxy_rules.copied" = "تم النسخ إلى الحافظة";
 "proxy_rules.export_file" = "تصدير ملف الوحدة / الإضافة";
-"proxy_rules.warning.footer" = "يحجب فقط gs-loc.apple.com وgs-loc-cn.apple.com. لا تحجب ls.apple.com بشكل شامل، وإلا ستتوقف بلاطات خرائط Apple والبحث وتوجيه الطرق.";
+"proxy_rules.warning.footer" = "إذا واجهت مشاكل في وظائف أخرى، فأعِد إعدادات الشبكة السابقة وتحقّق مجددًا.";
 
 /* Places Search, Grouping & Full Editor */
 "places.search.placeholder" = "ابحث في الأماكن والمجموعات والمسارات المحفوظة";
@@ -467,11 +498,11 @@
 "places.tab.favorites_short" = "المفضلة";
 "places.tab.points_only" = "الأماكن";
 "places.tab.routes_only" = "المسارات";
-"proxy_rules.badge.safe_maps" = "الخرائط سليمة";
-"proxy_rules.checklist.block" = "منع الارتداد عبر Wi-Fi و IP";
+"proxy_rules.badge.safe_maps" = "اختياري";
+"proxy_rules.checklist.block" = "تحقّق من وقت آخر قراءة ومصدرها ودقتها";
 "proxy_rules.checklist.header" = "قائمة التحقق";
-"proxy_rules.checklist.search" = "الحفاظ على البحث عن الأماكن والعناوين";
-"proxy_rules.checklist.tiles" = "تحميل خرائط Apple والأقمار الصناعية بشكل طبيعي";
+"proxy_rules.checklist.search" = "اختبر البحث عن الأماكن والعناوين";
+"proxy_rules.checklist.tiles" = "تحقّق من تحميل الخرائط وصور الأقمار الصناعية";
 "proxy_rules.copy_client_cta" = "نسخ قواعد %@";
 "proxy_rules.copy_short" = "نسخ";
 "proxy_rules.export_file_short" = "تصدير";

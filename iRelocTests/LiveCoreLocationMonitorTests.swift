@@ -58,16 +58,108 @@ final class LiveCoreLocationMonitorTests: XCTestCase {
         XCTAssertEqual(events.count, 1)
         let fields = try XCTUnwrap(events.first)
         XCTAssertEqual(Set(fields.keys), [
-            "source", "batch_count", "source_changes", "first_known_accessory",
+            "source", "batch_count", "delivery_delay_ms", "source_changes", "first_known_accessory",
             "last_known_accessory", "non_accessory_count", "fresh_device_count"
         ])
         XCTAssertEqual(fields["source"] as? String, "keepalive")
         XCTAssertEqual(fields["batch_count"] as? Int, 3)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(fields["delivery_delay_ms"] as? Double), 0)
         XCTAssertEqual(fields["source_changes"] as? Int, 2)
         XCTAssertEqual(fields["first_known_accessory"] as? Bool, true)
         XCTAssertEqual(fields["last_known_accessory"] as? Bool, true)
         XCTAssertEqual(fields["non_accessory_count"] as? Int, 1)
         XCTAssertEqual(fields["fresh_device_count"] as? Int, 1)
+    }
+
+    func testBatchSummaryUsesCurrentDeliveryDelayBeforeTheLastFixIsProcessed() throws {
+        let batch = [fix(accessory: false), fix(accessory: true)]
+        let delivery = LocationDelivery(receivedAt: 12, batchCount: batch.count)
+        for source in [LocationDiagnosticSource.keepalive, .standalone] {
+            var events: [[String: Any]] = []
+            source.reportBatch(batch, delivery: delivery, processedAt: 15) { name, fields in
+                XCTAssertEqual(name, "location_batch_source_changed")
+                events.append(fields)
+            }
+            XCTAssertEqual(events.count, 1)
+            let fields = try XCTUnwrap(events.first)
+            XCTAssertEqual(fields["batch_count"] as? Int, 2)
+            XCTAssertEqual(fields["delivery_delay_ms"] as? Double, 3_000)
+        }
+    }
+
+    @MainActor
+    func testDeliveryIsForwardedOnceAndOnlyVisibleDuringTheCallback() async throws {
+        let keepAlive = BackgroundKeepAlive()
+        let monitor = LiveCoreLocationMonitor()
+        let manager = CLLocationManager()
+        let batch = [fix(accessory: true, age: 1), fix(accessory: true)]
+        keepAlive.prepareForSession()
+        defer { keepAlive.stop() }
+        monitor.setExternalFeedActive(true)
+        var deliveries: [LocationDelivery] = []
+        var forwardedAt: TimeInterval?
+        keepAlive.onLocationUpdate = { [weak keepAlive] loc in
+            let delivery = keepAlive?.lastDelivery
+            forwardedAt = delivery?.receivedAt
+            monitor.ingestExternalLocation(loc, publishToUI: false, delivery: delivery)
+        }
+        monitor.onTelemetryUpdate = { [weak monitor] _ in
+            if let delivery = monitor?.lastDelivery { deliveries.append(delivery) }
+        }
+
+        let before = ProcessInfo.processInfo.systemUptime
+        keepAlive.locationManager(manager, didUpdateLocations: [])
+        keepAlive.locationManager(manager, didUpdateLocations: batch)
+        XCTAssertEqual(deliveries.count, 1)
+        let external = try XCTUnwrap(deliveries.first)
+        XCTAssertEqual(external.receivedAt, forwardedAt)
+        XCTAssertGreaterThanOrEqual(external.receivedAt, before)
+        XCTAssertLessThanOrEqual(external.receivedAt, ProcessInfo.processInfo.systemUptime)
+        XCTAssertEqual(external.batchCount, batch.count)
+        XCTAssertNil(keepAlive.lastDelivery)
+        XCTAssertNil(monitor.lastDelivery)
+
+        monitor.setExternalFeedActive(false)
+        monitor.locationManager(manager, didUpdateLocations: [fix()])
+        XCTAssertEqual(deliveries.count, 2)
+        XCTAssertEqual(deliveries.last?.batchCount, 1)
+        XCTAssertNil(monitor.lastDelivery)
+    }
+
+    @MainActor
+    func testQueuedUpdatesCannotCrossSessionOrFeedChanges() async {
+        let keepAlive = BackgroundKeepAlive()
+        let monitor = LiveCoreLocationMonitor()
+        let manager = CLLocationManager()
+        let batch = [fix(accessory: false), fix(accessory: true)]
+        keepAlive.prepareForSession()
+        defer { keepAlive.stop() }
+        keepAlive.onLocationUpdate = { _ in XCTFail("Old session delivered a fix") }
+        monitor.onTelemetryUpdate = { _ in XCTFail("Old standalone feed delivered a fix") }
+        keepAlive.onDiagnostic = { name, _ in
+            if name.hasPrefix("location_batch") || name == "location_error" { XCTFail("Late callback: \(name)") }
+        }
+        monitor.onDiagnostic = keepAlive.onDiagnostic
+
+        // Queue both callbacks while the main actor still owns the old sessions.
+        let queued = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let error = NSError(domain: kCLErrorDomain, code: 0)
+            keepAlive.locationManager(manager, didUpdateLocations: batch)
+            monitor.locationManager(manager, didUpdateLocations: batch)
+            keepAlive.locationManager(manager, didFailWithError: error)
+            monitor.locationManager(manager, didFailWithError: error)
+            queued.signal()
+        }
+        guard queued.wait(timeout: .now() + 2) == .success else { return XCTFail("Callbacks did not queue") }
+        keepAlive.stop()
+        keepAlive.prepareForSession()
+        monitor.setExternalFeedActive(true)
+        monitor.setExternalFeedActive(false)
+        await withCheckedContinuation { done in
+            DispatchQueue.main.async { done.resume() }
+        }
+        XCTAssertNil(monitor.latestRaw)
     }
 
     @MainActor
@@ -94,6 +186,7 @@ final class LiveCoreLocationMonitorTests: XCTestCase {
         XCTAssertEqual(events.count, 1)
         let fields = try XCTUnwrap(events.first)
         XCTAssertEqual(fields["source"] as? String, "standalone")
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(fields["delivery_delay_ms"] as? Double), 0)
         XCTAssertEqual(fields["source_changes"] as? Int, 1)
         XCTAssertEqual(fields["first_known_accessory"] as? Bool, false)
         XCTAssertEqual(fields["last_known_accessory"] as? Bool, true)
@@ -146,7 +239,8 @@ final class LiveCoreLocationMonitorTests: XCTestCase {
                 fix(horizontalAccuracy: -1, accessory: false), fix(accessory: false, simulated: true), fix()
             ]
         ] {
-            LocationDiagnosticSource.keepalive.reportBatch(batch) { name, _ in
+            let delivery = LocationDelivery(receivedAt: 12, batchCount: batch.count)
+            LocationDiagnosticSource.keepalive.reportBatch(batch, delivery: delivery) { name, _ in
                 XCTFail("Unexpected batch event: \(name)")
             }
         }

@@ -28,8 +28,9 @@ extension MapControlDeck {
         } else if viewModel.isLocationReducedAccuracy {
             return "reduced"
         } else if viewModel.snapshot.isRunning {
-            return "running-\(viewModel.injectionPhase)-\(viewModel.needsLocationServiceRefresh)"
-        } else if viewModel.isRestoringRealLocation {
+            let reason = viewModel.telemetryStore.displayedLocationNotice?.rawValue ?? ""
+            return "running-\(viewModel.injectionPhase)-\(viewModel.needsLocationServiceRefresh)-\(reason)"
+        } else if viewModel.isRestoringRealLocation || viewModel.needsRestoreLocationRefresh {
             return "restoring-\(viewModel.needsRestoreLocationRefresh)"
         } else if viewModel.realLocationRestoredNotice && !isRouteMode && !isJoystickMode {
             return "restored"
@@ -89,7 +90,7 @@ extension MapControlDeck {
                         .background(iRelocTheme.amberSolid.opacity(0.14), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     } else if viewModel.snapshot.isRunning {
                         liveTriggerStatusBanner
-                    } else if viewModel.isRestoringRealLocation {
+                    } else if viewModel.isRestoringRealLocation || viewModel.needsRestoreLocationRefresh {
                         restoreLocationStatusBanner
                     } else if viewModel.realLocationRestoredNotice && !isRouteMode && !isJoystickMode {
                         HStack(spacing: 8) {
@@ -123,7 +124,7 @@ extension MapControlDeck {
 
     private func distantLocationWarningBanner(_ meters: Double) -> some View {
         HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "airplane")
+            Image(systemName: "mappin.and.ellipse")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
                 .frame(width: 28, height: 28)
@@ -221,6 +222,24 @@ extension MapControlDeck {
 
     @ViewBuilder
     private var liveTriggerStatusBanner: some View {
+        if let notice = viewModel.telemetryStore.displayedLocationNotice {
+            if viewModel.needsLocationServiceRefresh && notice != .waitingForSecond {
+                locationRefreshBanner(notice.detail)
+            } else if viewModel.injectionPhase == .recovering && !viewModel.isLocationRefreshGuideActive {
+                locationRefreshBanner(notice.detail, optional: true)
+            } else {
+                locationProgressBanner(
+                    notice.detail,
+                    allowRefresh: viewModel.injectionPhase == .injectingPendingLock && !viewModel.isLocationRefreshGuideActive
+                )
+            }
+        } else {
+            phaseStatusBanner
+        }
+    }
+
+    @ViewBuilder
+    private var phaseStatusBanner: some View {
         switch viewModel.injectionPhase {
         case .activeConfirmed:
             HStack(alignment: .top, spacing: 8) {
@@ -268,11 +287,12 @@ extension MapControlDeck {
         }
     }
 
-    private func locationRefreshBanner(_ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func locationRefreshBanner(_ detail: String, optional: Bool = false) -> some View {
+        let accent = optional ? iRelocTheme.onSurfaceVariant : iRelocTheme.amberSolid
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "bolt.circle.fill")
-                    .foregroundStyle(iRelocTheme.amberSolid)
+                Image(systemName: optional ? "info.circle" : "bolt.circle.fill")
+                    .foregroundStyle(accent)
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(iRelocTheme.onSurface)
@@ -284,12 +304,12 @@ extension MapControlDeck {
                     iRelocTheme.hapticMedium()
                     viewModel.launchOneTapLocationRefresh()
                 } label: {
-                    Label(L10n.tr("map.live.refresh_button"), systemImage: "pip.enter")
+                    Label(L10n.tr(optional ? "map.live.force_refresh" : "map.live.refresh_button"), systemImage: "pip.enter")
                         .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
-                        .background(iRelocTheme.amberSolid, in: Capsule())
-                        .foregroundStyle(.white)
+                        .background(optional ? iRelocTheme.surfaceLowest : iRelocTheme.amberSolid, in: Capsule())
+                        .foregroundStyle(optional ? iRelocTheme.onSurface : Color.white)
                 }
                 .buttonStyle(.plain)
 
@@ -311,10 +331,10 @@ extension MapControlDeck {
             }
         }
         .padding(12)
-        .background(iRelocTheme.amberSolid.opacity(0.12), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(iRelocTheme.amberSolid.opacity(0.28), lineWidth: 0.85)
+                .strokeBorder(accent.opacity(0.28), lineWidth: 0.85)
         )
     }
 

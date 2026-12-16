@@ -477,7 +477,9 @@ struct InteractiveMKMapView: UIViewRepresentable {
         var lastRoutePointCount: Int = 0
         var lastWaypointCount: Int = 0
         var lastRunningColorState = false
-        let activePinTitle = L10n.tr("map.pin.active")
+        var activePinTitle: String {
+            L10n.tr(activeHeadingDegrees == nil ? "map.pin.active" : "map.pin.simulated")
+        }
         let pendingPinTitle = L10n.tr("map.pin.pending")
         private var lastFreehandEnabled: Bool?
         private var lastFreehandHead: CLLocationCoordinate2D?

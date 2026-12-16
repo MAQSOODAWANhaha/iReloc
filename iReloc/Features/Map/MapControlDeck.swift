@@ -323,11 +323,11 @@ struct MapControlDeck: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
-                                        Text(L10n.tr("map.pin.active"))
+                                        Text(L10n.tr(viewModel.pendingLocation == nil ? "map.pin.active" : "map.pin.pending"))
                                             .font(.caption.weight(.medium))
                                             .foregroundStyle(iRelocTheme.onSurfaceVariant)
 
-                                        if let distMeters = viewModel.distanceFromRealLocationMeters {
+                                        if viewModel.pendingLocation == nil, let distMeters = viewModel.distanceFromRealLocationMeters {
                                             distanceFromRealPill(distMeters)
                                         }
                                     }

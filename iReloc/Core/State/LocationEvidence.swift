@@ -1,0 +1,158 @@
+import Foundation
+
+/// A vertical trend is meaningful only across consecutive accessory readings.
+/// Coordinates stay in memory and never enter the diagnostic payload.
+struct LocationVerticalTrend {
+    private(set) var previous: LiveLocationTelemetry?
+    private var lastDelivery: TimeInterval?
+    private(set) var increases = 0
+    private(set) var movementBand = "unknown"
+
+    var frozen: Bool { increases >= 6 && (previous?.verticalAccuracy ?? 0) >= 20 }
+
+    mutating func observe(_ location: LiveLocationTelemetry, fixed: Bool,
+                          silenceLimit: TimeInterval, receivedAt: TimeInterval) {
+        defer { previous = location; lastDelivery = receivedAt }
+        guard let prev = previous, let lastDelivery else { return }
+        let gap = location.timestamp.timeIntervalSince(prev.timestamp)
+        if fixed && (gap <= 0 || gap >= silenceLimit || receivedAt - lastDelivery >= silenceLimit) {
+            increases = 0
+            movementBand = "unknown"
+            return
+        }
+        let movement = RouteGeometry.distanceMeters(
+            lat1: prev.latitude, lon1: prev.longitude, lat2: location.latitude, lon2: location.longitude
+        )
+        let floor = fixed ? 1.5 : 0.5
+        movementBand = movement < floor ? "stationary" : (movement < 80 ? "local" : "large")
+        if movement < floor, prev.isProducedByAccessory == true, location.isProducedByAccessory == true,
+           (!fixed || (prev.isSimulatedBySoftware != true && location.isSimulatedBySoftware != true)),
+           prev.verticalAccuracy.isFinite, prev.verticalAccuracy > 0,
+           location.verticalAccuracy.isFinite, location.verticalAccuracy > prev.verticalAccuracy + 0.05 {
+            increases += 1
+        } else {
+            increases = 0
+        }
+    }
+}
+
+/// Evidence about a fixed target, independent of the motion gate and packet counters.
+struct LocationEvidence {
+    private var reference: LiveLocationTelemetry?
+    private var confirmedTarget = false
+    private var firstOutside: Date?
+    private var previousOutside: Date?
+    private var outsideAccessory: Bool?
+    private var firstNearReference: Date?
+    private(set) var outsideStreak = 0
+    private(set) var deviceStreak = 0
+    private(set) var baselineRelation = "unknown"
+    private(set) var position = "unknown"
+    private(set) var notice: LocationNotice?
+
+    mutating func start(reference: LiveLocationTelemetry?, at now: Date) {
+        self = Self()
+        if let reference, reference.isSimulatedBySoftware == false,
+           reference.isUsableDeviceFix(at: now, maximumAge: 15) {
+            self.reference = reference
+        }
+    }
+
+    mutating func resetWindow(discardReference: Bool = false) {
+        let retained = discardReference ? nil : reference
+        self = Self()
+        reference = retained
+    }
+
+    mutating func breakStreak() {
+        firstOutside = nil
+        firstNearReference = nil
+        previousOutside = nil
+        outsideAccessory = nil
+        outsideStreak = 0
+        deviceStreak = 0
+    }
+
+    mutating func observe(_ fix: LocationFixAssessment, location: LiveLocationTelemetry,
+                          confirmed: Bool, silenceLimit: TimeInterval, now: Date) {
+        guard fix.distance.isFinite, fix.distance >= 0 else {
+            breakStreak()
+            position = "unknown"
+            baselineRelation = "unknown"
+            notice = .unusable
+            return
+        }
+        let close = fix.distance < fix.tolerance
+        position = close ? "near_target" : "uncertain"
+        baselineRelation = "unknown"
+        notice = nil
+        if confirmed { confirmedTarget = true }
+        guard fix.fixed, fix.subscribed, fix.hasAcknowledgement, fix.fresh else {
+            breakStreak()
+            return
+        }
+        guard let accessory = fix.accessory, fix.simulated != true else {
+            breakStreak()
+            notice = .unknownSource
+            return
+        }
+        guard !fix.lowAccuracy else {
+            breakStreak()
+            notice = .lowAccuracy
+            return
+        }
+        if close {
+            breakStreak()
+            if !accessory { notice = .deviceSource }
+            else if fix.frozen { notice = .verticalTrend }
+            return
+        }
+        guard confirmedTarget, fix.distance > fix.tolerance + fix.horizontal else {
+            breakStreak()
+            notice = accessory || confirmedTarget ? .checkingDeviation : .deviceSource
+            return
+        }
+
+        let time = location.timestamp
+        if let previousOutside {
+            let gap = time.timeIntervalSince(previousOutside)
+            if gap <= 0 || gap >= silenceLimit || outsideAccessory != accessory { breakStreak() }
+        }
+        previousOutside = time
+        outsideAccessory = accessory
+        outsideStreak += 1
+        if firstOutside == nil { firstOutside = time }
+        let sustained = time.timeIntervalSince(firstOutside ?? time) >= 1
+        position = sustained ? "outside_target" : "checking_deviation"
+        notice = sustained ? .outsideTarget : .checkingDeviation
+
+        guard !accessory, fix.simulated == false else {
+            firstNearReference = nil
+            deviceStreak = 0
+            return
+        }
+        deviceStreak += 1
+        guard let reference, reference.isUsableDeviceFix(at: now, maximumAge: 300) else {
+            self.reference = nil
+            firstNearReference = nil
+            return
+        }
+        let separation = RouteGeometry.distanceMeters(
+            lat1: reference.latitude, lon1: reference.longitude,
+            lat2: location.latitude, lon2: location.longitude
+        )
+        // Triangle inequality gives a lower bound on the separation of the two targets.
+        guard separation + fix.horizontal + reference.horizontalAccuracy <= fix.tolerance,
+              fix.distance - separation > 2 * fix.tolerance else {
+            baselineRelation = separation > fix.tolerance + fix.horizontal + reference.horizontalAccuracy ? "far" : "unknown"
+            firstNearReference = nil
+            return
+        }
+        baselineRelation = "near"
+        if let firstNearReference {
+            if sustained && time.timeIntervalSince(firstNearReference) >= 1 { notice = .nearBaseline }
+        } else {
+            firstNearReference = time
+        }
+    }
+}

@@ -532,7 +532,9 @@ struct MapPickerView: View {
             }
             .buttonStyle(.plain)
             .disabled(pendingFlyToRealLocation && !viewModel.snapshot.isRunning)
-            .accessibilityLabel(viewModel.snapshot.isRunning ? L10n.tr("map.pin.active") : L10n.tr("tab.location"))
+            .accessibilityLabel(viewModel.snapshot.isRunning
+                ? L10n.tr(viewModel.isRouteSessionActive || viewModel.isJoystickSessionActive ? "map.pin.simulated" : "map.pin.active")
+                : L10n.tr("tab.location"))
         }
         .frame(width: 40)
         .background {

@@ -1,5 +1,10 @@
 import SwiftUI
 
+extension LocationNotice {
+    var title: String { L10n.tr("map.notice.\(rawValue).title") }
+    var detail: String { L10n.tr("map.notice.\(rawValue).detail") }
+}
+
 /// Read live values inside this view's body so a packet never invalidates its parent.
 struct TelemetryObserved<Content: View>: View {
     @ObservedObject var telemetryStore: LiveSessionTelemetryStore
@@ -34,10 +39,10 @@ struct MapSessionStatusPill: View {
                             color: statusDotColor,
                             isPulsing: telemetry.snapshot.isRunning
                         )
-                        Text(statusPillTitle)
+                        Text(viewModel.locationStatusTitle)
                             .font(.caption.monospacedDigit().weight(.medium))
                             .foregroundStyle(iRelocTheme.onSurface)
-                            .lineLimit(1)
+                            .lineLimit(2)
                             .minimumScaleFactor(0.85)
                     }
 
@@ -68,7 +73,7 @@ struct MapSessionStatusPill: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(L10n.tr("tab.logs"))
-        .accessibilityValue(Text(statusPillTitle))
+        .accessibilityValue(Text(viewModel.locationStatusTitle))
     }
 
     private var liveSimulationStatusLine: some View {
@@ -115,6 +120,7 @@ struct MapSessionStatusPill: View {
     }
 
     private var statusDotColor: Color {
+        if viewModel.locationPermissionTitle != nil || telemetry.displayedLocationNotice != nil { return iRelocTheme.amber }
         switch telemetry.injectionPhase {
         case .activeConfirmed:
             return iRelocTheme.emerald
@@ -126,23 +132,35 @@ struct MapSessionStatusPill: View {
             return iRelocTheme.accent
         }
     }
+}
 
-    private var statusPillTitle: String {
-        switch telemetry.injectionPhase {
+extension iRelocViewModel {
+    fileprivate var locationPermissionTitle: String? {
+        guard snapshot.isRunning else { return nil }
+        if locationAuthorizationStatus == .denied || locationAuthorizationStatus == .restricted {
+            return L10n.tr("map.status.permission_off")
+        }
+        return isLocationReducedAccuracy ? L10n.tr("map.status.reduced") : nil
+    }
+
+    /// The map and the telemetry panel describe the same session.
+    var locationStatusTitle: String {
+        if let title = locationPermissionTitle ?? telemetryStore.displayedLocationNotice?.title { return title }
+        switch injectionPhase {
         case .activeConfirmed:
             return L10n.tr("map.status.confirmed")
         case .qualityDegraded:
             return L10n.tr("map.status.quality_degraded")
         case .recovering:
-            return viewModel.needsLocationServiceRefresh
+            return needsLocationServiceRefresh
                 ? L10n.tr("map.status.recovery_pending")
                 : L10n.tr("map.status.recovering")
         case .injectingPendingLock:
-            return viewModel.needsLocationServiceRefresh
-                ? L10n.format("map.status.pending_refresh", telemetry.snapshot.packetsAcknowledged)
-                : L10n.format("map.status.switching", telemetry.snapshot.packetsAcknowledged)
+            return needsLocationServiceRefresh
+                ? L10n.format("map.status.pending_refresh", snapshot.packetsAcknowledged)
+                : L10n.format("map.status.switching", snapshot.packetsAcknowledged)
         case .waitingSubscription:
-            return viewModel.needsLocationServiceRefresh ? L10n.tr("map.status.auth_refresh") : L10n.tr("map.status.auth_waking")
+            return needsLocationServiceRefresh ? L10n.tr("map.status.auth_refresh") : L10n.tr("map.status.auth_waking")
         case .connecting:
             return L10n.tr("map.status.connecting")
         case .idle:

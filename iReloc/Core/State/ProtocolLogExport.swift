@@ -9,18 +9,20 @@ enum ProtocolLogExport {
         text(for: [event])
     }
 
-    static func text(for events: [ProtocolEvent]) -> String {
+    static func text(for events: [ProtocolEvent], droppedEvents: Int = 0) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return events.map { event in
-            "[\(formatter.string(from: event.timestamp))] \(json(for: event))"
+        return events.enumerated().map { index, event in
+            let line = json(for: event, droppedEvents: index == 0 ? droppedEvents : 0)
+            return "[\(formatter.string(from: event.timestamp))] \(line)"
         }.joined(separator: "\n")
     }
 
-    private static func json(for event: ProtocolEvent) -> String {
+    private static func json(for event: ProtocolEvent, droppedEvents: Int) -> String {
         let name = knownEvents.contains(event.name) ? event.name : "unknown"
         var output: [String: Any] = ["event": name]
+        if droppedEvents > 0 { output["dropped_events"] = droppedEvents }
         if let sessionID = event.sessionID { output["session_id"] = sessionID.uuidString }
         if event.isError { output["is_error"] = true }
 
@@ -46,10 +48,10 @@ enum ProtocolLogExport {
     private static let knownEvents: Set<String> = [
         "session_started", "session_stop_requested", "session_ended", "network_changed", "location_sample", "location_error",
         "location_batch_source_changed", "location_batch_device_observed", "authorization_changed",
-        "location_quality_degraded", "location_quality_recovered",
+        "location_quality_degraded", "location_quality_recovered", "location_stall_recovery",
         "refresh_required", "refresh_started", "refresh_countdown_started", "subscription_resumed",
         "manual_retry", "target_changed",
-        "network_offline_lock_boost", "real_location_recovery_started", "real_location_restored",
+        "network_offline_lock_boost", "real_location_recovery_started", "real_location_restored", "real_location_recovery_ended",
         "auto_subscription_pulse", "auto_subscription_reconnect", "auto_subscription_recovery_after_stop",
         "auto_lock_nudge", "reduced_accuracy_detected", "accessory_location_confirmed",
         "accessory_lock_lost", "accessory_screening_blocked", "post_refresh_wake_subscription",
@@ -85,6 +87,22 @@ enum ProtocolLogExport {
     private static let accuracyEvents: Set<String> = [
         "location_sample", "accessory_location_confirmed", "accessory_lock_lost", "accessory_screening_blocked",
         "location_quality_degraded", "location_quality_recovered"
+    ]
+    static let evidenceEvents = accuracyEvents.union([
+        "refresh_required", "network_changed", "manual_retry", "session_ended", "session_stop_requested",
+        "location_stall_recovery", "keepalive_location_pulsed"
+    ])
+    private static let evidenceChoices: [String: Set<String>] = [
+        "position_status": ["unknown", "uncertain", "near_target", "checking_deviation", "outside_target"],
+        "quality_status": ["unknown", "vertical_trend", "low_accuracy", "nominal"],
+        "callback_status": ["waiting", "recent", "silent", "unusable"],
+        "last_fix_source": ["unknown", "simulated", "accessory", "non_accessory"],
+        "baseline_relation": ["unknown", "near", "far"],
+        "movement_band": ["unknown", "stationary", "local", "large"],
+        "notice": Set(LocationNotice.allCases.map(\.rawValue))
+    ]
+    private static let evidenceNumbers: Set<String> = [
+        "last_fix_distance_m", "last_fix_accuracy_m", "last_fix_age_s", "device_streak", "outside_streak"
     ]
 
     private static let networks: Set<String> = [
@@ -125,6 +143,7 @@ enum ProtocolLogExport {
             "clock_changed", "fix_timeout", "quality_timeout"
         ]),
         "location_quality_degraded": fixReasons.union(["callback_timeout", "fix_timeout", "quality_timeout"]),
+        "location_stall_recovery": ["requested", "no_sample"],
         "session_stop_requested": ["user_stop", "switch"],
         "session_ended": ["user_stop", "switch", "completed", "error"],
         "refresh_required": [
@@ -134,6 +153,42 @@ enum ProtocolLogExport {
     ]
 
     private static func safeValue(_ value: Any, for key: String, event: String) -> Any? {
+        if evidenceEvents.contains(event) {
+            if let allowed = evidenceChoices[key] {
+                guard let text = value as? String, allowed.contains(text) else { return nil }
+                return text
+            }
+            if key == "initial_reason", let reason = value as? String,
+               reasons["accessory_lock_lost"]?.contains(reason) == true || reasons["refresh_required"]?.contains(reason) == true {
+                return reason
+            }
+            if key == "advice", event == "refresh_required", let advice = value as? String,
+               ["observe", "check"].contains(advice) { return advice }
+        }
+        if key == "recovery_result", let text = value as? String,
+           let result = LocationSessionDiagnostics.RecoveryResult(rawValue: text) {
+            let expected = result == .restored ? "real_location_restored" : "real_location_recovery_ended"
+            return event == expected ? text : nil
+        }
+        let diagnostic = evidenceEvents.contains(event) || event == "target_changed" || event == "session_started"
+            || event == "subscription_resumed" || event == "authorization_changed" || event == "location_error"
+            || event == "refresh_started" || event == "refresh_countdown_started" || event == "auto_lock_nudge"
+            || event == "app_background" || event == "app_foreground" || event.hasPrefix("keepalive_")
+            || event.hasPrefix("location_batch_")
+        if (diagnostic && ["window_revision", "callback_count", "delivery_delay_ms", "since_confirmed_callback_s"].contains(key))
+            || (event.hasPrefix("location_batch_") && key == "batch_callback_index")
+            || (event.hasPrefix("real_location_") && key == "recovery_attempt")
+            || (event == "location_sample" && key == "after_stall_request_s")
+            || (evidenceEvents.contains(event) && evidenceNumbers.contains(key)) {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.isFinite, number.doubleValue >= 0 else { return nil }
+            return number
+        }
+        if (diagnostic && key == "has_lock") || (event == "location_sample" && key == "backfilled")
+            || (evidenceEvents.contains(event) && (key == "awaiting_second_fix" || key == "candidate_expired")) {
+            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+            return number.boolValue
+        }
         if numbers.contains(key) {
             guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                   number.doubleValue.isFinite else { return nil }

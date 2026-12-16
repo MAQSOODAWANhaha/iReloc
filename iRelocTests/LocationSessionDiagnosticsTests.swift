@@ -443,6 +443,57 @@ final class LocationSessionDiagnosticsTests: XCTestCase {
         }
     }
 
+    func testBatchContextDoesNotReuseOrDoubleCountEarlierDelivery() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0)
+        _ = log.observe(fix(), state: .confirmed, delivery: .init(receivedAt: 1, batchCount: 1), now: 1)
+        let fields = log.context(now: 5, incomingBatch: true)
+        XCTAssertEqual(fields["callback_count"] as? Int, 1)
+        XCTAssertEqual(fields["batch_callback_index"] as? Int, 2)
+        XCTAssertNil(fields["delivery_delay_ms"])
+        XCTAssertNil(fields["batch_count"])
+        XCTAssertNil(fields["last_callback_s"])
+        log.recordIgnoredSample(.duplicate, delivery: .init(receivedAt: 2, batchCount: 3), now: 5)
+        XCTAssertEqual(log.context(now: 5)["callback_count"] as? Int, 2)
+        XCTAssertEqual(log.context(now: 5)["batch_count"] as? Int, 3)
+        XCTAssertEqual(log.context(now: 5)["delivery_delay_ms"] as? Double, 3000)
+    }
+
+    func testBatchCrossingExpiryKeepsProcessedCallbackCountMonotonic() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        var filter = LocationConfirmationFilter()
+        for t in [0.0, 1] {
+            filter.evaluate(fix(), at: time(t))
+            _ = log.observe(fix(), state: filter.state, now: t)
+        }
+        let batch = log.context(now: 11.1, incomingBatch: true)
+        _ = filter.checkFreshness(at: time(11.1))
+        XCTAssertEqual(filter.state, .degraded)
+        let expired = log.context(now: 11.1)
+        let sample = fix(age: 0.3)
+        filter.evaluate(sample, at: time(10.8))
+        _ = log.observe(sample, state: filter.state, delivery: .init(receivedAt: 10.8, batchCount: 2), now: 11.1)
+        let accepted = log.context(now: 11.1)
+        XCTAssertEqual([batch, expired, accepted].compactMap { $0["callback_count"] as? Int }, [2, 2, 3])
+        XCTAssertEqual(batch["batch_callback_index"] as? Int, accepted["callback_count"] as? Int)
+        XCTAssertNil(expired["batch_callback_index"])
+        XCTAssertEqual(accepted["delivery_delay_ms"] as? Double, 300)
+    }
+
+    func testQueuedCallbacksUseDeliveryOrderAndNotThePreviousProcessingTime() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        _ = log.observe(fix(age: 2), state: .confirmed, delivery: .init(receivedAt: 2, batchCount: 1), now: 4)
+        XCTAssertEqual(log.timeoutReason(silenceLimit: 10, now: 12), "callback_timeout")
+        log.recordIgnoredSample(.duplicate, delivery: .init(receivedAt: 3, batchCount: 1), now: 4.01)
+        XCTAssertEqual(log.context(now: 12)["last_callback_s"] as? Double, 9)
+        XCTAssertEqual(log.timeoutReason(silenceLimit: 10, now: 12), "fix_timeout")
+        _ = log.observe(fix(900, age: 1), state: .degraded, delivery: .init(receivedAt: 3.5, batchCount: 1), now: 4.5)
+        XCTAssertEqual(log.timeoutReason(silenceLimit: 10, now: 12), "quality_timeout")
+        XCTAssertEqual(log.timeoutReason(silenceLimit: 10, now: 13.5), "callback_timeout")
+    }
+
     func testDelayedGoodFixDoesNotTurnSilenceIntoQualityLoss() {
         var log = LocationSessionDiagnostics()
         log.start(UUID(), now: 0)

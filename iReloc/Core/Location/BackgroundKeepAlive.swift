@@ -63,10 +63,15 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     private var lastRefreshToggleAt: TimeInterval = 0
     private var lastLocationCallbackAt: TimeInterval = 0
     private var subscriptionActivatedAt: TimeInterval = 0
+    private var sessionStartedAt: TimeInterval = 0
     private var errorDiagnostics = LocationErrorDiagnostics(source: .keepalive)
     public private(set) var showsBackgroundIndicator: Bool = true
 
     public var onDiagnostic: ((String, [String: Any]) -> Void)?
+    /// Returns true when the session has already requested a listener restart.
+    var onStallCheck: (() -> Bool)?
+    /// Scoped to the synchronous onLocationUpdate callback.
+    private(set) var lastDelivery: LocationDelivery?
     public var onLocationUpdate: ((CLLocation) -> Void)?
     public var onAuthorizationChange: ((CLAuthorizationStatus, CLAccuracyAuthorization) -> Void)?
     public var onForegroundResume: (() -> Void)?
@@ -113,6 +118,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     /// Arms a short-lived OS background task before iAP2 auth completes so we don't wake internal GPS
     /// early and poison `locationd`'s fusion cache, while still surviving an immediate app switch.
     public func prepareForSession() {
+        sessionStartedAt = Self.monotonicNow
         subscriptionGeneration &+= 1
         errorDiagnostics.reset()
         isActive = true
@@ -428,10 +434,14 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
                     ? self.lastLocationCallbackAt
                     : self.subscriptionActivatedAt
                 let stalled = referenceTime > 0
-                    && (Self.monotonicNow - referenceTime) >= 25.0
+                    && (Self.monotonicNow - referenceTime) >= LocationConfirmationFilter.stallTimeout
                 if !self.isLocationUpdating {
                     self.startBackgroundLocation(forceRestart: false)
                     self.emitStatus("keepalive_location_restarted")
+                } else if self.onStallCheck?() == true {
+                    // Replayed callbacks can mask an outage. Do not cancel the
+                    // requested restart with a second nudge in the same tick.
+                    return
                 } else if stalled {
                     self.nudgeLocationSubscription()
                     self.emitStatus("keepalive_location_stalled_nudged")
@@ -531,22 +541,27 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
+        let delivery = LocationDelivery(receivedAt: ProcessInfo.processInfo.systemUptime, batchCount: locations.count)
         runOnMainActor { [weak self] in
-            guard let self, self.isActive else { return }
-            LocationDiagnosticSource.keepalive.reportBatch(locations, to: self.onDiagnostic)
+            guard let self, self.isActive, delivery.receivedAt >= self.sessionStartedAt else { return }
+            LocationDiagnosticSource.keepalive.reportBatch(locations, delivery: delivery, to: self.onDiagnostic)
             if loc.horizontalAccuracy >= 0 { self.errorDiagnostics.reset() }
             self.lastLocationCallbackAt = Self.monotonicNow
             if !self.keepTransientTaskActive && self.backgroundTaskID != .invalid {
                 self.endBackgroundTask()
             }
+            let previous = self.lastDelivery
+            self.lastDelivery = delivery
+            defer { self.lastDelivery = previous }
             self.onLocationUpdate?(loc)
         }
     }
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        let receivedAt = ProcessInfo.processInfo.systemUptime
         let failure = LocationErrorDiagnostics.Failure(error)
         runOnMainActor { [weak self] in
-            guard let self, self.isActive,
+            guard let self, self.isActive, receivedAt >= self.sessionStartedAt,
                   let details = self.errorDiagnostics.details(for: failure) else { return }
             self.onDiagnostic?("location_error", details)
         }

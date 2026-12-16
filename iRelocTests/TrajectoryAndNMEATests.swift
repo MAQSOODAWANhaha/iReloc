@@ -86,6 +86,83 @@ final class TrajectoryAndNMEATests: XCTestCase {
         XCTAssertLessThan(minSpeedNearTurn, 13.0)
     }
 
+    func testMotionStartDistanceBoundaryRemainsStrict() {
+        func sample(_ distance: Double) -> LocationFixAssessment {
+            LocationFixAssessment(
+                range: .far, accessory: true, simulated: false, horizontal: 5, vertical: 9.5,
+                age: 0, distance: distance, tolerance: 25, increases: 0,
+                subscribed: true, hasAcknowledgement: true, frozen: false
+            )
+        }
+        XCTAssertEqual(sample(25).reason, .outsideTarget)
+        XCTAssertEqual(sample(24.99).reason, .matched)
+    }
+
+    func testTrajectoryRelockDoesNotIntegrateWaitingTimeOrClearManualPause() throws {
+        let driver = try XCTUnwrap(TrajectoryDriver(
+            points: [RoutePoint(latitude: 37, longitude: -122), RoutePoint(latitude: 37.01, longitude: -122)],
+            preset: .walking, speedMetersPerSecond: 1.5, loopMode: .once, realisticMotionEnabled: false
+        ))
+        func step(_ time: TimeInterval) -> TrajectoryProgress {
+            driver.advance(toMonotonicTime: time, stationaryJitter: false).progress
+        }
+        XCTAssertEqual(step(10).traveledMeters, 0)
+        XCTAssertTrue(driver.releaseStartLock(atMonotonicTime: 11))
+        let moving = step(13)
+        XCTAssertGreaterThan(moving.traveledMeters, 0)
+        XCTAssertEqual(driver.currentTargetLocation(), moving.currentLocation)
+        XCTAssertTrue(driver.holdForRelock())
+        XCTAssertFalse(driver.holdForRelock())
+        let held = step(120)
+        XCTAssertTrue(held.isWaitingForStartLock)
+        XCTAssertEqual(held.cumulativeTraveledMeters, moving.cumulativeTraveledMeters)
+        XCTAssertEqual(held.currentSpeedMps, 0)
+        XCTAssertTrue(driver.releaseStartLock(atMonotonicTime: 180))
+        XCTAssertEqual(step(180).traveledMeters, moving.traveledMeters)
+
+        driver.setPaused(true, atMonotonicTime: 181)
+        XCTAssertTrue(driver.holdForRelock())
+        XCTAssertTrue(driver.releaseStartLock(atMonotonicTime: 220))
+        let paused = step(300)
+        XCTAssertTrue(paused.isPaused)
+        XCTAssertFalse(paused.isWaitingForStartLock)
+        XCTAssertEqual(paused.traveledMeters, moving.traveledMeters)
+        driver.setPaused(false, atMonotonicTime: 400)
+        let delta = step(400.5).traveledMeters - paused.traveledMeters
+        XCTAssertGreaterThan(delta, 0)
+        XCTAssertLessThanOrEqual(delta, 0.75)
+    }
+
+    func testJoystickCruiseStaysHeldUntilRelockAndResumesWithoutAJump() {
+        let driver = JoystickDriver(
+            initialLocation: TargetLocation(latitude: 37, longitude: -122),
+            maxSpeedMps: 4, realisticMotionEnabled: false
+        )
+        func step(_ time: TimeInterval) -> JoystickProgress {
+            driver.advance(toMonotonicTime: time, stationaryJitter: false).progress
+        }
+        driver.setCruiseLocked(true)
+        XCTAssertEqual(step(1).traveledMeters, 0)
+        XCTAssertTrue(driver.releaseStartLock(atMonotonicTime: 10))
+        let moving = step(12)
+        XCTAssertTrue(moving.isMoving)
+        XCTAssertTrue(driver.holdForRelock())
+        XCTAssertFalse(driver.isActivelyMoving())
+        let held = step(120)
+        XCTAssertFalse(held.isMoving)
+        XCTAssertTrue(held.isCruiseLocked)
+        XCTAssertEqual(held.traveledMeters, moving.traveledMeters)
+        XCTAssertEqual(held.currentLocation.latitude, moving.currentLocation.latitude)
+        XCTAssertEqual(held.currentLocation.longitude, moving.currentLocation.longitude)
+        XCTAssertTrue(driver.releaseStartLock(atMonotonicTime: 180))
+        XCTAssertEqual(step(180).traveledMeters, held.traveledMeters)
+        let resumed = step(180.5)
+        XCTAssertTrue(resumed.isMoving)
+        XCTAssertEqual(driver.currentTargetLocation(), resumed.currentLocation)
+        XCTAssertGreaterThan(resumed.traveledMeters, held.traveledMeters)
+        XCTAssertLessThanOrEqual(resumed.traveledMeters - held.traveledMeters, 2)
+    }
+
     func testJoystickDriverClampsNaNSpeedAndAdvancesUnderCruiseLock() {
         let initial = TargetLocation(latitude: 37.3346, longitude: -122.0090)
         let driver = JoystickDriver(

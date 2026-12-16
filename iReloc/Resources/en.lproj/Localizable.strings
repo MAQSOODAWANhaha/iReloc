@@ -47,13 +47,13 @@
 "settings.micro_jitter" = "Micro-Jitter (±0.6m GPS Drift)";
 "settings.dynamic_island.title" = "Dynamic Island Indicator";
 "settings.dynamic_island.on_hint" = "Shows blue location pill in Dynamic Island / status bar";
-"settings.dynamic_island.off_ready" = "Hidden (silent background location active)";
+"settings.dynamic_island.off_ready" = "Hide requested. iOS controls visibility.";
 "settings.dynamic_island.off_need_always" = "Requires Location permission set to \"Always\" to hide";
 "settings.background_mode.title" = "Background Mode";
-"settings.background_mode.always" = "Native Location Keep-Alive Ready";
+"settings.background_mode.always" = "Always access granted";
 "settings.background_mode.upgrade_hint" = "Set Location permission to \"Always\" for best long-run stability";
 "settings.background_mode.action" = "Settings";
-"settings.background_mode.footer" = "For extended screen-locked sessions, set iReloc's Location permission to \"Always\" in iOS Settings.";
+"settings.background_mode.footer" = "For updates while locked, consider Always access. The system may still pause updates.";
 "settings.section.appearance" = "Map & Appearance";
 "settings.appearance" = "Appearance";
 "settings.language" = "Language";
@@ -62,12 +62,12 @@
 "settings.apple_map_style" = "Apple Maps Style";
 "settings.appearance.footer" = "Uses Apple Maps (MapKit) by default. Switch to Global Street, OpenStreetMap, or Global Satellite for pure international WGS-84 tiles.";
 "settings.section.shortcuts" = "Shortcuts";
-"settings.shortcuts.start_summary" = "Pick favorite → Start GPS → Jump to Location Services to clear cache";
-"settings.shortcuts.stop_summary" = "Stop GPS → Attach 7s PiP timer & jump to Location Services for real GPS";
+"settings.shortcuts.start_summary" = "Select a favorite and start with an optional refresh guide";
+"settings.shortcuts.stop_summary" = "Stop and wait for a new device location";
 "settings.shortcuts.open_app" = "Open Apple Shortcuts";
 "settings.shortcuts.copy_prefs_title" = "Copy Location Services Deep-Link";
 "settings.shortcuts.copied" = "Copied";
-"settings.shortcuts.footer" = "Search iReloc in the Shortcuts app to add these two actions. To chain Shortcuts' own Open URL action instead, pass prefs:root=Privacy&path=LOCATION after Start Virtual Location.";
+"settings.shortcuts.footer" = "Search for iReloc in Shortcuts to add actions. If needed, open Settings → Privacy & Security → Location Services manually.";
 
 /* Map Picker */
 "map.search.placeholder" = "Search place or lat, lon";
@@ -77,7 +77,8 @@
 "map.menu.style" = "Apple Maps Style";
 "map.menu.coordinates" = "Coordinates";
 "map.menu.manual_input" = "Enter Coordinates";
-"map.pin.active" = "Active Location";
+"map.pin.active" = "Target location";
+"map.pin.simulated" = "Simulated position";
 "map.pin.pending" = "Pending Location";
 "map.unknown_place" = "Unknown Place";
 "map.selected_place" = "Selected Location";
@@ -88,12 +89,34 @@
 "map.status.quality_degraded" = "Unstable Location";
 "map.status.recovering" = "Rechecking…";
 "map.status.recovery_pending" = "Location Unconfirmed";
-"map.status.pending_refresh" = "Refresh Needed · ACK %d";
+"map.status.permission_off" = "Location access off";
+"map.status.reduced" = "Precise Location off";
+"map.status.pending_refresh" = "Unconfirmed · ACK %d";
 "map.status.switching" = "Locking GPS · ACK %d";
-"map.status.auth_refresh" = "Authenticated · Refresh Needed";
+"map.status.auth_refresh" = "Authenticated · Awaiting subscription";
 "map.status.auth_waking" = "Authenticated · Subscribing…";
 "map.status.connecting" = "Starting Location…";
 "map.status.idle" = "Ready";
+"map.notice.waiting_for_second.title" = "Rechecking";
+"map.notice.waiting_for_second.detail" = "One reading met the criteria. Waiting for another to confirm.";
+"map.notice.low_accuracy.title" = "Low horizontal accuracy";
+"map.notice.low_accuracy.detail" = "Horizontal uncertainty is high. The position is still unconfirmed.";
+"map.notice.vertical_trend.title" = "Altitude less precise";
+"map.notice.vertical_trend.detail" = "The latest point is near the target. Altitude uncertainty is rising. Rechecking.";
+"map.notice.no_updates.title" = "No new location";
+"map.notice.no_updates.detail" = "No new readings. Current location is unknown. Check the latest sample in Diagnostics.";
+"map.notice.unusable.title" = "No usable reading";
+"map.notice.unusable.detail" = "Location data arrived, but it cannot yet confirm the position.";
+"map.notice.unknown_source.title" = "Source unconfirmed";
+"map.notice.unknown_source.detail" = "The source flags cannot confirm accessory positioning. Waiting for another reading.";
+"map.notice.outside_target.title" = "Away from target";
+"map.notice.outside_target.detail" = "Several consecutive readings are far from the target. Check their position and source.";
+"map.notice.near_baseline.title" = "Near initial location";
+"map.notice.near_baseline.detail" = "Consecutive device readings are near the pre-session location and away from the target.";
+"map.notice.device_source.title" = "Non-accessory source";
+"map.notice.device_source.detail" = "The latest reading is marked as coming from a source other than the accessory.";
+"map.notice.checking_deviation.title" = "Checking position";
+"map.notice.checking_deviation.detail" = "The reported point differs from the target. Waiting for another reading.";
 
 "map.altitude.resolving" = "Elevation…";
 "map.altitude.value" = "Alt %.1fm";
@@ -103,20 +126,20 @@
 
 "map.stop_confirm.title" = "Stop simulation and restore real location?";
 "map.stop_confirm.button" = "Stop & Restore";
-"map.stop_confirm.message" = "After stopping, iOS will switch back to your device's real GPS location.";
+"map.stop_confirm.message" = "After stopping, iReloc will wait for a fresh device location.";
 
 "map.permission.denied" = "Location permission is off; cannot trigger accessory subscription.";
 "map.permission.reduced" = "Precise Location is off; accessory GPS may fail to lock or drift.";
-"map.restored.notice" = "Restored device's real GPS location";
+"map.restored.notice" = "Fresh device location received";
 "map.last_error" = "Last error: %@";
 
 "map.button.update_location" = "Update to Here";
 "map.button.stop_restore" = "Stop & Restore";
 "map.button.start" = "Start Location";
 
-"map.restore.banner.stale" = "Accessory disconnected, but iOS is still caching the previous location (common indoors). Tap below for a 1-tap refresh to restore real GPS.";
-"map.restore.banner.button" = "1-Tap Refresh Location Services (Restore)";
-"map.restore.banner.working" = "Disconnect & void NMEA sent. Waking internal GPS…";
+"map.restore.banner.stale" = "No new device location confirmed. Refresh manually to check again.";
+"map.restore.banner.button" = "Refresh Location Services";
+"map.restore.banner.working" = "Waiting for a new device location…";
 "map.restore.banner.refresh_now" = "Refresh Now";
 
 "map.live.confirmed.title" = "Accessory GPS confirmed";
@@ -126,12 +149,12 @@
 "map.live.recovery_pending" = "The accessory location is still unconfirmed. Retry or refresh Location Services.";
 "map.live.waiting_sub.detail" = "iOS hasn’t subscribed to location updates from the accessory yet. Retry or refresh Location Services.";
 "map.live.pending_lock.detail" = "Sending the new location. We haven’t confirmed that iOS is using it yet. Retry or refresh Location Services.";
-"map.live.pending_lock.distant_detail" = "The target is more than 15 km from your actual location. A stable accessory fix hasn’t been confirmed. Check accuracy and location source in Telemetry & Logs.";
+"map.live.pending_lock.distant_detail" = "The target is over 15 km from the last known device location. Check Diagnostics for confirmation.";
 "map.live.refresh_button" = "1-Tap Refresh Location Services (PiP Guide)";
 "map.live.connecting" = "Creating local accessory channel & MFi auth…";
 "map.live.waking_sub" = "Authenticated. Waking system accessory GPS subscription…";
 "map.live.injecting" = "Streaming high-rate NMEA, waiting for system lock…";
-"map.live.force_refresh" = "Refresh";
+"map.live.force_refresh" = "Refresh manually";
 
 "map.search.error.not_found" = "No matching places found. Try another keyword.";
 "map.search.error.throttled" = "Too many searches. Please try again shortly.";
@@ -235,11 +258,11 @@
 "gpx.error.too_large" = "GPX file exceeds the 20 MB size limit.";
 "gpx.error.invalid_xml" = "Invalid GPX XML format: %@";
 "gpx.error.no_coordinates" = "No valid coordinates found in this GPX file.";
-"gpx.error.stop_session_first" = "Stop the active route simulation before importing a GPX file.";
+"gpx.error.stop_session_first" = "Stop the current session before importing this GPX file.";
 
 /* Backup & Migration (JSON) */
 "settings.section.backup" = "Backup & Migration";
-"settings.backup.footer" = "Export all saved places and routes as a JSON backup for device transfer or sharing. Importing merges items safely without duplicates; you can also import GPX tracks directly here.";
+"settings.backup.footer" = "Export places and routes as JSON or import GPX. Merging a backup can update existing items. Back up current data first.";
 "backup.action.export" = "Export Places & Routes (JSON)";
 "backup.action.import" = "Import Backup (JSON)";
 "backup.action.import_any" = "Import Backup or GPX";
@@ -284,15 +307,23 @@
 "logs.copy_entry" = "Copy redacted entry";
 "logs.copy_hint" = "Tap Copy for all logs or hold a row to copy one. Both hide coordinates.";
 "logs.events_count" = "%d events";
+"logs.dropped" = "Older events removed · %d";
 "logs.empty.title" = "No Protocol Events";
 "logs.empty.subtitle" = "Start a location session to inspect live iAP2 handshakes and NMEA streams.";
 "logs.search.prompt" = "Filter events (e.g. FFFA / acknowledged)";
 "logs.telemetry.title" = "Live CoreLocation Telemetry";
+"logs.telemetry.age" = "Latest sample · %.0f s ago";
+"logs.telemetry.stale_age" = "Stale sample · %.0f s ago";
+"logs.telemetry.invalid_time" = "Invalid sample time";
+"logs.telemetry.vertical" = "Vertical ±%.1f m";
+"logs.telemetry.target" = "Target · WGS-84";
+"logs.telemetry.distance" = "Sample to target";
+"logs.telemetry.waiting" = "Waiting for a new location sample…";
 "logs.telemetry.monitoring" = "Reading live location source reported by iOS";
 "logs.telemetry.idle" = "Verify whether iOS recognizes external GPS";
 "logs.telemetry.start" = "Monitor";
-"logs.telemetry.coords" = "Lat / Lon";
-"logs.telemetry.acc_alt" = "Accuracy / Alt";
+"logs.telemetry.coords" = "Reported · WGS-84";
+"logs.telemetry.acc_alt" = "Horizontal accuracy / altitude";
 "logs.telemetry.simulated" = "Software Sim";
 "logs.telemetry.accessory" = "Accessory";
 "logs.telemetry.hint" = "Tap \"Monitor\" above to inspect iOS sourceInformation flags in real time.";
@@ -305,28 +336,28 @@
 "pip.step1.headline" = "① Turn OFF Location Services";
 "pip.step1.subtitle" = "Privacy & Security → Location Services\nAuto 7s countdown starts once turned off";
 "pip.step1.subtitle_seconds" = "Privacy & Security → Location Services\nAuto %ds countdown starts once turned off";
-"pip.step1.distant_subtitle_seconds" = "Privacy & Security → Location Services\nAuto %ds timer; also turn OFF Wi-Fi in Settings";
-"pip.step1.restore.subtitle" = "Privacy & Security → Location Services\nClears cache; 7s countdown starts once off";
-"pip.step2.headline" = "② Clearing System Location Cache";
-"pip.step2.restore.headline" = "② Clearing Accessory Cache";
+"pip.step1.distant_subtitle_seconds" = "Privacy & Security → Location Services\nWait %d s after turning off. Confirmation follows.";
+"pip.step1.restore.subtitle" = "Privacy & Security → Location Services\nWait for the countdown after switching off.";
+"pip.step2.headline" = "② Refresh countdown";
+"pip.step2.restore.headline" = "② Recovery countdown";
 "pip.step2.subtitle" = "Keep Location Services OFF until the timer finishes";
 "pip.step3.enable.headline" = "③ Turn ON Location Services";
-"pip.step3.enable.subtitle" = "iReloc will lock accessory GPS automatically";
-"pip.step3.restore.subtitle" = "iOS will switch back to real GPS immediately";
+"pip.step3.enable.subtitle" = "After enabling, iReloc waits for a new accessory fix.";
+"pip.step3.restore.subtitle" = "After enabling, wait for a new device location.";
 "pip.step3.reopened.headline" = "③ Location Services Re-enabled";
-"pip.step3.reopened.subtitle" = "Locking accessory GPS, please wait 1–2s…";
+"pip.step3.reopened.subtitle" = "Waiting for new location data…";
 "pip.step3.subscribed.headline" = "③ Accessory GPS Subscribed";
-"pip.step3.subscribed.subtitle" = "Locking target coordinates, please wait 1–2s…";
-"pip.step3.retry_longer.headline" = "Still Locking · Toggle OFF Again";
-"pip.step3.retry_longer.subtitle" = "Turn Location Services OFF again for %ds & verify Wi-Fi is OFF in Settings";
-"pip.step3.restoring.headline" = "③ Acquiring Real GPS…";
-"pip.step3.restoring.subtitle" = "Location Services re-enabled, please wait 1–2s";
+"pip.step3.subscribed.subtitle" = "Checking position and accuracy…";
+"pip.step3.retry_longer.headline" = "Location unconfirmed";
+"pip.step3.retry_longer.subtitle" = "Check Diagnostics. Turning services off again starts a %d s timer.";
+"pip.step3.restoring.headline" = "③ Waiting for device location";
+"pip.step3.restoring.subtitle" = "Location Services enabled. Waiting for a new reading…";
 "pip.countdown.seconds" = "%d s";
 "pip.countdown.now" = "Turn ON Now!";
-"pip.finish.succeeded.headline" = "Accessory GPS Active";
-"pip.finish.succeeded.message" = "Locked \"%@\". Safe to switch to any app.";
-"pip.finish.restored.headline" = "Real GPS Restored";
-"pip.finish.restored.message" = "Switched back to device GPS. Safe to switch apps.";
+"pip.finish.succeeded.headline" = "Accessory location confirmed";
+"pip.finish.succeeded.message" = "Latest accessory reading matches “%@”.";
+"pip.finish.restored.headline" = "Device location received";
+"pip.finish.restored.message" = "A new device reading arrived after stopping.";
 "pip.finish.cancelled.headline" = "Location Refresh Cancelled";
 "pip.finish.stopped.message" = "Location session stopped";
 
@@ -348,14 +379,14 @@
 "intent.prompt.choose_favorite" = "Which saved place would you like to locate?";
 
 "intent.start_favorite.title" = "Start Virtual Location";
-"intent.start_favorite.desc" = "Pick a favorite, start virtual GPS, launch the 7s PiP refresh timer, and jump to iOS Location Services to clear cache (also outputs prefs: URL).";
+"intent.start_favorite.desc" = "Start at a favorite place. Optionally show the refresh guide or try to open location settings.";
 "intent.start_favorite.short" = "Start Location";
-"Locate ${place} and refresh cache" = "Locate ${place} and refresh cache";
+"Locate ${place} and refresh cache" = "Locate ${place}";
 
 "intent.stop.title" = "Stop Virtual Location";
-"intent.stop.desc" = "Disconnect the virtual accessory, launch the 7s restore PiP timer, and jump straight to iOS Location Services to clear residual cache.";
+"intent.stop.desc" = "Disconnect the accessory and wait for a new device location, with an optional recovery guide.";
 "intent.stop.short" = "Stop Location";
-"Stop virtual location and refresh cache" = "Stop virtual location and refresh cache";
+"Stop virtual location and refresh cache" = "Stop virtual location";
 
 /* Joystick (Free-Roam) */
 "mode.joystick" = "Joystick";
@@ -396,26 +427,26 @@
 "route.status.moving_lap_goal" = "Simulating · Lap %d/%d";
 
 /* Distant Location Warning & Anti-Snapback Proxy Rules */
-"map.distant.warning" = "%@ from real location (>15 km) and may snap back. Use Airplane Mode (with Wi-Fi off in Settings) or tap Proxy Rules on the right.";
+"map.distant.warning" = "The target is %@ from the last known device location. Beyond 15 km, iReloc needs two consecutive valid readings.";
 "map.distant.rules_button" = "Proxy Rules";
 "settings.refresh_countdown.title" = "PiP Refresh Countdown";
 "settings.refresh_countdown.auto" = "Auto (7s / 18s)";
 "settings.refresh_countdown.seconds" = "%d sec";
 "route.action.reverse" = "Reverse Route";
 "settings.proxy_rules.title" = "Anti-Snapback Proxy Rules";
-"settings.proxy_rules.subtitle" = "Safe gs-loc rules for Surge / Shadowrocket / Loon";
+"settings.proxy_rules.subtitle" = "Optional network settings. Results vary.";
 "settings.shortcuts.route_summary" = "Pick a saved route and start trajectory simulation directly";
 "settings.shortcuts.coord_summary" = "Pass custom latitude/longitude (WGS-84 or GCJ-02) from automations";
 
 "proxy_rules.title" = "Anti-Snapback Rules";
-"proxy_rules.intro.title" = "Stabilize Long-Distance Locks (>15 km)";
-"proxy_rules.intro.body" = "Blocking Apple's gs-loc Wi-Fi/Cell verification endpoints prevents distant coordinates from snapping back without toggling Airplane Mode.";
+"proxy_rules.intro.title" = "Optional network rules";
+"proxy_rules.intro.body" = "These rules can affect location services. Stability is not guaranteed. The network path does not show which rules applied.";
 "proxy_rules.format.header" = "Rule Format";
 "proxy_rules.format.label" = "Proxy App";
 "proxy_rules.copy" = "Copy Rules";
 "proxy_rules.copied" = "Copied to Clipboard";
 "proxy_rules.export_file" = "Export Module / Plugin File";
-"proxy_rules.warning.footer" = "Only blocks gs-loc.apple.com and gs-loc-cn.apple.com. Do NOT blanket-block ls.apple.com, or Apple Maps tiles, search, and road routing will stop working.";
+"proxy_rules.warning.footer" = "If other features stop working, restore your original network settings and check again.";
 
 /* Places Search, Grouping & Full Editor */
 "places.search.placeholder" = "Search saved places, groups, or routes";
@@ -467,11 +498,11 @@
 "places.tab.favorites_short" = "Favorites";
 "places.tab.points_only" = "Places";
 "places.tab.routes_only" = "Routes & Tracks";
-"proxy_rules.badge.safe_maps" = "Maps Intact";
-"proxy_rules.checklist.block" = "Blocks Wi-Fi / IP location snapback";
+"proxy_rules.badge.safe_maps" = "Optional";
+"proxy_rules.checklist.block" = "Check the latest reading’s time, source and accuracy";
 "proxy_rules.checklist.header" = "Safety Checklist";
-"proxy_rules.checklist.search" = "Preserves place search & reverse geocoding";
-"proxy_rules.checklist.tiles" = "Apple Maps tiles & satellite load normally";
+"proxy_rules.checklist.search" = "Test place search and address lookup";
+"proxy_rules.checklist.tiles" = "Check map and satellite imagery loading";
 "proxy_rules.copy_client_cta" = "Copy %@ Rules";
 "proxy_rules.copy_short" = "Copy";
 "proxy_rules.export_file_short" = "Export";

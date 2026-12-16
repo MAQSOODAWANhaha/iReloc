@@ -16,8 +16,8 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
     @Published private(set) var isActive = false
     @Published private(set) var isPossible = false
 
-    /// Called when the PiP guide closes, fails to start, or tears down so view-model refresh flags never stick.
-    var onGuideClosed: (() -> Void)?
+    enum CloseReason { case stopped, failedToStart }
+    var onGuideClosed: ((CloseReason) -> Void)?
 
     private static let logger = Logger(subsystem: "com.ireloc.ios", category: "refresh-pip")
 
@@ -78,14 +78,14 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
         guard AVPictureInPictureController.isPictureInPictureSupported() else {
             isSupported = false
             wantsAutoStart = false
-            onGuideClosed?()
+            onGuideClosed?(.failedToStart)
             return
         }
         isSupported = true
 
         guard ensureControllerAttached() else {
             wantsAutoStart = false
-            onGuideClosed?()
+            onGuideClosed?(.failedToStart)
             return
         }
         configureAudioSession()
@@ -553,7 +553,7 @@ extension LocationRefreshPresenter: AVPictureInPictureControllerDelegate {
         Task { @MainActor in
             guard pictureInPictureController === self.pipController else { return }
             self.cleanupControllerResources(stopActivePiP: false)
-            self.onGuideClosed?()
+            self.onGuideClosed?(.stopped)
         }
     }
 
@@ -561,7 +561,7 @@ extension LocationRefreshPresenter: AVPictureInPictureControllerDelegate {
         Task { @MainActor in
             guard pictureInPictureController === self.pipController else { return }
             self.cleanupControllerResources(stopActivePiP: false)
-            self.onGuideClosed?()
+            self.onGuideClosed?(.failedToStart)
         }
     }
 }

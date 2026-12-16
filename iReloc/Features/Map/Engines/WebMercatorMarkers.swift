@@ -317,6 +317,9 @@ final class MapPinView: UIView {
     override init(frame: CGRect) {
         super.init(frame: CGRect(x: 0, y: 0, width: 38, height: 46))
         isUserInteractionEnabled = false
+        isAccessibilityElement = true
+        accessibilityTraits = .image
+        accessibilityLabel = L10n.tr("map.pin.active")
 
         stem.frame = CGRect(x: 17, y: 32, width: 4, height: 14)
         stem.layer.cornerRadius = 2
@@ -369,6 +372,7 @@ final class MapPinView: UIView {
         let wantDirectional = (degrees != nil)
         if wantDirectional != isDirectional {
             isDirectional = wantDirectional
+            accessibilityLabel = L10n.tr(wantDirectional ? "map.pin.simulated" : "map.pin.active")
             if wantDirectional {
                 bounds = CGRect(x: 0, y: 0, width: 44, height: 44)
                 stem.isHidden = true

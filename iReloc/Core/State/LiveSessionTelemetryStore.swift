@@ -23,6 +23,28 @@ public final class LiveSessionTelemetryStore: ObservableObject {
             if injectionPhase != newValue { onControlsWillChange?() }
         }
     }
+    /// A new explanation can arrive without a phase transition. Suppress repeated
+    /// reports of the same condition, including for views observing this store.
+    var locationNotice: LocationNotice? {
+        willSet {
+            if locationNotice != newValue {
+                objectWillChange.send()
+                onControlsWillChange?()
+            }
+        }
+    }
+
+    var displayedLocationNotice: LocationNotice? {
+        guard snapshot.isRunning, snapshot.mode == .send, snapshot.authenticated,
+              !snapshot.activeSentences.isEmpty, !isStoppingSession else { return nil }
+        switch injectionPhase {
+        case .injectingPendingLock, .qualityDegraded, .recovering:
+            return locationNotice
+        case .idle, .connecting, .waitingSubscription, .activeConfirmed:
+            return nil
+        }
+    }
+
     @Published public var isAccessoryLocationConfirmed = false
     @Published public var trajectoryProgress: TrajectoryProgress? {
         willSet {

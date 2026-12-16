@@ -43,6 +43,82 @@ final class ProtocolLogExportTests: XCTestCase {
         XCTAssertEqual(result[3]["event"] as? String, "unknown")
     }
 
+    @MainActor
+    func testHistoryInsertionTrimsOldestAndExportsTheActualDropCount() async throws {
+        let store = ProtocolLogStore()
+        func event(_ time: Double) -> ProtocolEvent {
+            ProtocolEvent(timestamp: Date(timeIntervalSince1970: time),
+                          name: "location_sample", detail: #"{"lat":1,"lon":2,"backfilled":true}"#)
+        }
+        for i in 0...500 { store.append(event(Double(i))) }
+        store.insertHistory([event(480.25), event(481.5)])
+        XCTAssertEqual(store.events.count, 500)
+        XCTAssertEqual(store.droppedEvents, 3)
+        XCTAssertEqual(store.events.first?.timestamp.timeIntervalSince1970, 3)
+        XCTAssertEqual(store.events.map(\.timestamp), store.events.map(\.timestamp).sorted())
+        let lines = store.export().components(separatedBy: .newlines)
+        XCTAssertEqual(lines.count, 500)
+        XCTAssertEqual(lines.first, store.export(try XCTUnwrap(store.events.first)))
+        XCTAssertEqual(lines.filter { $0.contains("dropped_events") }.count, 1)
+        XCTAssertTrue(lines[0].contains(#""dropped_events":3"#))
+        XCTAssertFalse(lines[0].contains(#""lat""#))
+        store.clear()
+        XCTAssertEqual(store.droppedEvents, 0)
+        XCTAssertTrue(store.export().isEmpty)
+    }
+
+    func testLocationEvidenceIsTypedAndCannotExportReferencePoints() throws {
+        let result = try rows([
+            ProtocolEvent(name: "refresh_required", detail: #"{"initial_reason":"callback_timeout","reason":"recovery_timeout","advice":"check","window_revision":2,"since_confirmed_callback_s":25.085,"candidate_expired":true,"awaiting_second_fix":false,"has_lock":false,"last_fix_age_s":12.019,"last_fix_distance_m":0.06,"last_fix_accuracy_m":3.75,"last_fix_source":"accessory","position_status":"unknown","quality_status":"unknown","callback_status":"silent","notice":"no_updates"}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"baseline_relation":"near","movement_band":"large","device_streak":2,"outside_streak":2,"backfilled":true,"delivery_delay_ms":20,"callback_count":12,"distance_to_real_m":12345,"coordinate_delta_m":456,"baseline":"PRIVATE"}"#),
+            ProtocolEvent(name: "message", detail: #"{"notice":"no_updates","last_fix_distance_m":100,"quality_status":"nominal","backfilled":true,"dropped_events":999}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"device_streak":true,"last_fix_age_s":-1,"delivery_delay_ms":"PRIVATE","candidate_expired":1,"notice":"PRIVATE","initial_reason":"PRIVATE","baseline_relation":"PRIVATE"}"#)
+        ])
+        XCTAssertNil(result[0]["redacted"])
+        XCTAssertEqual(result[0]["initial_reason"] as? String, "callback_timeout")
+        XCTAssertEqual(result[0]["last_fix_distance_m"] as? Double, 0.06)
+        XCTAssertEqual(result[0]["since_confirmed_callback_s"] as? Double, 25.085)
+        XCTAssertEqual(result[0]["candidate_expired"] as? Bool, true)
+        XCTAssertEqual(result[1]["baseline_relation"] as? String, "near")
+        XCTAssertEqual(result[1]["movement_band"] as? String, "large")
+        XCTAssertEqual(result[1]["delivery_delay_ms"] as? Int, 20)
+        XCTAssertNil(result[1]["distance_to_real_m"])
+        XCTAssertNil(result[1]["coordinate_delta_m"])
+        for row in result.suffix(2) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
+    }
+
+    func testStallRecoveryIsDistinctFromPositionConfirmationAndRedactsUnexpectedFields() throws {
+        let result = try rows([
+            ProtocolEvent(name: "location_stall_recovery", detail: #"{"reason":"requested","callback_status":"unusable","position_status":"unknown","confirmed":false}"#),
+            ProtocolEvent(name: "keepalive_location_pulsed", detail: #"{"callback_status":"silent","last_fix_age_s":40,"lat":"PRIVATE"}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"after_stall_request_s":1.25,"reason":"awaiting_stability","confirmed":false}"#),
+            ProtocolEvent(name: "location_stall_recovery", detail: #"{"reason":"no_sample","callback_status":"silent"}"#),
+            ProtocolEvent(name: "location_stall_recovery", detail: #"{"reason":"PRIVATE","after_stall_request_s":2}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"after_stall_request_s":-1}"#)
+        ])
+        XCTAssertEqual(result[0]["reason"] as? String, "requested")
+        XCTAssertEqual(result[0]["position_status"] as? String, "unknown")
+        XCTAssertEqual(result[1]["last_fix_age_s"] as? Double, 40)
+        XCTAssertEqual(result[2]["after_stall_request_s"] as? Double, 1.25)
+        XCTAssertEqual(result[2]["confirmed"] as? Bool, false)
+        XCTAssertEqual(result[3]["reason"] as? String, "no_sample")
+        for row in result.suffix(2) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
+    }
+
+    func testRecoveryTerminalEventsKeepOnlyTheApplicableOutcome() throws {
+        let result = try rows([
+            ProtocolEvent(name: "real_location_recovery_ended", detail: #"{"recovery_attempt":2,"recovery_result":"timeout"}"#),
+            ProtocolEvent(name: "real_location_restored", detail: #"{"recovery_attempt":3,"recovery_result":"restored"}"#),
+            ProtocolEvent(name: "real_location_recovery_ended", detail: #"{"recovery_result":"restored"}"#),
+            ProtocolEvent(name: "real_location_restored", detail: #"{"recovery_result":"timeout"}"#)
+        ])
+        XCTAssertEqual(result[0]["recovery_attempt"] as? Int, 2)
+        XCTAssertEqual(result[0]["recovery_result"] as? String, "timeout")
+        XCTAssertEqual(result[1]["recovery_result"] as? String, "restored")
+        XCTAssertNil(result[2]["recovery_result"])
+        XCTAssertNil(result[3]["recovery_result"])
+    }
+
     func testExportsUTCMillisecondsInOrderAndUsesTrustedSessionMetadata() throws {
         XCTAssertTrue(ProtocolLogExport.text(for: []).isEmpty)
         let sessionID = UUID()
@@ -224,6 +300,19 @@ final class ProtocolLogExportTests: XCTestCase {
         XCTAssertEqual(result[2]["is_frozen"] as? Bool, true)
         XCTAssertEqual(result[3]["reason"] as? String, "dead_reckoning_screening_block")
         XCTAssertTrue(result.allSatisfy { $0["redacted"] == nil })
+    }
+
+    func testBatchCallbackIndexOnlyAppearsOnBatchSummaries() throws {
+        let result = try rows([
+            ProtocolEvent(name: "location_batch_source_changed", detail: #"{"callback_count":2,"batch_callback_index":3}"#),
+            ProtocolEvent(name: "location_batch_device_observed", detail: #"{"batch_callback_index":7}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"batch_callback_index":3}"#),
+            ProtocolEvent(name: "location_batch_source_changed", detail: #"{"batch_callback_index":true}"#)
+        ])
+        XCTAssertEqual(result[0]["callback_count"] as? Int, 2)
+        XCTAssertEqual(result[0]["batch_callback_index"] as? Int, 3)
+        XCTAssertEqual(result[1]["batch_callback_index"] as? Int, 7)
+        for row in result.suffix(2) { XCTAssertNil(row["batch_callback_index"]) }
     }
 
     func testBatchSummaryKeepsSourceEvidenceWithoutCoordinatesOrSamplePayloads() throws {

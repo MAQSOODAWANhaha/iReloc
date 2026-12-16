@@ -1,3 +1,4 @@
+import CoreLocation
 import SwiftUI
 import UIKit
 
@@ -6,6 +7,7 @@ struct ProtocolLogsView: View {
     @ObservedObject private var logStore: ProtocolLogStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var filterText = ""
     @State private var categoryFilter: LogCategory = .all
     @State private var copiedBanner = false
@@ -47,13 +49,14 @@ struct ProtocolLogsView: View {
         "location_batch_source_changed", "location_batch_device_observed", "authorization_changed",
         "location_quality_degraded", "location_quality_recovered",
         "reduced_accuracy_detected", "accessory_location_confirmed", "accessory_lock_lost",
-        "accessory_screening_blocked", "real_location_recovery_started", "real_location_restored",
+        "accessory_screening_blocked", "real_location_recovery_started", "real_location_restored", "real_location_recovery_ended",
         "refresh_required", "refresh_started", "refresh_countdown_started", "subscription_resumed",
         "settings_url_opened", "manual_retry",
         "keepalive_prepared", "keepalive_location_activated",
         "post_refresh_wake_subscription", "post_refresh_soft_reconnect", "auto_lock_nudge",
         "auto_subscription_pulse", "auto_subscription_reconnect", "auto_subscription_recovery_after_stop",
         "keepalive_refreshed", "keepalive_location_stalled_nudged", "keepalive_location_restarted",
+        "keepalive_location_pulsed", "keepalive_location_nudged", "location_stall_recovery",
         "keepalive_location_resumed_after_pause", "trajectory_lock_released", "joystick_lock_released",
         "trajectory_held_for_relock", "joystick_held_for_relock", "virtual_accessory_reconnecting",
         "virtual_accessory_error", "virtual_accessory_input_rejected", "virtual_accessory_output_failed",
@@ -91,7 +94,7 @@ struct ProtocolLogsView: View {
 
     var body: some View {
         let events = filteredEvents
-        let compact = verticalSizeClass == .compact
+        let compact = verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize
 
         ZStack {
             iRelocTheme.pageBackground
@@ -123,10 +126,7 @@ struct ProtocolLogsView: View {
 
     private func logControls(eventCount: Int) -> some View {
         VStack(spacing: 14) {
-            ProtocolTelemetryDashboardView(
-                monitor: viewModel.coreLocation,
-                telemetryStore: viewModel.telemetryStore
-            )
+            ProtocolTelemetryDashboardView(viewModel: viewModel)
 
             VStack(alignment: .leading, spacing: 6) {
                 FlowChipLayout(horizontalSpacing: 6, verticalSpacing: 6) {
@@ -168,6 +168,11 @@ struct ProtocolLogsView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
+                if logStore.droppedEvents > 0 {
+                    Text(L10n.format("logs.dropped", logStore.droppedEvents))
+                        .font(.caption2)
+                        .foregroundStyle(iRelocTheme.onSurfaceVariant)
+                }
             }
         }
     }
@@ -254,8 +259,7 @@ struct ProtocolLogsView: View {
 
     private func copyLogs(entry: ProtocolEvent? = nil) {
         // Redact on demand, never while SwiftUI is measuring or updating rows.
-        UIPasteboard.general.string = entry.map { ProtocolLogExport.text(for: $0) }
-            ?? viewModel.exportedLogsText()
+        UIPasteboard.general.string = logStore.export(entry)
         iRelocTheme.hapticSuccess()
         copiedBanner = true
         copiedBannerTask?.cancel()
@@ -370,8 +374,34 @@ struct ProtocolLogsView: View {
 }
 
 private struct ProtocolTelemetryDashboardView: View {
-    @ObservedObject var monitor: LiveCoreLocationMonitor
-    @ObservedObject var telemetryStore: LiveSessionTelemetryStore
+    @ObservedObject private var viewModel: iRelocViewModel
+    @ObservedObject private var monitor: LiveCoreLocationMonitor
+    @ObservedObject private var telemetryStore: LiveSessionTelemetryStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(viewModel: iRelocViewModel) {
+        self.viewModel = viewModel
+        self.monitor = viewModel.coreLocation
+        self.telemetryStore = viewModel.telemetryStore
+    }
+
+    private var fixedTarget: TargetLocation? {
+        guard telemetryStore.snapshot.isRunning, telemetryStore.snapshot.mode == .send,
+              !viewModel.isRouteSessionActive, !viewModel.isJoystickSessionActive,
+              !telemetryStore.isStoppingSession else { return nil }
+        return viewModel.targetLocation
+    }
+
+    private var permissionBlocked: Bool {
+        monitor.authorizationStatus == .denied || monitor.authorizationStatus == .restricted
+    }
+
+    private var status: String {
+        if telemetryStore.snapshot.isRunning { return viewModel.locationStatusTitle }
+        if permissionBlocked { return L10n.tr("map.status.permission_off") }
+        if monitor.isReducedAccuracy { return L10n.tr("map.status.reduced") }
+        return L10n.tr(monitor.isMonitoring ? "logs.telemetry.monitoring" : "logs.telemetry.idle")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -385,10 +415,10 @@ private struct ProtocolTelemetryDashboardView: View {
                     Text(L10n.tr("logs.telemetry.title"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(iRelocTheme.onSurface)
-                    Text(monitor.isMonitoring ? L10n.tr("logs.telemetry.monitoring") : L10n.tr("logs.telemetry.idle"))
+                    Text(status)
                         .font(.caption)
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 4)
                 if telemetryStore.snapshot.isRunning {
@@ -399,6 +429,9 @@ private struct ProtocolTelemetryDashboardView: View {
                         .background(iRelocTheme.routeGreen.opacity(0.15), in: Capsule())
                         .overlay(Capsule().strokeBorder(iRelocTheme.routeGreen.opacity(0.35), lineWidth: 0.85))
                         .foregroundStyle(iRelocTheme.tertiary)
+                } else if permissionBlocked {
+                    Button(L10n.tr("common.enable")) { viewModel.openAppSettings() }
+                        .font(.caption.weight(.semibold))
                 } else {
                     Button {
                         iRelocTheme.hapticLight()
@@ -428,30 +461,28 @@ private struct ProtocolTelemetryDashboardView: View {
                 }
             }
 
-            if let t = monitor.latest {
-                HStack(spacing: 8) {
-                    telemetryMetric(label: L10n.tr("logs.telemetry.coords"), value: String(format: "%.5f, %.5f", t.latitude, t.longitude))
-                    telemetryMetric(label: L10n.tr("logs.telemetry.acc_alt"), value: String(format: "±%.1fm · %.0fm", t.horizontalAccuracy, t.altitude))
+            // Tick only while this panel is visible. The raw monitor can still
+            // hold a fix from before a target switch or a rejected duplicate.
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let running = telemetryStore.snapshot.isRunning
+                let fix = running ? viewModel.currentObservedFix : monitor.latest
+                if !running && permissionBlocked {
+                    // The header already explains why no reading can be requested.
+                    EmptyView()
+                } else if !running && viewModel.needsRestoreLocationRefresh && !monitor.isMonitoring {
+                    Text(L10n.tr("map.restore.banner.stale")).font(.caption)
+                } else if viewModel.isRestoringRealLocation {
+                    Text(L10n.tr("map.restore.banner.working")).font(.caption)
+                } else if let fix {
+                    reading(fix, age: Date().timeIntervalSince(fix.timestamp))
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let target = fixedTarget { targetMetric(target) }
+                        Text(L10n.tr(running || monitor.isMonitoring ? "logs.telemetry.waiting" : "logs.telemetry.hint"))
+                            .font(.caption)
+                            .foregroundStyle(iRelocTheme.onSurfaceVariant)
+                    }
                 }
-
-                HStack(spacing: 8) {
-                    flagBadge(
-                        title: L10n.tr("logs.telemetry.simulated"),
-                        key: "isSimulatedBySoftware",
-                        value: t.isSimulatedBySoftware,
-                        goodWhen: false
-                    )
-                    flagBadge(
-                        title: L10n.tr("logs.telemetry.accessory"),
-                        key: "isProducedByAccessory",
-                        value: t.isProducedByAccessory,
-                        goodWhen: true
-                    )
-                }
-            } else {
-                Text(L10n.tr("logs.telemetry.hint"))
-                    .font(.caption)
-                    .foregroundStyle(iRelocTheme.onSurfaceVariant)
             }
         }
         .padding(14)
@@ -463,6 +494,75 @@ private struct ProtocolTelemetryDashboardView: View {
         .shadow(color: Color.black.opacity(0.04), radius: 6, y: 2)
     }
 
+    private func targetMetric(_ target: TargetLocation) -> some View {
+        telemetryMetric(
+            label: L10n.tr("logs.telemetry.target"),
+            value: String(format: "%.6f, %.6f", target.latitude, target.longitude)
+        )
+    }
+
+    private func distanceText(from target: TargetLocation, to fix: LiveLocationTelemetry) -> String {
+        guard CLLocationCoordinate2DIsValid(fix.coordinate),
+              CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: target.latitude, longitude: target.longitude))
+        else { return "—" }
+        let meters = CLLocation(latitude: fix.latitude, longitude: fix.longitude)
+            .distance(from: CLLocation(latitude: target.latitude, longitude: target.longitude))
+        guard meters.isFinite else { return "—" }
+        return meters < 1000 ? String(format: "%.2f m", meters) : RouteGeometry.formatDistance(meters)
+    }
+
+    private func reading(_ fix: LiveLocationTelemetry, age: TimeInterval) -> some View {
+        let validAge = age.isFinite && age >= 0
+        let expiry = telemetryStore.snapshot.isRunning ? viewModel.locationSilenceLimit : LocationFixAssessment.maximumAge
+        let stale = !validAge || age >= expiry
+        let ageLabel = validAge
+            ? L10n.format(stale ? "logs.telemetry.stale_age" : "logs.telemetry.age", age.rounded(.down))
+            : L10n.tr("logs.telemetry.invalid_time")
+        let horizontal = fix.horizontalAccuracy.isFinite && fix.horizontalAccuracy >= 0
+            ? String(format: "±%.1fm", fix.horizontalAccuracy) : "—"
+        let vertical = fix.verticalAccuracy.isFinite && fix.verticalAccuracy > 0
+            ? L10n.format("logs.telemetry.vertical", fix.verticalAccuracy) : nil
+        let altitude = vertical != nil && fix.altitude.isFinite ? String(format: "%.0fm", fix.altitude) : "—"
+        let row = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        let target = fixedTarget
+        return VStack(spacing: 8) {
+            row {
+                Text(ageLabel)
+                if let vertical { Text(vertical) }
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(iRelocTheme.onSurfaceVariant)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            row {
+                if let target { targetMetric(target) }
+                telemetryMetric(
+                    label: L10n.tr("logs.telemetry.coords"),
+                    value: String(format: "%.6f, %.6f", fix.latitude, fix.longitude)
+                )
+            }
+
+            row {
+                if let target {
+                    telemetryMetric(label: L10n.tr("logs.telemetry.distance"), value: distanceText(from: target, to: fix))
+                }
+                telemetryMetric(label: L10n.tr("logs.telemetry.acc_alt"), value: "\(horizontal) · \(altitude)")
+            }
+
+            row {
+                flagBadge(
+                    title: L10n.tr("logs.telemetry.simulated"), key: "isSimulatedBySoftware",
+                    value: fix.isSimulatedBySoftware, goodWhen: false
+                )
+                flagBadge(
+                    title: L10n.tr("logs.telemetry.accessory"), key: "isProducedByAccessory",
+                    value: fix.isProducedByAccessory, goodWhen: true
+                )
+            }
+        }
+        .grayscale(stale ? 1 : 0)
+    }
+
     private func telemetryMetric(label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
@@ -471,7 +571,7 @@ private struct ProtocolTelemetryDashboardView: View {
             Text(value)
                 .font(.caption.monospaced().monospacedDigit().weight(.medium))
                 .foregroundStyle(iRelocTheme.onSurface)
-                .lineLimit(1)
+                .lineLimit(2)
                 .minimumScaleFactor(0.8)
                 .environment(\.layoutDirection, .leftToRight)
         }

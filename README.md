@@ -28,21 +28,25 @@
 基于原项目的主要改进与优化：
 
 - **防盗卖与合规声明**：新增防盗卖提醒与免责声明。
-- **修复 IPA 包 MFi-v3 凭据明文泄露问题**：移除 `.ipa` 包内的明文 `MFi/` 密钥目录，改为加密内嵌保护凭据。
+- **MFi-v3 凭据** 以加密形式内嵌于 IPA。客户端仍能使用这些凭据，含凭据的安装包请仅限授权人员访问。
 - **AI 驱动的 UI 与交互体验全方位优化**：通过 AI 对所有页面的 UI 与交互体验进行了全面修改，界面更清晰、交互更友好。
-- **定位防回弹与后台保活优化**：消除位置热更新与软重连期间的空帧断流，强化远距离高置信度 NMEA 输出、平滑微漂移、`CLBackgroundActivitySession` 权限守卫及更完整的 `gs-loc` 防回弹规则。
+- **定位与后台运行** 改进了目标切换、断线重连和后台权限检查。定位实测与协议日志可分别查看位置变化和通信状态。
 - **全语种文案优化**：将界面提示与状态文案改写为更直观易懂的用户指引，并在画中画悬浮窗中增加系统设置路径提示。
 - **全球多源搜索与地图分享链接解析**：新增「全球 / 附近」双作用域与四路并发搜索（Apple `MKLocalSearch` + `CLGeocoder` + Komoot `Photon` + OpenStreetMap `Nominatim`），支持中英混合地址与裸街道地址规范化（如 `85 Westcombe Ave`、`307 Towne Avenue South`）及去门牌街道兜底；支持直接粘贴 Google Maps / `maps.app.goo.gl`、Apple Maps、OpenStreetMap、高德、百度或 `geo:` 分享链接自动解析落点。
-- **无强更极简更新策略**：彻底移除启动强制更新与完整性强绑定，仅在「设置」中提供按需手动检查 GitHub Releases 最新版本功能，启动零额外联网请求与弹窗阻塞。
-- **分层重构、性能解耦与单元测试 / CI**：重组 `iReloc` 分层目录，拆分高频 SwiftUI 状态（`AppChromeState`、`ProtocolLogStore`）与后台 GPX/备份解析（含 XXE 防护），新增 `iRelocTests` 单元测试套件及无证书 GitHub Actions CI / Release 自动化流水线。
+- **手动检查更新** 仅在「设置」中主动检查 GitHub Releases，启动时不会检查或强制更新。
+- **分层重构与自动化测试** 涵盖重组 `iReloc` 分层目录，拆分高频 SwiftUI 状态（`AppChromeState`、`ProtocolLogStore`）与后台 GPX/备份解析（含 XXE 防护），新增 `iRelocTests` 单元测试套件。GitHub Actions 可在没有 Apple 签名证书的情况下验证构建并生成未签名 IPA。
 
 ---
 
 ## 简介
 
-**iReloc** 是一款运行在 iPhone 与 iPad 本机的外设级定位模拟应用。应用直接通过系统 `CoreAccessories` 在本机创建虚拟外设连接与 iAP2 端点，完成 iAP2 链路同步、MFi-v3 鉴权及 NMEA-0183（`$GPGGA` / `$GPRMC`）报文流式下发，使系统以标准外设 GPS 身份接收实时坐标。
+**iReloc** 是运行在 iPhone 与 iPad 上的定位模拟应用。它通过 `CoreAccessories` 在本机创建虚拟外设连接与 iAP2 端点，在链路同步和 MFi-v3 鉴权后发送 NMEA-0183（`$GPGGA` / `$GPRMC`）报文，并通过 `CoreLocation` 观察系统返回给本应用的位置。
 
-**无需实体外设、无需电脑、无需设备配对文件、无需代理回环、VPN 或依赖 Wi-Fi**，蜂窝网络下同样可单机完成定位注入。
+本机通道支持蜂窝网络，无需实体外设、电脑、配对文件、VPN、代理或 Wi-Fi。定位是否持续更新取决于实际回调。
+
+**网络与隐私**
+
+地图、搜索、地址和海拔查询可能联网。启动时会尝试反查目标地址。系统解析失败后，备用服务 Nominatim 或 BigDataCloud 可能收到目标坐标。
 
 <p align="center">
   <img src="docs/home.jpg" alt="iReloc 应用首页截图" width="300" />
@@ -54,12 +58,12 @@
 
 | 模块 | 能力说明 |
 | :--- | :--- |
-| **定位** | 地图点击选点、**全球 / 附近**四源并发搜索（Apple `MKLocalSearch` + `CLGeocoder` + Komoot `Photon` + OSM `Nominatim`，支持中英混合与裸街道地址规范化）、粘贴 Google Maps / `maps.app.goo.gl` / Apple Maps / OSM / 高德 / 百度 / `geo:` 分享链接直解坐标、手动输入 WGS-84 / GCJ-02 坐标与海拔、自动查询真实地形海拔、多级反地理编码兜底、选点距真实位置测距与 >15 km 远距离预警、运行中浏览并热更新目标位置 |
+| **定位** | 地图点击选点、**全球 / 附近**四源并发搜索（Apple `MKLocalSearch` + `CLGeocoder` + Komoot `Photon` + OSM `Nominatim`，支持中英混合与裸街道地址规范化）、粘贴 Google Maps / `maps.app.goo.gl` / Apple Maps / OSM / 高德 / 百度 / `geo:` 分享链接直解坐标、手动输入 WGS-84 / GCJ-02 坐标与海拔、自动查询真实地形海拔、多级反地理编码兜底、显示选点与上次已知本机位置的距离，超过 15 km 时提示、运行中浏览并热更新目标位置 |
 | **轨迹模拟** | 支持 **贴路规划**（多途经点沿路规划、长按拖动途经点微调）、**手绘轨迹**（单指描画操场跑道/公园环线，靠近起点自动平滑闭合）与 **GPX 导入/导出**（GPX 1.0/1.1），支持 **中段起跑**（拖动起跑进度条从路线任意位置出发）；内置步行/跑步/骑行/驾车 4 档预设、实时调速与 **配速（min/km）显示**、拟真配速波动与转弯减速、可选 **模拟红绿灯/短暂停顿**；支持单次/折返/闭合循环及 **目标里程 / 目标圈数自动停止** |
-| **虚拟摇杆** | 独立 **360° 悬浮虚拟摇杆** 自由漫游模式，支持实时推杆转向、4 档快捷速度与自由调速，支持 **锁定航向自动巡航**（后台持续按锁定方向匀速行进） |
+| **虚拟摇杆** | 独立 **360° 悬浮虚拟摇杆** 自由漫游模式，支持实时推杆转向、4 档快捷速度与自由调速，支持 **锁定航向自动巡航** |
 | **多源地图与纠偏** | 默认使用 **Apple 地图（MapKit 原生）** 并内置精确中国大陆多边形 GCJ-02 ↔ WGS-84 双向纠偏（港澳台与海外零偏移）；同时内置免 API Key 的 **全球街道图（Esri） / OpenStreetMap / 全球卫星图** 纯原生 WGS-84 瓦片地图；可选 ±0.6 m 自然微漂移与关闭灵动岛后台提示 |
-| **本机直连与防回弹** | 本机虚拟外设通道断线自动退避重连；提供 **一键刷新定位服务（画中画悬浮倒计时，支持自动 7s/18s 或自定义 7s/15s/30s）**；内置 Surge / Shadowrocket / Loon / Clash 安全防回弹代理规则（仅屏蔽 `gs-loc`，保留 Apple 地图与搜索） |
-| **长时后台保活** | 纯原生定位后台运行（无静默音频冲突与额外功耗）、事件驱动低唤醒循环、单调时钟防校时卡死、瞬态断线与意外退订自动退避自愈 |
+| **本机直连与刷新** | 断线后自动尝试重连。可选画中画刷新引导，支持自动 7 秒或 18 秒，也可选 7、15、30 秒。内置代理规则为可选配置 |
+| **后台定位** | 使用原生后台定位、事件驱动和单调时钟，检测更新中断并尝试恢复。持续运行会消耗电量 |
 | **快捷指令与自动化** | 提供原生 Apple 快捷指令：**开始虚拟定位**、**开始收藏路线**、**指定坐标定位**（支持 WGS-84/GCJ-02）与 **关闭虚拟定位**（均支持开关画中画浮窗）；同时支持 `ireloc://start`、`ireloc://route`、`ireloc://favorite`、`ireloc://stop` URL Scheme |
 | **数据与实测** | 收藏夹支持 **分组标签、关键词搜索与完整编辑（坐标/海拔/备注）**；支持收藏与路线 **JSON 整库备份/迁移与去重合并导入**；内置简中、繁中、英、日、韩、阿 6 语切换（含阿拉伯语 RTL 适配）；设置页支持按需 **手动检查 GitHub Releases 更新**（无强制更新）；内置 `CoreLocation` 实测面板与协议日志 |
 
@@ -67,16 +71,15 @@
 
 ## 与其他定位方案的差异
 
-非越狱 iOS 生态中常见的单机定位工具主要分为三类技术路线：**本机虚拟外设（iReloc）**、**MitM 网络定位改写（MitM 版 Wloc）** 与 **开发者定位模拟（RoamControl 等）**。三者在注入层级、前置依赖、系统标识与策略兼容性上存在本质区别：
+以下按常见实现比较。第三方工具的实际依赖和系统兼容性请以各自版本的文档为准。
 
-| 对比维度 | iReloc（本机虚拟外设） | MitM 类 Wloc（网络定位改写） | RoamControl（开发者定位模拟） |
+| 对比维度 | iReloc（本机虚拟外设） | 网络定位改写 | 开发者定位模拟 |
 | :--- | :--- | :--- | :--- |
-| **底层原理** | 通过系统 `CoreAccessories` 创建本机虚拟外设与 iAP2 端点，完成 MFi-v3 鉴权后流式注入 NMEA-0183（`$GPGGA` / `$GPRMC`） | 通过代理模块或本地 Packet Tunnel 对 `gs-loc`（`/clls/wloc`）执行 HTTPS 解密（MitM），改写返回的 Wi-Fi / 基站定位坐标 | 通过 `LocalDevVPN` 本地回环与设备配对，调用系统开发者位置模拟服务（与 Xcode `Simulate Location` 同源） |
-| **前置环境依赖** | 仅需签名安装 App；**无需电脑、配对文件、VPN/代理回环或 CA 证书**，蜂窝网络可单机运行 | 需第三方代理工具（Surge / Shadowrocket / Loon / QX 等）或内置 Packet Tunnel，且须**安装并完全信任自签 CA 根证书** | 需安装并连接 **`LocalDevVPN`**、完成设备配对（部分系统首次需借助电脑） |
-| **VPN 槽位占用** | **不占用**（可选规则可复用现有代理） | **占用**（依赖代理软件或 Packet Tunnel 接管流量） | **占用**（需保持 `LocalDevVPN` 隧道连接，难以直接与其他代理并存） |
-| **`CoreLocation` 来源标识** | `isProducedByAccessory = true`<br>`isSimulatedBySoftware = false`（标准外设 GPS 身份） | `isProducedByAccessory = false`<br>`isSimulatedBySoftware = false`（常规网络定位） | `isProducedByAccessory = false`<br>`isSimulatedBySoftware = true`（系统明确标记为软件模拟） |
-| **受信任资产版本 `1014` 影响** | **不受影响**（不进行 HTTPS MitM 解密，可选防回弹规则仅 `REJECT` 拦截） | **受信任资产版本为 `1014` 时失效，此前版本有效** | **不受影响**（不依赖 `gs-loc` MitM 解密） |
-| **主要局限** | 需自签或侧载安装。远距离定位可能失去锁定，后台运行受 Jetsam 管控 | **受信任资产版本 `1014` 下 MitM 失效**；高版本 iOS `locationd` 缓存顽固，常需飞行模式或重启清缓存 | 需维护设备配对状态与 `LocalDevVPN` 隧道；系统层面带有 `isSimulatedBySoftware = true` 软件模拟标记 |
+| 原理 | 通过本机外设通道发送模拟位置 | 在网络层处理定位数据 | 使用开发测试环境提供模拟位置 |
+| 依赖 | 已签名应用和有效的 MFi-v3 凭据，本机通道无需 VPN | 取决于网络工具和系统配置 | 取决于开发工具与设备配置 |
+| 排查重点 | 检查通信、订阅及最新定位回调 | 检查网络工具的状态 | 检查开发会话和设备连接 |
+
+系统为每条定位样本分别报告 `isProducedByAccessory` 和 `isSimulatedBySoftware`。标志缺失时，来源未知。
 
 ---
 
@@ -84,8 +87,8 @@
 
 | 设备 / 系统 | 支持状态 | 说明 |
 | :--- | :---: | :--- |
-| **iPhone · iOS 16.0+** | 支持 | 已在 iOS 16.0 及以上未越狱真机实测通过 |
-| **iPad · iPadOS 16.0+** | 支持 | 已在 iPadOS 16.0 及以上真机实测通过，支持 Wi-Fi 与蜂窝版 iPad |
+| **iPhone · iOS 16.0+** | 最低部署目标 | 实际行为需结合机型、系统版本和构建号验证 |
+| **iPad · iPadOS 16.0+** | 最低部署目标 | Wi-Fi 与蜂窝版均需在目标设备上验证 |
 
 > 本机虚拟外设通道仍需有效的 **MFi-v3** 凭据才能通过系统的外设鉴权。
 
@@ -94,11 +97,11 @@
 ## 使用方式
 
 1. 打开 iReloc，在 **「定位」** 页通过地图选点、全球/附近地址搜索（支持中英混合与裸街道地址）、粘贴地图分享链接（如 Google Maps `maps.app.goo.gl` / Apple Maps / 高德 / 百度）或手动输入 WGS-84 坐标（自动匹配地形海拔，也支持手动修改），点击 **开始定位**。
-2. 如首页提示需要刷新，点击 **「一键刷新定位服务」**，按画中画浮窗引导操作。
-3. 首页显示 **「外设定位已生效」** 后，即可切换到其他 App 正常使用。
+2. 点击地图左上角的状态栏，打开 **「定位实测与日志」**，查看最近回调的时间、坐标、来源和精度。
+3. **「外设定位已确认」** 表示 iReloc 最近收到符合要求的外设定位。其他应用的结果需单独验证。若提示复核，先查看原因，再决定是否重试或使用画中画刷新引导。
 4. 结束时点击 **「停止并恢复」**，等待本机返回新的定位结果。
 
-> 协议握手与数据 ACK 仅代表报文已送达外设通道，定位是否真正生效请以首页状态或 **「实测与日志」** 页的 `CoreLocation` 实测坐标及外设来源标志为准。
+> 地图标记表示当前目标或模拟进度。握手和 ACK 反映通信情况。没有新的定位回调时，当前位置暂时未知。
 >
 > **[远距离防回弹代理规则](#远距离防回弹代理规则)** 为可选配置，无法保证定位持续稳定。
 
@@ -106,13 +109,13 @@
 
 ## 远距离防回弹代理规则
 
-可在 **「设置 → 防回弹代理规则」** 中复制或导出以下规则。仅凭定位回弹无法判断设备是否访问了某个网络服务。
+设置中可查看和导出可选规则。网络路径变化不能证明规则命中，规则也可能影响其他服务。请勿仅凭刷新提示判断网络请求是否被拦截。
 
 **Surge（`.sgmodule`）/ Shadowrocket（`.module`）/ Loon（`.plugin`）**
 
 ```ini
 #!name=iReloc Anti-Snapback
-#!desc=Block Apple Wi-Fi/Cell location verification domains (gs-loc) to stabilize long-distance virtual GPS without breaking Apple Maps.
+#!desc=Optional iReloc rules. Results and side effects depend on the network and client.
 
 [Rule]
 DOMAIN,gs-loc.apple.com,REJECT
@@ -143,12 +146,12 @@ iReloc 提供 4 项 iOS 原生 **Apple 快捷指令（App Intents）**，均支�
 
 | 动作名称 | 功能说明 |
 | :--- | :--- |
-| **开始虚拟定位** | 弹窗选择收藏地点（或固定某点）→ 启动虚拟外设定位 → 可选拉起刷新倒计时浮窗并跳转系统「定位服务」页清除缓存（同时输出 `prefs:root=Privacy&path=LOCATION`） |
-| **开始收藏路线** | 直接加载并启动一条已收藏的轨迹路线，可选弹出刷新浮窗并跳转系统「定位服务」页 |
+| **开始虚拟定位** | 选择收藏地点或预设地点后启动定位，可选显示刷新引导或尝试打开系统设置 |
+| **开始收藏路线** | 加载并启动已收藏的路线，可选显示刷新引导或尝试打开系统设置 |
 | **指定坐标定位** | 直接传入任意经纬度（支持 WGS-84 与 GCJ-02）与海拔启动虚拟外设定位，适合 NFC 与自动化联动 |
-| **关闭虚拟定位** | 断开虚拟外设通道 → 可选拉起恢复倒计时浮窗并跳转系统「定位服务」页清除残留缓存，快速切回本机真实 GPS |
+| **关闭虚拟定位** | 断开本机虚拟外设，等待新的本机定位。可选显示恢复引导或尝试打开系统设置 |
 
-> 建议在系统设置中将 iReloc 的定位权限设为 **「始终」**，以保证切换至其他 App 或锁屏后的长时后台稳定性。
+> 按需授予定位权限。切换应用或锁屏后，请通过新的回调核对后台更新是否持续。
 
 ---
 
@@ -219,11 +222,11 @@ xcodebuild build \
 
 ### 4. GitHub Actions 自动化构建与发版
 
-- **日常 CI 验证（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）** 无需 Apple 签名证书或 GitHub Secrets。推送到主分支或提交拉取请求时，在 `macos-15-intel` 上校验脚本和多语言文件、生成工程、运行 `iRelocTests`，并验证 arm64 Release 编译与封签。仅变更 `README*.md`、`docs/**` 或 `LICENSE` 时跳过。
+- **日常 CI 验证（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）** 无需 Apple 签名证书或 GitHub Secrets。推送到 `main` 或 `master` 分支或提交拉取请求时，默认在 `macos-15-intel` 上校验脚本和多语言文件、生成工程、运行 `iRelocTests`，并验证 arm64 Release 编译与封签。仅变更 `README*.md`、`docs/**` 或 `LICENSE` 时跳过。
 - **正式打包与发版（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）**：同样使用 `CODE_SIGNING_ALLOWED=NO` 输出未签名 IPA，**无需 Apple `.p12` 签名证书**；仅需在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中配置以下两项 MFi-v3 凭据 Secret（支持单行 Base64）：
   - `MFI_CERTIFICATE_P7B_B64`：`certificate.p7b` 的 Base64 内容
   - `MFI_IDENTITY_PK8_B64`：`identity.pk8` 的 Base64 内容
-  - **含 MFi 的私有交付** 请在手动运行时填写 `draft_tag`（如 `v1.0.0`）。IPA 和 SHA-256 文件仅附在 Release 草稿中，供有写入权限的用户下载。已有标签保留原提交。
+  - **含 MFi 的私有交付** 请在手动运行时填写 `draft_tag`（如 `v1.0.0`）。IPA 和 SHA-256 文件仅附在 Release 草稿中，供有写入权限的用户下载。已有标签保留原提交。若同名草稿或 Release 已存在，工作流会中止。
   - **无凭据测试** 仅限手动选择分支、留空 `draft_tag` 并勾选 `allow_without_mfi`。即使已配置完整的 Secrets，也会跳过解码。只配置其中一项会导致构建失败。此测试包无法启动 MFi 定位。
   - **公开仓库请注意** 分支上留空 `draft_tag` 会上传仓库读者可下载的 Actions 产物。推送 `v*` 标签会公开发布 Release。含 MFi 的 IPA 可被提取出私钥，切勿公开分享。
 
@@ -234,111 +237,118 @@ xcodebuild build \
 <details>
 <summary><strong>1. 开始定位或停止定位后，系统位置没有立刻切换 / 恢复？</strong></summary>
 
-首页状态取决于最新的 `CoreLocation` 实测结果。启动后，iReloc 需要确认外设来源和目标位置。停止后，iReloc 会释放虚拟外设，等待本机返回新的定位结果。在此之前，地图可能仍显示上一次的位置。
+启动后，iReloc 等待符合要求的外设定位。若尚未确认过目标，当前可能仍是本机位置。停止后，`real_location_recovery_started` 表示开始等待新的本机定位，`real_location_restored` 表示应用已收到符合条件的结果。缺少完成记录时，恢复情况待确认。
 </details>
 
 <details>
 <summary><strong>2. 为什么协议日志显示握手 / ACK 成功，但地图位置没有变化？</strong></summary>
 
-iAP2 握手与 NMEA ACK 仅表示数据已成功发送至本机虚拟外设通道，不代表 `locationd` 已采纳该坐标作为当前定位源。请结合首页状态和 **「实测与日志」** 页的 `CoreLocation` 实测数据与 `isProducedByAccessory` 标志判断，必要时执行一次定位服务刷新。
+iAP2 握手与 ACK 反映本机外设通道的通信情况。点击地图左上角状态栏，查看 `CoreLocation` 最近返回的位置和 `isProducedByAccessory`。即使 ACK 持续增加，仍需核对样本时间和距目标的距离。
 </details>
 
 <details>
 <summary><strong>3. 为什么默认 Apple 地图在中国大陆会显示「高德地图」？</strong></summary>
 
-受中国大陆测绘合规要求影响，iOS 原生 `MapKit` 在中国大陆环境下会自动使用高德地图底图与角标。如需无高德字样的纯国际 WGS-84 地图，可在地图右侧图层按钮或 **「设置」** 页切换为 **全球街道图 / OpenStreetMap / 全球卫星图**（全部免 API Key）。
+中国大陆的 Apple 地图可能显示高德底图与署名。可以通过地图右侧的图层按钮或「设置」切换到全球街道图、OpenStreetMap 或全球卫星图。出现显示偏差时先核对坐标系和纠偏设置。切换图层不能验证定位来源。
 </details>
 
 <details>
 <summary><strong>4. 为什么轨迹定位不生效、出发后不动或中途回弹？</strong></summary>
 
-1. **等待起点锁定**。iReloc 会等待当前订阅和目标对应的 ACK。新的外设定位结果还需满足质量要求，且与起点相距不足 25 米。
-2. **途中失去锁定**。实测位置持续偏离目标、定位质量下降或更新中断，都可能导致 iReloc 暂停轨迹，等待重新确认。单次波动不一定会暂停轨迹。
+1. **等待起点锁定**时，当前订阅和目标需要收到对应的 ACK。定位样本须来自外设、满足质量要求且距起点不足 25 米。远距或距离未知时需连续两个合格样本。
+2. **途中暂停**时，先检查是否手动暂停。行进中的容差会随模式和速度变化。持续偏离、质量下降或更新中断都可能触发暂停，等待重新确认。
 </details>
 
 <details>
 <summary><strong>5. 为什么远距离（跨城 / 跨国）定位刷新后仍然不生效？</strong></summary>
 
-画中画倒计时只用于引导刷新。倒计时结束时，iReloc 可能仍在等待新的定位样本。目标距离较远或未知时，iReloc 需要连续两个符合要求的样本才能确认。日志中的 `awaiting_stability` 表示仍在等待稳定的定位结果。
+画中画倒计时只用于引导操作。自动模式一般为 7 秒，判定为远距时为 18 秒，也可选 7、15、30 秒。同一引导失败后直接再次操作，倒计时可能延至至少 25 秒。重新打开引导会重置重试次数。
+
+倒计时结束后，查看权限、订阅和新回调。目标距离较远或未知时，需要连续两个符合条件的样本才能确认。`awaiting_stability` 表示仍在等待复核。没有固定的刷新周期。
 </details>
 
 <details>
 <summary><strong>6. 为什么不能无限期长时间在后台运行（挂机一段时间后可能中断）？</strong></summary>
 
-iReloc 的本机虚拟外设通道直接运行在 App 进程内，受非越狱 iOS 系统后台管控机制制约，无法像越狱系统守护进程（daemon）一样永久常驻：
+虚拟外设通道运行在应用进程内。iOS 可能暂停或终止后台应用。仅凭定位回调中断不能断定应用被系统终止。
 
-1. **系统内存回收（Jetsam）**：在后台挂机期间，若前台使用相机、大型游戏、视频剪辑等高内存占用应用，iOS 会优先清理后台应用进程；一旦 iReloc 被系统终止，虚拟外设通道即刻断开，系统会逐步切回真实 GPS。
-2. **后台定位权限与休眠策略**：若未将定位权限设为 **「始终」**，或设备开启了 **低电量模式**、长时间锁屏进入深度休眠，系统（RunningBoard / CoreLocation）会主动挂起或回收后台定位资格。
-
-**延长稳定运行时间的建议**：
-
-- 在系统设置中将 iReloc 的定位权限设为 **「始终」** 并保持 **「精确位置」** 开启；
-- 关闭 **低电量模式**，挂机期间尽量减少切换高内存消耗应用；
-- 在设置页开启 **「自然微漂移」**，并可将 NMEA 发送间隔适当调大至 **2.0–3.0 秒** 以降低后台 CPU 唤醒频率与功耗；
-- 若会话意外被系统回收，重新打开 iReloc 首页后可直接点击 **「恢复」** 一键续接上次定位。
+- 对照同一会话的前后台切换、授权变化、订阅和样本时间，记录当时的低电量模式和锁屏状态。按需检查定位权限及「精确位置」。
+- NMEA 发送间隔和系统返回位置的间隔可能不同。轨迹与摇杆模式还会按运动状态调整发送节奏。自然微漂移会改变输出，省电效果需要实测。
+- 重新打开应用后，如有「恢复」入口，可尝试续接上次会话，并重新核对实测结果。
 </details>
 
 <details>
-<summary><strong>7. 定位回弹时，日志中的 <code>quality_degraded</code> 和 <code>is_frozen</code> 表示什么？</strong></summary>
+<summary><strong>7. 为什么提示需要复核？如何判断位置是否偏离目标？</strong></summary>
 
-当外设上报的位置几乎不动、垂直误差估计值连续增大时，iReloc 可能将样本标记为 `is_frozen=true`，并记录原因 `quality_degraded`。旧版日志在 `accessory_lock_lost` 事件中用 `dead_reckoning_screening_block` 描述这一现象。
+按 `session_id` 和 `target_revision` 查找同一会话、同一目标的记录。在 `refresh_required` 前查阅最近的 `location_sample` 和状态变化，再核对提示后的第一条新样本。
+
+- `callback_timeout` 表示未及时收到回调，当前位置未知。`fix_timeout` 表示有回调但没有新的可用样本，可查看 `ignored_*`。对照 `last_callback_s`、`last_accepted_s` 和 `last_match_s`，分别查看距上次回调、上次接纳样本和上次单条样本达标过了多久。
+- `low_accuracy` 表示水平精度不足。`location_quality_degraded` 是状态变化事件。位置几乎不动且垂直误差估计连续增大时，应用可能标记 `is_frozen=true` 并记录 `quality_degraded`。这是根据海拔不确定度和位移作出的推测。
+- `accessory_lock_lost` 表示应用撤销确认，`recovery_timeout` 表示未在复核期内重新确认。两者都不能单独证明已回到本机位置。要判断是否偏离，请先确认这个目标曾经达标，再看后续是否连续收到可靠且远离同一目标的新位置。
+
+**核对样本本身**
 
 - `is_accessory` 和 `is_simulated` 是系统报告的来源标志。缺失时相应来源信息未知。
 - `accuracy_m` 和 `vert_acc_m` 是水平和垂直误差估计值。`fix_age_s` 是从样本时间戳到应用处理该样本时经过的秒数。`distance_m` 是实测位置与当前目标的距离。
 - `target_range` 按目标与本机上次已知位置之间的距离分档。超过 **15 km** 时记为 `far`。这是 iReloc 的确认策略，不能据此推断 iOS 的筛查阈值。
 - `authorization_changed` 记录应用定位权限的变化。`location_batch_device_observed` 表示同批较早的样本里有新鲜的本机定位，末条未能体现。单凭这条摘要无法确认系统已切换来源。
 
-`network` 只描述应用可用的网络路径。这些记录无法证实设备访问过特定网络服务，也无法确定是哪种 iOS 内部机制造成了回弹。
+`network` 仅描述应用可用的网络路径。`other` 无法证明代理是否启用或某条规则是否命中。即使切网和定位变化同时发生，也无法据此确定具体网络服务或 iOS 内部原因。
+
+后续版本的日志可能还会显示 `position_status`、`quality_status`、`callback_status` 和 `initial_reason`。`awaiting_second_fix` 与 `since_confirmed_callback_s` 可帮助区分单次达标和已确认的回调。停止后还可查 `real_location_recovery_ended`。1.0.0 Build 10 不含这些字段和事件。
 </details>
 
 <details>
 <summary><strong>8. 自签安装或导入 IPA 时报错损坏 / Bundle ID 不匹配（如 <code>does not match "iReloc.i"</code>）怎么办？</strong></summary>
 
-在 iOS 上直接通过 **Safari** 下载 GitHub Release 中的 `.ipa` 文件时，部分系统版本存在概率性的下载截断/损坏问题，导致导入 AltStore、SideStore、LiveContainer 或其他自签工具时提示安装包损坏或 Bundle ID 不匹配。
+重签前，先比对原始 IPA 与同一构建的 SHA-256 校验文件，检查压缩包能否正常打开。校验失败时从可信来源重新下载。
 
-- **解决方法**：避免使用 iOS Safari 直接下载 IPA，改用 **Chrome、电脑端浏览器或第三方下载工具** 重新下载，确认文件完整后再导入签名工具安装。
+若校验通过，请核对版本、构建号、目标 Bundle ID、签名配置和设备环境。重签后的文件哈希可能变化。
 </details>
 
 <details>
 <summary><strong>9. 为什么「一键刷新」跳转到了设置首页而不是「定位服务」？可以全自动开关定位吗？</strong></summary>
 
-- **无法自动开关定位服务**：iOS 沙盒严格禁止未越狱第三方 App 修改系统的「定位服务」总开关，因此每次切换远距离坐标或清除顽固缓存时仍需手动开关一次。
-- **无法直接从 App 跳进子菜单**：iOS 18 及更新系统限制第三方 App 直接打开 `App-Prefs:` / `prefs:` 深度链接，因此 App 内按钮只能跳转到系统设置。
-- **一步直达方案**：使用 iReloc 内置的 **Apple 快捷指令**（或在 **「设置 → 快捷指令」** 一键复制 `prefs:root=Privacy&path=LOCATION`），在系统「快捷指令」App 中配合「打开 URL」动作即可一步直达「隐私与安全性 → 定位服务」。
+应用和快捷指令只能尝试打开设置。`settings_url_opened` 说明系统接受了请求，具体打开的页面可能因系统版本而异。若停在设置首页，可手动进入 **「设置 → 隐私与安全性 → 定位服务」**。
+
+iReloc 无法自动切换总开关。总开关会影响其他应用，建议先检查本应用权限和实测数据。
 </details>
 
 <details>
 <summary><strong>10. 找不到 MFi-v3 凭据怎么办？新版为什么没有「设备连接 / 配对」页了？蜂窝网络能用吗？</strong></summary>
 
-- **普通用户无需自行准备凭据**：GitHub Releases 中已提供可直接签名安装的预编译未签名 IPA；仅从源码自行编译时才需开发者自行向 Apple 申请并放入本地 `certificate.p7b` / `identity.pk8`。
-- **新版已彻底去除配对与回环**：自 v1.0.3 起 iReloc 改用本机虚拟外设方案，底部 Tab 固定为「定位 / 设置 / 实测与日志」，**不再需要配对文件（`.plist` / `.rppairing`）、电脑、LocalDevVPN 或任何代理回环**。
-- **支持蜂窝网络**：单机在 4G/5G 蜂窝数据下即可直接运行，无需连接 Wi-Fi。
+- 真机使用外设定位需要有效的 MFi-v3 凭据。日常 CI 不提供安装包。含凭据的 IPA 通过仅仓库写入者可见的草稿交付，无凭据测试包仅用于构建测试。
+- 本机通道不需要配对文件、代理或 Wi-Fi，可使用蜂窝网络。底部可切换定位、轨迹和摇杆，地图右侧齿轮进入设置，左上角状态栏进入实测与日志。
+- 同一版本可有多次构建。核对设置中版本后的构建号，以及 `session_started` 中的 `build`。
 </details>
 
 <details>
 <summary><strong>11. 如何隐藏顶部的蓝色定位状态栏 / 灵动岛胶囊？为什么系统设置里没有「后台 App 刷新」开关？</strong></summary>
 
-- **隐藏灵动岛 / 蓝条**：先到系统 **「设置 → 隐私与安全性 → 定位服务 → iReloc」** 将权限设为 **「始终」**，再回到 iReloc 的 **「设置」** 页关闭 **「灵动岛 / 后台定位指示器」** 即可（若仅授予「使用 App 期间」，系统会强制显示蓝条无法隐藏）。
-- **没有「后台 App 刷新」开关属于正常**：iReloc 依靠系统原生 **后台定位模式（`UIBackgroundModes: location`）** 维持后台运行，不依赖「后台 App 刷新」，只要保持定位权限为 **「始终」** 即可。
+「设置」提供后台定位指示器偏好。授权为「始终」时，关闭指示器还会影响应用是否维持后台活动会话。系统决定最终显示效果。
+
+本应用通过后台定位模式接收位置更新。「后台 App 刷新」开关和「始终」授权都不能单独保证持续更新。
 </details>
 
 <details>
 <summary><strong>12. 在 LiveContainer 等环境中，或通过「分享到 iReloc」导入 GPX / JSON 备份没反应怎么办？</strong></summary>
 
-- 最新版已全面改用原生 UIKit `UIDocumentPickerViewController`（复制模式）并关闭原地文件访问权限，同时注册了 `.gpx` / `.xml` / `.json` 文档类型，支持按扩展名与文件内容自动识别；无论是应用内选择文件，还是从微信、文件、隔空投送直接分享到 iReloc，均会在沙盒内自动拷贝导入并切回地图页展示。
-- 若之前在旧版或 LiveContainer 中遇到文件置灰、点击无反应或分享无响应，请升级至最新版 IPA；导入新 GPX 路线前请先停止正在运行的轨迹会话。
+- 外部分享时，请确认导入请求。如无响应，先将文件保存到「文件」，再从应用内选择副本。支持 GPX、GPX 格式的 XML 和 iReloc JSON 备份。
+- 多点 GPX 需先停止正在运行的定位会话。导入单点前需停止轨迹或摇杆会话。JSON 合并可能更新已有的收藏和路线，导入前请先备份。
 </details>
 
 <details>
 <summary><strong>13. 是否支持 iOS 15 或越狱 / 巨魔设备？</strong></summary>
 
-iReloc 最低支持 **iOS / iPadOS 16.0+**，不兼容 iOS 15（缺少所需系统 API 与 SwiftUI / AppIntents 能力）。iOS 15 越狱或巨魔用户可直接使用对应系统的底层定位工具。
+最低部署目标为 **iOS / iPadOS 16.0**，不支持 iOS 15。其他安装环境需单独验证。
 </details>
 
 <details>
 <summary><strong>14. 为什么在部分特定 App 中无法使用，或提交的 Issue 被直接关闭？</strong></summary>
 
 iReloc 仅面向外设定位通信协议研究、应用开发调试与常规测试场景，**不对任何涉及打卡、规避风控/规则校验或其他违反相关规定与目标平台条款的使用场景提供适配与支持，相关咨询或 Issue 反馈将一律不予处理并直接关闭**。遇到常规使用问题请优先查阅本文档及上述常见问题自行排查。
+
+反馈问题时请提供系统版本、构建号、模式、时间段、操作步骤、预期结果和实际结果。只分享经过检查的脱敏日志，请勿附带 IPA、凭据、完整坐标或个人路线。
 </details>
 
 ---

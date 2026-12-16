@@ -47,13 +47,13 @@
 "settings.micro_jitter" = "自然微漂移（±0.6m GPS 抖動）";
 "settings.dynamic_island.title" = "動態島背景提示";
 "settings.dynamic_island.on_hint" = "背景執行時在動態島 / 狀態列顯示藍色定位提示";
-"settings.dynamic_island.off_ready" = "已隱藏動態島提示（靜默背景定位執行中）";
+"settings.dynamic_island.off_ready" = "已要求隱藏，實際顯示由系統決定";
 "settings.dynamic_island.off_need_always" = "需將定位權限設為「永遠」才能徹底隱藏動態島提示";
 "settings.background_mode.title" = "背景執行模式";
-"settings.background_mode.always" = "原生定位保活已就緒";
+"settings.background_mode.always" = "已允許永遠取用位置";
 "settings.background_mode.upgrade_hint" = "建議將定位權限設為「永遠」以提升鎖定螢幕長時穩定性";
 "settings.background_mode.action" = "前往設定";
-"settings.background_mode.footer" = "長時間鎖定螢幕掛機建議在系統設定中將 iReloc 定位權限設為「永遠」。";
+"settings.background_mode.footer" = "如需鎖定時繼續接收位置，可視需要允許「永遠」取用。系統仍可能暫停更新。";
 "settings.section.appearance" = "地圖與外觀";
 "settings.appearance" = "外觀主題";
 "settings.language" = "應用程式語言";
@@ -62,12 +62,12 @@
 "settings.apple_map_style" = "Apple 地圖樣式";
 "settings.appearance.footer" = "預設使用 Apple 系統地圖（MapKit 原生）；如需純國際 WGS-84 圖磚，可切換為全球街道圖、OpenStreetMap 或全球衛星圖。";
 "settings.section.shortcuts" = "捷徑";
-"settings.shortcuts.start_summary" = "選取收藏地點 → 啟動定位 → 跳轉系統定位頁清除快取";
-"settings.shortcuts.stop_summary" = "停止定位 → 顯示倒數浮窗並跳轉系統定位頁恢復真實 GPS";
+"settings.shortcuts.start_summary" = "選擇收藏地點並啟動定位，可選重新整理指引";
+"settings.shortcuts.stop_summary" = "停止工作階段，等候本機回報新位置";
 "settings.shortcuts.open_app" = "開啟 Apple「捷徑」";
 "settings.shortcuts.copy_prefs_title" = "複製系統定位服務直達連結";
 "settings.shortcuts.copied" = "已複製";
-"settings.shortcuts.footer" = "在「捷徑」App 搜尋 iReloc 即可加入以上動作；若需自行串接跳轉，可在「開始虛擬定位」後接「打開 URL」並傳入 prefs:root=Privacy&path=LOCATION。";
+"settings.shortcuts.footer" = "在「捷徑」中搜尋 iReloc 即可加入動作。若未能直接開啟，請手動前往「設定 → 隱私權與安全性 → 定位服務」。";
 
 /* 地圖選點 */
 "map.search.placeholder" = "搜尋地點或輸入 緯度, 經度";
@@ -77,7 +77,8 @@
 "map.menu.style" = "Apple 地圖樣式";
 "map.menu.coordinates" = "座標";
 "map.menu.manual_input" = "手動輸入經緯度";
-"map.pin.active" = "目前位置";
+"map.pin.active" = "目標位置";
+"map.pin.simulated" = "模擬位置";
 "map.pin.pending" = "待更新位置";
 "map.unknown_place" = "未知地點";
 "map.selected_place" = "選取的位置";
@@ -88,12 +89,34 @@
 "map.status.quality_degraded" = "定位不穩定";
 "map.status.recovering" = "自動確認中…";
 "map.status.recovery_pending" = "定位尚未恢復";
-"map.status.pending_refresh" = "待重新整理生效 · ACK %d";
+"map.status.permission_off" = "定位權限無法使用";
+"map.status.reduced" = "尚未開啟精確位置";
+"map.status.pending_refresh" = "尚未確認 · ACK %d";
 "map.status.switching" = "切換定位中 · ACK %d";
-"map.status.auth_refresh" = "已驗證 · 待重新整理訂閱";
+"map.status.auth_refresh" = "已驗證 · 等候訂閱";
 "map.status.auth_waking" = "已驗證 · 喚醒訂閱中…";
 "map.status.connecting" = "正在啟動定位…";
 "map.status.idle" = "就緒";
+"map.notice.waiting_for_second.title" = "等待複核";
+"map.notice.waiting_for_second.detail" = "已收到一次符合條件的定位，正在等候下一次回報。";
+"map.notice.low_accuracy.title" = "水平精度不足";
+"map.notice.low_accuracy.detail" = "水平誤差估計偏大，暫時無法可靠地確認位置。";
+"map.notice.vertical_trend.title" = "高度精度下降";
+"map.notice.vertical_trend.detail" = "最近座標接近目標，高度誤差估計持續增加。正在複核。";
+"map.notice.no_updates.title" = "暫無新位置";
+"map.notice.no_updates.detail" = "尚未收到新的定位回報，目前位置未知。可查看實測紀錄。";
+"map.notice.unusable.title" = "暫無有效樣本";
+"map.notice.unusable.detail" = "已收到定位資料，但暫時無法用來確認位置。";
+"map.notice.unknown_source.title" = "來源未確認";
+"map.notice.unknown_source.detail" = "來源標記不足以確認外接裝置定位，正在等候新的樣本。";
+"map.notice.outside_target.title" = "持續偏離目標";
+"map.notice.outside_target.detail" = "連續多次定位明顯偏離目標。請查看實測位置與來源。";
+"map.notice.near_baseline.title" = "接近啟動前位置";
+"map.notice.near_baseline.detail" = "本機連續回報的位置接近啟動前的參考點，已偏離目標。";
+"map.notice.device_source.title" = "非外接裝置來源";
+"map.notice.device_source.detail" = "最新樣本標記為非外接裝置來源，尚未確認外接裝置定位。";
+"map.notice.checking_deviation.title" = "正在複核偏差";
+"map.notice.checking_deviation.detail" = "回報座標與目標有差異，正在等候新的樣本確認。";
 
 "map.altitude.resolving" = "海拔解析中…";
 "map.altitude.value" = "海拔 %.1fm";
@@ -103,20 +126,20 @@
 
 "map.stop_confirm.title" = "停止定位並恢復真實位置？";
 "map.stop_confirm.button" = "停止並恢復";
-"map.stop_confirm.message" = "停止後系統將逐步切回本機真實 GPS 位置。";
+"map.stop_confirm.message" = "停止後，iReloc 會等候本機回報新的位置。";
 
 "map.permission.denied" = "未開啟定位權限，無法自動觸發外設訂閱";
 "map.permission.reduced" = "未開啟「準確位置」，可能導致外設 GPS 無法鎖定或偏移";
-"map.restored.notice" = "已恢復本機真實 GPS 定位";
+"map.restored.notice" = "已收到新的本機定位";
 "map.last_error" = "上次錯誤：%@";
 
 "map.button.update_location" = "更新至此位置";
 "map.button.stop_restore" = "停止並恢復";
 "map.button.start" = "開始定位";
 
-"map.restore.banner.stale" = "外設連線已中斷，但系統仍在快取上次定位（室內弱訊號常見）。點擊下方一鍵重新整理定位服務即可立即恢復真實位置。";
-"map.restore.banner.button" = "一鍵重新整理定位服務（恢復真實位置）";
-"map.restore.banner.working" = "已傳送中斷與失效報文，正在喚醒本機真實 GPS 恢復定位…";
+"map.restore.banner.stale" = "尚未確認新的本機位置。可手動重新整理後再查看實測。";
+"map.restore.banner.button" = "重新整理定位服務";
+"map.restore.banner.working" = "正在等候新的本機定位…";
 "map.restore.banner.refresh_now" = "立即重新整理";
 
 "map.live.confirmed.title" = "已確認外接裝置定位";
@@ -126,12 +149,12 @@
 "map.live.recovery_pending" = "外接裝置的定位尚未恢復。可重試或重新整理定位服務。";
 "map.live.waiting_sub.detail" = "系統尚未訂閱外接裝置的定位資訊。可重試或依指示重新整理定位服務。";
 "map.live.pending_lock.detail" = "正在傳送新位置，尚未確認系統已採用外接裝置的定位資訊。可重試或重新整理定位服務。";
-"map.live.pending_lock.distant_detail" = "目標距離實際位置超過 15 公里，尚未確認外接裝置的定位是否穩定。可在「定位實測與日誌」查看精確度與定位來源。";
+"map.live.pending_lock.distant_detail" = "目標距上次已知本機位置超過 15 公里。仍在確認中，請查看定位實測與紀錄。";
 "map.live.refresh_button" = "一鍵重新整理定位服務（浮窗指引）";
 "map.live.connecting" = "正在建立本機外設通道並完成 MFi 驗證…";
 "map.live.waking_sub" = "驗證成功，正在自動喚醒系統外設 GPS 訂閱…";
 "map.live.injecting" = "正在高速注入 NMEA 座標，等待系統鎖定外設來源…";
-"map.live.force_refresh" = "強制重新整理";
+"map.live.force_refresh" = "手動重新整理";
 
 "map.search.error.not_found" = "找不到相符的地點，請嘗試其他關鍵字";
 "map.search.error.throttled" = "搜尋過於頻繁，請稍後再試";
@@ -235,11 +258,11 @@
 "gpx.error.too_large" = "GPX 檔案大小超過 20 MB 上限。";
 "gpx.error.invalid_xml" = "GPX 檔案格式無效：%@";
 "gpx.error.no_coordinates" = "此 GPX 檔案中找不到有效座標點。";
-"gpx.error.stop_session_first" = "請先停止目前的軌跡模擬，再匯入新的 GPX 檔案。";
+"gpx.error.stop_session_first" = "請先停止目前的工作階段，再匯入此 GPX 檔案。";
 
 /* 資料備份與遷移 (JSON) */
 "settings.section.backup" = "資料備份與遷移";
-"settings.backup.footer" = "可將全部收藏地點與常用路線匯出為 JSON 備份，方便換機還原、備份或分享；匯入時會自動去重合併且不覆蓋現有資料，也支援直接匯入 GPX 軌跡檔。";
+"settings.backup.footer" = "可匯出收藏與路線的 JSON 備份或匯入 GPX。合併備份可能更新現有項目，建議先備份目前資料。";
 "backup.action.export" = "匯出收藏與路線（JSON 備份）";
 "backup.action.import" = "匯入備份（JSON）";
 "backup.action.import_any" = "匯入備份或 GPX 檔案";
@@ -284,15 +307,23 @@
 "logs.copy_entry" = "複製這筆已遮蔽敏感資訊的日誌";
 "logs.copy_hint" = "點一下複製按鈕可複製全部日誌，長按可複製單筆。複製時會隱藏座標。";
 "logs.events_count" = "%d 筆事件";
+"logs.dropped" = "已移除較早的 %d 筆紀錄";
 "logs.empty.title" = "尚無協定事件";
 "logs.empty.subtitle" = "開始定位後，這裡會即時顯示連線交握與 NMEA 資料流。";
 "logs.search.prompt" = "篩選事件（如 FFFA / acknowledged）";
 "logs.telemetry.title" = "CoreLocation 即時實測";
+"logs.telemetry.age" = "最近樣本 · %.0f 秒前";
+"logs.telemetry.stale_age" = "歷史樣本 · %.0f 秒前（已過期）";
+"logs.telemetry.invalid_time" = "樣本時間異常";
+"logs.telemetry.vertical" = "垂直誤差 ±%.1f 公尺";
+"logs.telemetry.target" = "設定目標 · WGS-84";
+"logs.telemetry.distance" = "樣本距目標";
+"logs.telemetry.waiting" = "等候本次定位的新樣本…";
 "logs.telemetry.monitoring" = "正在即時讀取系統回報的定位來源";
 "logs.telemetry.idle" = "驗證系統是否辨識為外設 GPS";
 "logs.telemetry.start" = "開始實測";
-"logs.telemetry.coords" = "緯度 / 經度";
-"logs.telemetry.acc_alt" = "精確度 / 海拔";
+"logs.telemetry.coords" = "系統回報 · WGS-84";
+"logs.telemetry.acc_alt" = "水平精度 / 海拔";
 "logs.telemetry.simulated" = "軟體模擬";
 "logs.telemetry.accessory" = "外設來源";
 "logs.telemetry.hint" = "點擊右上角「開始實測」，即可即時檢視 iOS sourceInformation 中的軟體模擬與外設定位標記。";
@@ -305,28 +336,28 @@
 "pip.step1.headline" = "① 關閉系統「定位服務」";
 "pip.step1.subtitle" = "隱私權與安全性 → 定位服務\n關閉後自動開始倒數計時";
 "pip.step1.subtitle_seconds" = "隱私權與安全性 → 定位服務\n關閉後自動開始 %d 秒倒數計時";
-"pip.step1.distant_subtitle_seconds" = "隱私權與安全性 → 定位服務（並關閉設定內 Wi-Fi）\n關閉後自動開始 %d 秒倒數";
-"pip.step1.restore.subtitle" = "隱私權與安全性 → 定位服務\n清除外設快取，關閉後自動開始倒數";
-"pip.step2.headline" = "② 正在清除系統定位快取";
-"pip.step2.restore.headline" = "② 正在清除外設殘留快取";
+"pip.step1.distant_subtitle_seconds" = "隱私權與安全性 → 定位服務\n關閉後倒數 %d 秒，結束後仍需複核位置";
+"pip.step1.restore.subtitle" = "隱私權與安全性 → 定位服務\n關閉後等候倒數結束";
+"pip.step2.headline" = "② 重新整理倒數";
+"pip.step2.restore.headline" = "② 恢復倒數";
 "pip.step2.subtitle" = "請保持「定位服務」關閉，等待倒數結束";
 "pip.step3.enable.headline" = "③ 請重新開啟「定位服務」";
-"pip.step3.enable.subtitle" = "開啟開關後 iReloc 將自動鎖定外設 GPS";
-"pip.step3.restore.subtitle" = "開啟開關後將立即切回本機真實 GPS";
+"pip.step3.enable.subtitle" = "開啟後，iReloc 將等候新的外接裝置定位";
+"pip.step3.restore.subtitle" = "開啟後等候本機回報新的位置";
 "pip.step3.reopened.headline" = "③ 系統已重新開啟定位服務";
-"pip.step3.reopened.subtitle" = "正在高速鎖定外設 GPS，請稍候 1–2 秒…";
+"pip.step3.reopened.subtitle" = "正在等候新的定位資料…";
 "pip.step3.subscribed.headline" = "③ 系統已重新訂閱外設 GPS";
-"pip.step3.subscribed.subtitle" = "正在高速鎖定目標座標，請稍候 1–2 秒…";
-"pip.step3.retry_longer.headline" = "仍未鎖定 · 請再關閉一次";
-"pip.step3.retry_longer.subtitle" = "直接再次關閉「定位服務」將倒數 %d 秒，並確認設定中 Wi-Fi 已關閉";
-"pip.step3.restoring.headline" = "③ 正在重新取得本機真實定位…";
-"pip.step3.restoring.subtitle" = "已重新開啟定位服務，請稍候 1–2 秒";
+"pip.step3.subscribed.subtitle" = "正在複核位置與精度…";
+"pip.step3.retry_longer.headline" = "位置尚未確認";
+"pip.step3.retry_longer.subtitle" = "可查看實測。若再次關閉定位服務，倒數為 %d 秒。";
+"pip.step3.restoring.headline" = "③ 等候本機定位";
+"pip.step3.restoring.subtitle" = "定位服務已開啟，等候新樣本…";
 "pip.countdown.seconds" = "%d 秒";
 "pip.countdown.now" = "現在重新開啟！";
-"pip.finish.succeeded.headline" = "外設定位已 100% 生效";
-"pip.finish.succeeded.message" = "已鎖定「%@」，可切換至任意 App 使用";
-"pip.finish.restored.headline" = "本機真實定位已恢復";
-"pip.finish.restored.message" = "已切回本機真實 GPS，可切換至任意 App 使用";
+"pip.finish.succeeded.headline" = "外接裝置定位已確認";
+"pip.finish.succeeded.message" = "最近一次外接裝置定位與「%@」相符";
+"pip.finish.restored.headline" = "已收到本機定位";
+"pip.finish.restored.message" = "停止後已收到新的本機位置樣本";
 "pip.finish.cancelled.headline" = "定位重新整理已取消";
 "pip.finish.stopped.message" = "定位工作階段已停止";
 
@@ -348,14 +379,14 @@
 "intent.prompt.choose_favorite" = "請選擇要定位的收藏地點";
 
 "intent.start_favorite.title" = "開始虛擬定位";
-"intent.start_favorite.desc" = "選擇收藏地點並啟動虛擬定位，可選顯示重新整理倒數浮窗並跳轉系統「定位服務」頁面清除快取（同時輸出 prefs: 連結）。";
+"intent.start_favorite.desc" = "選擇收藏地點並啟動定位，可選重新整理浮窗或嘗試開啟定位設定。";
 "intent.start_favorite.short" = "開始定位";
-"Locate ${place} and refresh cache" = "定位至 ${place} 並重新整理快取";
+"Locate ${place} and refresh cache" = "定位至 ${place}";
 
 "intent.stop.title" = "關閉虛擬定位";
-"intent.stop.desc" = "中斷虛擬外設定位，可選顯示恢復倒數浮窗並跳轉系統「定位服務」頁清除殘留快取恢復真實 GPS。";
+"intent.stop.desc" = "中斷外接裝置並等候新的本機位置。可選恢復指引。";
 "intent.stop.short" = "關閉定位";
-"Stop virtual location and refresh cache" = "關閉虛擬定位並重新整理恢復";
+"Stop virtual location and refresh cache" = "停止虛擬定位";
 
 /* 虛擬搖桿 */
 "mode.joystick" = "搖桿";
@@ -396,26 +427,26 @@
 "route.status.moving_lap_goal" = "軌跡模擬中 · 第 %d/%d 圈";
 
 /* 遠距離預警與防回彈代理規則 */
-"map.distant.warning" = "距真實位置 %@（超 15 km），易被系統拉回。建議開啟飛航模式（於設定中關閉 Wi-Fi），或點右側設定防回彈規則。";
+"map.distant.warning" = "距上次已知本機位置 %@，超過 15 公里。需連續兩次符合條件的定位才能確認。";
 "map.distant.rules_button" = "防回彈規則";
 "settings.refresh_countdown.title" = "重新整理浮窗倒數";
 "settings.refresh_countdown.auto" = "自動 (7s / 18s)";
 "settings.refresh_countdown.seconds" = "%d 秒";
 "route.action.reverse" = "反轉路線";
 "settings.proxy_rules.title" = "遠距離防回彈代理規則";
-"settings.proxy_rules.subtitle" = "Surge / Shadowrocket / Loon 安全規則（不影響地圖）";
+"settings.proxy_rules.subtitle" = "選用網路設定，效果視環境而定";
 "settings.shortcuts.route_summary" = "選擇已收藏路線並直接啟動軌跡模擬";
 "settings.shortcuts.coord_summary" = "支援直接傳入任意經緯度（WGS-84 或 GCJ-02）連動自動化";
 
 "proxy_rules.title" = "防回彈代理規則";
-"proxy_rules.intro.title" = "穩定鎖定遠距離座標（>15 km）";
-"proxy_rules.intro.body" = "僅封鎖 Apple 的 gs-loc Wi-Fi/基地台輔助驗證網域，可在不開啟飛航模式的情況下大幅降低遠距離回彈機率。";
+"proxy_rules.intro.title" = "選用網路規則";
+"proxy_rules.intro.body" = "這些規則可能影響系統定位相關服務，無法保證定位穩定。應用程式無法從網路路徑判斷是否符合規則。";
 "proxy_rules.format.header" = "規則格式";
 "proxy_rules.format.label" = "代理軟體";
 "proxy_rules.copy" = "一鍵複製規則";
 "proxy_rules.copied" = "已複製到剪貼簿";
 "proxy_rules.export_file" = "匯出模組 / 外掛檔案";
-"proxy_rules.warning.footer" = "僅封鎖 gs-loc.apple.com 與 gs-loc-cn.apple.com。請勿整段封鎖 ls.apple.com，否則會導致 Apple 地圖圖磚、地點搜尋與道路規劃失效。";
+"proxy_rules.warning.footer" = "若其他功能異常，請還原原有的網路設定後再確認。";
 
 /* 收藏搜尋、分組與完整編輯 */
 "places.search.placeholder" = "搜尋收藏、分組或路線";
@@ -467,11 +498,11 @@
 "places.tab.favorites_short" = "收藏";
 "places.tab.points_only" = "點位";
 "places.tab.routes_only" = "路線與軌跡";
-"proxy_rules.badge.safe_maps" = "不破壞地圖";
-"proxy_rules.checklist.block" = "阻斷 Wi-Fi / IP 輔助校準回彈";
+"proxy_rules.badge.safe_maps" = "選用設定";
+"proxy_rules.checklist.block" = "檢查最近定位的時間、來源與精度";
 "proxy_rules.checklist.header" = "規則校驗清單";
-"proxy_rules.checklist.search" = "不攔截地點搜尋與逆地理編碼";
-"proxy_rules.checklist.tiles" = "Apple 地圖圖磚與衛星圖正常載入";
+"proxy_rules.checklist.search" = "測試地點搜尋與地址解析";
+"proxy_rules.checklist.tiles" = "檢查地圖與衛星圖的載入";
 "proxy_rules.copy_client_cta" = "一鍵複製 %@ 規則";
 "proxy_rules.copy_short" = "複製";
 "proxy_rules.export_file_short" = "匯出";

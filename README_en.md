@@ -28,21 +28,25 @@
 Key improvements over the original project:
 
 - **Anti-Reselling & Disclaimer**: Added clear anti-reselling notices and legal disclaimers.
-- **Fixed Plaintext MFi-v3 Credential Exposure in IPA**: Removed plaintext `MFi/` files from the `.ipa` bundle and switched to encrypted embedded credential protection.
+- **MFi-v3 credentials** are embedded in encrypted form. The app can still use them, so keep any IPA containing credentials private.
 - **Comprehensive AI-Assisted UI & UX Polish**: Refined the UI and interaction experience across all screens with AI assistance for a cleaner interface and smoother, friendlier interactions.
-- **Anti-Snapback & Background Keep-Alive Enhancements**: Eliminated void-fix gaps during live updates and soft reconnects, added high-authority distant NMEA output, smooth micro-drift, `CLBackgroundActivitySession` authorization guards, and expanded `gs-loc` anti-snapback rules.
+- **Location diagnostics and background operation** include checks for target changes, reconnections and background permissions. You can inspect location updates separately from accessory traffic.
 - **Copy & Localization Refinements**: Polished user-facing copy across all 6 languages into clear, plain guidance and added Settings navigation hints to the PiP refresh overlay.
 - **Global Multi-Source Search & Map Share Link Resolution**: Added Global / Nearby search scopes aggregating Apple `MKLocalSearch`, `CLGeocoder`, Komoot `Photon`, and OpenStreetMap `Nominatim` concurrently, with mixed-script & bare street address normalization (`85 Westcombe Ave`, `307 Towne Avenue South`) and street-level fallback; supports pasting shared links from Google Maps / `maps.app.goo.gl`, Apple Maps, OpenStreetMap, Amap, Baidu, and `geo:` URIs.
-- **Manual-Only Update Check**: Removed launch-time network requests and forced update blocking; added an optional manual GitHub Releases check in Settings.
-- **Layered Architecture, Performance Decoupling, Unit Tests & CI**: Reorganized `iReloc/` into clean layered modules, decoupled high-frequency SwiftUI state (`AppChromeState`, `ProtocolLogStore`) and background GPX/backup parsing (with XXE protection), added the `iRelocTests` unit-test suite, and set up certificate-free GitHub Actions CI & Release workflows.
+- **Manual update checks** run from Settings. The app does not check for or require an update at launch.
+- **Architecture and testing** changes reorganized `iReloc/` into clean layered modules, decoupled high-frequency SwiftUI state (`AppChromeState`, `ProtocolLogStore`) and background GPX/backup parsing (with XXE protection), added the `iRelocTests` unit-test suite, and set up GitHub Actions workflows that build without Apple signing certificates.
 
 ---
 
 ## Overview
 
-**iReloc** is a standalone, accessory-level GPS location simulator running natively on iPhone and iPad. Using the system `CoreAccessories` framework, iReloc creates a local virtual accessory connection and iAP2 endpoint directly on-device, completes iAP2 link synchronization and MFi-v3 authentication, and streams NMEA-0183 (`$GPGGA` / `$GPRMC`) sentences so iOS accepts live coordinates as a standard external GPS accessory.
+**iReloc** simulates location on iPhone and iPad. It creates a local accessory connection and iAP2 endpoint using `CoreAccessories`, streams NMEA-0183 (`$GPGGA` / `$GPRMC`) messages after MFi-v3 authentication, and checks the location updates that `CoreLocation` delivers to the app.
 
-**No physical accessory, no PC/Mac, no device pairing file, no loopback proxy/VPN, and no Wi-Fi required** — location injection works completely standalone even over cellular data.
+The on-device channel can run over cellular. It requires no physical accessory, computer, pairing file, VPN, proxy or Wi-Fi. Check the latest fix to see whether updates are still arriving.
+
+**Network use and privacy**
+
+Maps, search, address lookups and elevation queries may use the network. At launch, iReloc tries to resolve the target address. If the system lookup fails, fallback providers Nominatim or BigDataCloud may receive the target coordinates.
 
 <p align="center">
   <img src="docs/home_en.jpg" alt="iReloc Home Screen" width="300" />
@@ -54,12 +58,12 @@ Key improvements over the original project:
 
 | Module | Capabilities |
 | :--- | :--- |
-| **Fixed Pin Location** | Tap-to-pick on map, **Global / Nearby** 4-source concurrent search (Apple `MKLocalSearch` + `CLGeocoder` + Komoot `Photon` + OSM `Nominatim`, with mixed-language & bare street normalization), direct coordinate parsing from pasted Google Maps / `maps.app.goo.gl` / Apple Maps / OSM / Amap / Baidu / `geo:` links, manual WGS-84 / GCJ-02 coordinate & altitude entry, automatic real terrain elevation lookup, multi-tier reverse geocoding fallback, distance-from-real-GPS readout with >15 km warning, and hot-swapping target pins during an active session |
+| **Fixed Pin Location** | Tap-to-pick on map, **Global / Nearby** 4-source concurrent search (Apple `MKLocalSearch` + `CLGeocoder` + Komoot `Photon` + OSM `Nominatim`, with mixed-language & bare street normalization), direct coordinate parsing from pasted Google Maps / `maps.app.goo.gl` / Apple Maps / OSM / Amap / Baidu / `geo:` links, manual WGS-84 / GCJ-02 coordinate & altitude entry, automatic real terrain elevation lookup, multi-tier reverse geocoding fallback, distance from the last known device position with >15 km warning, and hot-swapping target pins during an active session |
 | **Route Simulation** | Supports **Road Routing** (multi-waypoint road snapping with long-press drag adjustment), **Freehand Drawing** (single-finger track/park loop drawing with automatic smooth loop closure), and **GPX Import/Export** (GPX 1.0/1.1), plus **Mid-Route Start** (drag start progress slider to launch anywhere along a route); includes 4 presets (Walk / Run / Cycle / Drive), live speed control with **pace (`min/km`) display**, realistic pace fluctuation & corner deceleration, optional **brief traffic-light/rest stops**, Single / Round Trip / Closed Loop modes, and **auto-stop by target distance or lap count** |
-| **Virtual Joystick** | Dedicated **360° floating virtual joystick** free-roam mode with real-time steering, 4 speed presets plus continuous speed adjustment, and **heading-locked auto-cruise** (continues moving steadily in the locked direction even in the background) |
+| **Virtual Joystick** | Dedicated **360° floating virtual joystick** free-roam mode with real-time steering, 4 speed presets plus continuous speed adjustment, and **heading-locked auto-cruise** |
 | **Multi-Source Maps & Datum** | Defaults to native **Apple Maps (`MapKit`)** with accurate Mainland China polygon GCJ-02 ↔ WGS-84 bidirectional correction (zero shift in HK/MO/TW and overseas); includes API-key-free pure WGS-84 tile maps (**Esri Global Street / OpenStreetMap / Esri Global Satellite**); optional ±0.6 m natural micro-jitter and toggleable Dynamic Island / status bar background indicator |
-| **On-Device Channel & Anti-Snapback** | Automatic exponential-backoff reconnection on local virtual accessory disconnects; **1-Tap Refresh Location Services** (floating PiP countdown with Auto 7s/18s or custom 7s/15s/30s); built-in safe anti-snapback proxy rules for Surge / Shadowrocket / Loon / Clash / Quantumult X (blocks only `gs-loc`, keeping Apple Maps & search intact) |
-| **Long-Running Background Keep-Alive** | Pure native background location mode (no silent audio conflicts or extra power drain), event-driven low-wakeup loop, monotonic clocks immune to wall-clock adjustments, and automatic recovery from transient disconnects or unexpected unsubscriptions |
+| **On-device connection and refresh** | Reconnection attempts after a disconnect, an optional Picture in Picture (PiP) guide with automatic countdowns of 7 or 18 seconds or a choice of 7, 15 or 30 seconds, and optional proxy rules |
+| **Background location** | Native background location updates, an event-driven loop, a monotonic clock and attempts to recover after interruptions. Continued use consumes power. |
 | **Shortcuts & Automation** | 4 native iOS **Apple Shortcuts (App Intents)**: **Start Virtual Location**, **Start Saved Route**, **Start Location at Coordinates** (WGS-84 / GCJ-02), and **Stop Virtual Location** (all with optional PiP refresh guide toggle); also supports `ireloc://start`, `ireloc://route`, `ireloc://favorite`, and `ireloc://stop` URL schemes |
 | **Data & Diagnostics** | Saved places with **group tags, keyword search, and full editing (coordinates / altitude / notes)**; **JSON full-library backup/migration with deduplicated merge import**; 6 built-in UI languages (EN / zh-Hans / zh-Hant / JA / KO / AR with full RTL layout); optional manual **Check GitHub Releases** in Settings (no forced updates); live `CoreLocation` telemetry dashboard and protocol logs |
 
@@ -67,16 +71,15 @@ Key improvements over the original project:
 
 ## Comparison with Other Location Solutions
 
-Common standalone, non-jailbreak iOS location tools fall into three main technical approaches: **On-Device Virtual Accessory (iReloc)**, **MitM Network-Location Rewriting (MitM-based Wloc)**, and **Developer Location Simulation (RoamControl, etc.)**. They differ fundamentally in injection layer, prerequisites, system source flags, and policy compatibility:
+These are typical approaches. For third-party tools, check the requirements and compatibility of the specific version.
 
-| Dimension | iReloc (Virtual Accessory) | MitM-Based Wloc (Network Rewriting) | RoamControl (Developer Simulation) |
+| Feature | iReloc (virtual accessory) | Network location rewriting | Developer simulation |
 | :--- | :--- | :--- | :--- |
-| **Underlying Mechanism** | Creates a local virtual accessory and iAP2 endpoint via `CoreAccessories`, completes MFi-v3 authentication, and streams NMEA-0183 (`$GPGGA` / `$GPRMC`) | Decrypts `gs-loc` (`/clls/wloc`) over HTTPS via a proxy module or local Packet Tunnel (MitM) and rewrites returned Wi-Fi / cell-tower coordinates | Uses a `LocalDevVPN` loopback tunnel and device pairing to invoke iOS's developer location-simulation service (same path as Xcode `Simulate Location`) |
-| **Prerequisites** | Signed app install only; **no PC/Mac, pairing file, VPN/loopback proxy, or CA certificate required**; works standalone over cellular | Requires a third-party proxy app (Surge / Shadowrocket / Loon / Quantumult X, etc.) or built-in Packet Tunnel, plus **installing and fully trusting a custom root CA certificate** | Requires installing and connecting **`LocalDevVPN`** and completing device pairing (some OS versions require a computer for initial pairing) |
-| **VPN Slot Usage** | **None** (optional rules can use an existing proxy) | **Occupied** (relies on a proxy app or Packet Tunnel to intercept traffic) | **Occupied** (requires keeping the `LocalDevVPN` tunnel active, making it hard to coexist directly with other proxies) |
-| **`CoreLocation` Source Flags** | `isProducedByAccessory = true`<br>`isSimulatedBySoftware = false` (standard external GPS accessory) | `isProducedByAccessory = false`<br>`isSimulatedBySoftware = false` (regular network location) | `isProducedByAccessory = false`<br>`isSimulatedBySoftware = true` (explicitly flagged as software-simulated) |
-| **Trust Asset Version `1014` Impact** | **Unaffected** (no HTTPS MitM decryption; optional anti-snapback rules only `REJECT` requests) | **Broken on Trust Asset Version `1014`; works on earlier versions** | **Unaffected** (does not rely on `gs-loc` MitM decryption) |
-| **Main Limitations** | Requires sideloading or signing. iReloc may lose its lock on distant targets. Jetsam limits background execution. | **MitM fails on Trust Asset Version `1014`**; persistent `locationd` caches on newer iOS builds often require Airplane Mode or a reboot to clear | Requires maintaining device pairing state and the `LocalDevVPN` tunnel; carries the system-level `isSimulatedBySoftware = true` flag |
+| How it works | Sends positions over an on-device accessory channel | Processes location data at the network layer | Supplies positions through development tools |
+| Dependencies | Signed app and valid MFi-v3 credentials. The channel requires no VPN. | Network tool and system configuration | Development tools and device settings |
+| What to check | Connection, subscription and recent location updates | Network tool status | Development session and device connection |
+
+The system reports `isProducedByAccessory` and `isSimulatedBySoftware` per fix. Treat missing flags as unknown.
 
 ---
 
@@ -84,8 +87,8 @@ Common standalone, non-jailbreak iOS location tools fall into three main technic
 
 | Device / OS | Status | Notes |
 | :--- | :---: | :--- |
-| **iPhone · iOS 16.0+** | Supported | Verified on non-jailbroken physical devices running iOS 16.0 and later |
-| **iPad · iPadOS 16.0+** | Supported | Verified on physical Wi-Fi and Cellular iPads running iPadOS 16.0 and later |
+| **iPhone · iOS 16.0+** | Minimum deployment target | Verify behavior on the specific device, OS version and build. |
+| **iPad · iPadOS 16.0+** | Minimum deployment target | Verify Wi-Fi and cellular models individually. |
 
 > The local virtual accessory channel requires valid **MFi-v3** credentials to pass system accessory authentication.
 
@@ -93,12 +96,12 @@ Common standalone, non-jailbreak iOS location tools fall into three main technic
 
 ## Usage
 
-1. Open iReloc. In the **Location** tab, pick a spot on the map, search globally or nearby (supporting mixed-language and bare street addresses), paste a shared map link (such as `maps.app.goo.gl`, Apple Maps, Amap, or Baidu), or enter WGS-84 coordinates manually (terrain elevation is fetched automatically and can also be overridden), then tap **Start Location**.
-2. If the home card prompts you to refresh, tap **1-Tap Refresh Location Services (PiP Guide)** and follow the on-screen instructions.
-3. Once the status card shows **Accessory GPS Active**, you can switch to any other app.
+1. Open iReloc. In **Pin** mode, pick a spot on the map, search globally or nearby (supporting mixed-language and bare street addresses), paste a shared map link (such as `maps.app.goo.gl`, Apple Maps, Amap, or Baidu), or enter WGS-84 coordinates manually (terrain elevation is fetched automatically and can also be overridden), then tap **Start Location**.
+2. Tap the status at the top left of the map to open **Telemetry & Logs**. Check the latest update time, coordinates, source and accuracy.
+3. **Accessory GPS Confirmed** means iReloc recently received a qualifying accessory fix. Verify other apps separately. If a refresh is suggested, check the reason before retrying or using the PiP guide.
 4. Tap **Stop & Restore** when finished and wait for a fresh fix from the device.
 
-> Protocol handshake and ACK logs only confirm that packets reached the virtual accessory channel — always verify actual system adoption via the home card status or the live `CoreLocation` coordinates and `isProducedByAccessory` flag in the **Diagnostics** tab.
+> The map pin represents the target or simulated progress. Handshakes and ACKs show communication progress. Without a fresh fix, the current position is unknown.
 >
 > The **[Anti-Snapback Proxy Rules](#anti-snapback-proxy-rules)** are optional. They cannot guarantee a stable fix.
 
@@ -106,13 +109,13 @@ Common standalone, non-jailbreak iOS location tools fall into three main technic
 
 ## Anti-Snapback Proxy Rules
 
-You can copy or export the rules below from **Settings → Anti-Snapback Proxy Rules**. A location snapback alone cannot establish whether the device contacted a particular network service.
+Optional rules are available in Settings. A network path change cannot confirm that a rule matched. Rules may affect other services.
 
 **Surge (`.sgmodule`) / Shadowrocket (`.module`) / Loon (`.plugin`)**
 
 ```ini
 #!name=iReloc Anti-Snapback
-#!desc=Block Apple Wi-Fi/Cell location verification domains (gs-loc) to stabilize long-distance virtual GPS without breaking Apple Maps.
+#!desc=Optional iReloc rules. Results and side effects depend on the network and client.
 
 [Rule]
 DOMAIN,gs-loc.apple.com,REJECT
@@ -143,12 +146,12 @@ iReloc provides 4 native iOS **Apple Shortcuts (App Intents)**, all supporting a
 
 | Action | Description |
 | :--- | :--- |
-| **Start Virtual Location** | Pick a saved favorite (or bind one) → start virtual accessory GPS → optionally launch the PiP refresh timer and open Location Services to flush cache (also outputs `prefs:root=Privacy&path=LOCATION`) |
-| **Start Saved Route** | Directly load and start a saved trajectory route, with optional PiP refresh guide and jump to Location Services |
+| **Start Virtual Location** | Select or preconfigure a favorite and start a session. Optionally show the guide or request that Settings open. |
+| **Start Saved Route** | Start a saved route with an optional PiP guide or request to open Settings. |
 | **Start Location at Coordinates** | Pass custom latitude/longitude (WGS-84 or GCJ-02) and altitude directly to start virtual GPS — ideal for NFC tags and automations |
-| **Stop Virtual Location** | Disconnect the virtual accessory channel → optionally launch the PiP restore countdown and open Location Services to clear residual cache and return quickly to real GPS |
+| **Stop Virtual Location** | Disconnect the accessory and wait for a fresh device fix. Optionally show the recovery guide or request that Settings open. |
 
-> Setting iReloc's Location permission to **Always** in iOS Settings is recommended for best long-term background stability when switching apps or locking the screen.
+> Grant location access as needed. Check for fresh updates after switching apps or locking the screen.
 
 ---
 
@@ -176,10 +179,10 @@ The project is written in pure Swift + Objective-C with no Rust toolchain or ext
 └── .github/workflows/  # ci.yml (cert-free CI & tests) and release.yml (IPA build & GitHub Release)
 ```
 
-### 1. Prepare MFi-v3 Credentials (Optional)
+### 1. Prepare MFi-v3 credentials
 
-- **Not required for compilation or Simulator unit tests** (when absent, the build script automatically emits `RL_MFI_VAULT_PRESENT 0`).
-- **Required for on-device virtual accessory simulation and Release IPAs**: place valid MFi-v3 credentials at the following local paths (covered by `.gitignore` — do not commit them):
+- Debug builds and Simulator tests can run when both files are absent. Release builds require both by default. For a test without credentials, pass `IRELOC_ALLOW_MISSING_MFI=YES` to `xcodebuild` or run `IRELOC_ALLOW_MISSING_MFI=YES ./scripts/build_release.sh`. The option leaves any existing credentials in place. A partial pair always fails.
+- Device simulation requires valid MFi-v3 credentials. Keep these files local and out of version control.
   - `iReloc/Resources/MFi/certificate.p7b`
   - `iReloc/Resources/MFi/identity.pk8`
 
@@ -209,7 +212,7 @@ xcodebuild build \
 
 ### 3. Package Unsigned IPA (Optional)
 
-Run the bundled release script to build `build/iReloc-v<VERSION>.ipa` and print its SHA-256 checksum:
+By default the script requires both MFi files. It produces `build/iReloc-v<VERSION>.ipa` and its SHA-256 checksum file.
 
 ```bash
 ./scripts/build_release.sh
@@ -219,11 +222,13 @@ Configure your own signing identity in Xcode to install directly, or sign `build
 
 ### 4. GitHub Actions CI & Automated Releases
 
-- **CI Verification ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))**: Runs on `macos-15-intel` for every `push` and `pull_request` with **zero Apple signing certificates or GitHub Secrets required** — checks build scripts and localization files, generates the Xcode project, runs `iRelocTests`, and verifies arm64 Release compilation & Mach-O sealing.
-- **Release Packaging ([`.github/workflows/release.yml`](./.github/workflows/release.yml))**: Also builds an unsigned IPA with `CODE_SIGNING_ALLOWED=NO` (**no Apple `.p12` signing certificate needed**); configure only the two MFi-v3 Repository Secrets under **Settings → Secrets and variables → Actions**:
+- [CI verification](./.github/workflows/ci.yml) checks scripts and translations, generates the project, runs `iRelocTests` and verifies the arm64 Release build and seal on `macos-15-intel` by default. No Apple signing certificate or repository secrets are needed. CI runs on pushes to `main` or `master` and on pull requests. It skips changes limited to `README*.md`, `docs/**` or `LICENSE`.
+- [Release packaging](./.github/workflows/release.yml) produces an unsigned IPA using `CODE_SIGNING_ALLOWED=NO`, without an Apple signing certificate. For MFi-enabled builds, configure two repository secrets in **Settings → Secrets and variables → Actions**.
   - `MFI_CERTIFICATE_P7B_B64`: base64-encoded `certificate.p7b`
   - `MFI_IDENTITY_PK8_B64`: base64-encoded `identity.pk8`
-  For manual runs, enter `draft_tag` (e.g. `v1.0.0`) to attach the IPA and SHA-256 file only to a draft Release accessible to writers. Leaving it blank on a branch uploads an Actions artifact accessible to repository readers. Test builds can use `allow_without_mfi` when credentials are missing. Pushing a `v*` tag publishes a public Release.
+  - For private delivery, supply `draft_tag` (such as `v1.0.0`) in a manual run. Only repository writers can download the IPA and SHA-256 file from the draft. Existing tags keep their original commits. The workflow stops if a draft or release already exists for that tag.
+  - To test without credentials, select a branch manually, leave `draft_tag` empty and check `allow_without_mfi`. This skips decoding even when both secrets are set. Setting only one secret fails. This test package cannot start MFi location sessions.
+  - In **public repositories**, a blank `draft_tag` on a branch uploads an artifact available to repository readers. Pushing a `v*` tag publishes a release. Private keys may be recoverable from an IPA containing MFi credentials. Never distribute such builds publicly.
 
 ---
 
@@ -232,111 +237,118 @@ Configure your own signing identity in Xcode to install directly, or sign `build
 <details>
 <summary><strong>1. Why doesn't the system location switch or restore immediately after starting/stopping?</strong></summary>
 
-The home card reflects the latest `CoreLocation` readings. After you start, iReloc checks the accessory source and target position. After you stop, iReloc releases the virtual accessory and waits for a fresh fix from the device. The map may still show the previous position until then.
+When you start a session, iReloc waits for a qualifying accessory fix. Until the target is first confirmed, the app may still receive device positions. After stopping, `real_location_recovery_started` marks the start of verification. `real_location_restored` records a qualifying device fix. If the completion record is missing, recovery remains unverified.
 </details>
 
 <details>
 <summary><strong>2. Protocol logs show successful handshake / ACK, yet the map position hasn't changed?</strong></summary>
 
-iAP2 handshake and NMEA ACK only confirm that sentences were delivered to the local virtual accessory channel — not that `locationd` has selected it as the active location provider. Always check the home status card and the live `CoreLocation` readout (`isProducedByAccessory = true`) in the **Diagnostics** tab, and perform a Location Services refresh when needed.
+iAP2 handshakes and ACKs describe the local accessory channel. Tap the status at the top left of the map and check the latest `CoreLocation` reading and `isProducedByAccessory`. Even when ACKs keep increasing, check the sample time and distance to the target.
 </details>
 
 <details>
 <summary><strong>3. Why does default Apple Maps display "Amap (高德地图)" in Mainland China?</strong></summary>
 
-Due to Mainland China mapping regulations, native iOS `MapKit` automatically renders Amap basemaps there. For pure international WGS-84 tiles without Amap branding, switch to **Global Street (Esri) / OpenStreetMap / Global Satellite** via the map layer button or **Settings** (no API key required).
+In mainland China, Apple Maps may show Amap tiles and attribution. Use the layer button or Settings to switch to Esri Global Street, OpenStreetMap or Global Satellite. For display offsets, check the coordinate system and correction settings. A layer change cannot verify the source of a fix.
 </details>
 
 <details>
 <summary><strong>4. Why does route simulation not start moving, stall, or snap back mid-route?</strong></summary>
 
-1. **Waiting for the start point.** iReloc needs ACKs for the current subscription and target, plus a fresh accessory fix that meets its quality checks and is less than 25 m from the start.
-2. **Losing confirmation mid-route.** Sustained drift from the target, declining fix quality or a gap in updates can cause iReloc to pause the route until it can confirm the position again. A single fluctuation may pass without a pause.
+1. While **waiting at the start**, iReloc requires ACKs for the current subscription and target, plus a fresh qualifying accessory fix less than 25 m from the start. Distant or unknown ranges require two consecutive qualifying fixes.
+2. If **a route stops moving**, check for a manual pause first. Tolerance varies with mode and speed. Persistent deviation, degraded quality or a gap in updates can pause movement while iReloc checks again.
 </details>
 
 <details>
 <summary><strong>5. Why doesn't a long-distance (cross-city / cross-country) location take effect even after refreshing?</strong></summary>
 
-The PiP countdown guides the refresh. iReloc may still be waiting for fresh fixes when it ends. For distant targets or an unknown target range, iReloc requires two consecutive qualifying fixes to confirm the position. The log reason `awaiting_stability` means confirmation is still pending.
+The PiP countdown guides a manual refresh. Auto uses 7 seconds, or 18 for distant targets. You can also choose 7, 15 or 30 seconds. After a failed attempt, repeating the operation in the same guide may extend the countdown to at least 25 seconds. Reopening the guide resets the retry count.
+
+After the countdown, check permission, subscription and fresh fixes. Distant or unknown target ranges need two consecutive qualifying fixes. `awaiting_stability` means confirmation is still pending. There is no fixed refresh schedule.
 </details>
 
 <details>
 <summary><strong>6. Why can't iReloc run indefinitely in the background (session may drop after a long period)?</strong></summary>
 
-iReloc's virtual accessory channel runs inside the app process and is subject to non-jailbroken iOS background lifecycle limits (unlike a jailbroken system daemon):
+The accessory channel runs inside iReloc. iOS may suspend or terminate a background app. A gap in location updates alone cannot establish that the process terminated.
 
-1. **Memory reclamation (Jetsam)**: Using heavy foreground apps (Camera, 3D games, video editors) may cause iOS to terminate background apps; once iReloc is terminated, the virtual accessory disconnects and iOS reverts to real GPS.
-2. **Location permission & sleep policies**: If permission is not set to **Always**, or **Low Power Mode** / deep lock-screen sleep is active, RunningBoard / CoreLocation may suspend background location execution.
-
-**Tips for longer stability**:
-
-- Set iReloc's Location permission to **Always** with **Precise Location** enabled;
-- Disable **Low Power Mode** and minimize switching to memory-heavy apps;
-- Enable **Micro-Jitter (±0.6m GPS Drift)** in **Settings** and raise the NMEA interval to **2.0–3.0 s** to reduce background CPU wakeups and battery use;
-- If iOS ever reclaims the process, reopen iReloc and tap **Resume** on the home banner to pick up where you left off.
+- Compare foreground and background transitions, permission, subscription and fix times within one session. Record Low Power Mode and screen lock status. Check location access and Precise Location as needed.
+- The NMEA send interval can differ from the interval between system updates. Route and joystick modes adjust transmission timing based on movement. Micro-jitter changes the output. Any power benefit requires measurement.
+- When reopening iReloc, use **Resume** if offered and check the new fixes.
 </details>
 
 <details>
-<summary><strong>7. What do <code>quality_degraded</code> and <code>is_frozen</code> mean when the location snaps back?</strong></summary>
+<summary><strong>7. Why does iReloc ask for a recheck? How can I tell whether the position moved away from the target?</strong></summary>
 
-When the reported accessory position barely moves and the estimated vertical error keeps increasing, iReloc may flag the sample with `is_frozen=true` and record `quality_degraded` as the reason. Older logs used `dead_reckoning_screening_block` for this observation in `accessory_lock_lost` events.
+Group events by `session_id` and `target_revision`. Before `refresh_required`, find the last `location_sample` and status changes. Compare them with the next new fix after the prompt.
+
+- `callback_timeout` indicates that no timely callback arrived. The current position is unknown. `fix_timeout` indicates callbacks without a new usable fix. Check `ignored_*`. Compare `last_callback_s`, `last_accepted_s` and `last_match_s` for elapsed time since the last callback, accepted fix and individually qualifying fix.
+- `low_accuracy` means insufficient horizontal accuracy. `location_quality_degraded` records a status change. If a position barely moves while vertical uncertainty rises, iReloc may infer `is_frozen=true` and record `quality_degraded`. This estimate uses movement and altitude uncertainty.
+- `accessory_lock_lost` records withdrawal of confirmation. `recovery_timeout` means the recheck timed out. Neither proves a return to the device position. Look for successive fresh, reliable fixes far from the same previously confirmed target.
+
+**Check the fix itself**
 
 - `is_accessory` and `is_simulated` are source flags reported by the system. A missing flag means its value is unknown.
 - `accuracy_m` and `vert_acc_m` estimate horizontal and vertical error. `fix_age_s` gives the age of the fix in seconds based on its timestamp. `distance_m` measures the gap between the reported position and the current target.
 - `target_range` compares the target with the device’s last known position. iReloc classifies distances over **15 km** as `far` for its own confirmation policy. You cannot infer an iOS screening threshold from this cutoff.
 - `authorization_changed` records a change to the app’s location permission. `location_batch_device_observed` indicates that an earlier reading in the same batch contained a fresh device fix that the final reading did not show. This summary alone cannot confirm a source switch.
 
-`network` describes the network path available to the app. These observations cannot establish whether the device contacted a particular network service or which internal iOS mechanism caused a snapback.
+`network` records the available path. `other` cannot establish whether a proxy is active or a rule matched. Timing alone cannot identify a particular service or iOS mechanism.
+
+Later builds may include `position_status`, `quality_status`, `callback_status` and `initial_reason`. `awaiting_second_fix` and `since_confirmed_callback_s` distinguish a single qualifying fix from a confirmed update. For recovery after stopping, check `real_location_recovery_ended`. These additions are unavailable in 1.0.0 Build 10.
 </details>
 
 <details>
 <summary><strong>8. Signing or importing the IPA fails with corruption or Bundle ID mismatch (e.g. <code>does not match "iReloc.i"</code>)?</strong></summary>
 
-Downloading `.ipa` files from GitHub Releases directly through **iOS Safari** intermittently produces truncated or corrupted archives on certain iOS versions, causing AltStore, SideStore, LiveContainer, or other signers to report a corrupted package or Bundle ID mismatch.
+Before signing again, compare the original IPA with the SHA-256 checksum from the same build and verify that the archive opens. Download another copy from a trusted source if verification fails.
 
-- **Solution**: Avoid downloading the IPA directly with iOS Safari — download it using **Chrome, a desktop browser, or a dedicated download manager**, verify the file is intact, and then import/sign again.
+If it passes, check the version, build number, target Bundle ID, signing configuration and device environment. Re-signing can change the file hash.
 </details>
 
 <details>
 <summary><strong>9. Why does "1-Tap Refresh" open the main Settings page instead of Location Services, and can it toggle automatically?</strong></summary>
 
-- **Automatic toggling is not possible**: Non-jailbroken iOS strictly prohibits third-party apps from changing the system **Location Services** master switch, so manual toggling is still required to flush stubborn caches.
-- **Sub-page deep-link restriction**: Starting with iOS 18+, Apple restricts third-party apps from opening `App-Prefs:` / `prefs:` sub-menu URLs directly, so in-app buttons can only open Settings.
-- **One-step jump workaround**: Use iReloc's built-in **Apple Shortcuts** (or copy `prefs:root=Privacy&path=LOCATION` from **Settings → Shortcuts**) and chain Shortcuts' native **Open URL** action to jump straight to **Privacy & Security → Location Services**.
+Both the app and Shortcuts can request that Settings open. `settings_url_opened` means the system accepted the request. The resulting page can vary. From the Settings home page, go to **Privacy & Security → Location Services**.
+
+iReloc cannot toggle Location Services automatically. The switch affects other apps, so check iReloc’s permissions and readings first.
 </details>
 
 <details>
 <summary><strong>10. Where do I get MFi-v3 credentials? Why is there no Pairing / Device tab anymore? Does cellular data work?</strong></summary>
 
-- **Pre-built IPA for end users**: Ready-to-sign unsigned IPAs are published on GitHub Releases — you do not need to source MFi credentials yourself unless compiling from source (developers may apply for MFi-v3 credentials via Apple).
-- **No pairing or VPN since v1.0.3**: iReloc switched to the on-device virtual accessory architecture with three tabs (**Location / Settings / Diagnostics**). **No pairing files (`.plist` / `.rppairing`), PC/Mac, LocalDevVPN, or loopback tunnel is needed.**
-- **Full cellular support**: Works standalone over 4G/5G cellular data with no Wi-Fi required.
+- A device session requires valid MFi-v3 credentials. Routine CI does not produce an installable package. IPAs containing credentials go to release drafts restricted to repository writers. Credential-free builds are for testing the build process.
+- The channel works over cellular without a pairing file, proxy or Wi-Fi. Switch between Pin, Route and Joystick at the bottom. Tap the gear on the right for Settings and the status at the top left for Telemetry & Logs.
+- Multiple builds may share one version. Compare the build number in Settings with `build` in `session_started`.
 </details>
 
 <details>
 <summary><strong>11. How do I hide the blue status bar / Dynamic Island location pill? Why is there no "Background App Refresh" toggle in iOS Settings?</strong></summary>
 
-- **Hide Dynamic Island / blue pill**: First set iReloc's Location permission to **Always** in iOS **Settings → Privacy & Security → Location Services → iReloc**, then turn OFF **Dynamic Island Indicator** inside iReloc's **Settings** tab (iOS forces the blue indicator whenever permission is only "While Using").
-- **No "Background App Refresh" toggle is expected**: iReloc runs on native iOS **background location mode (`UIBackgroundModes: location`)**, not Background App Refresh. Keeping Location permission set to **Always** is all that is required.
+Settings offers a background location indicator preference. With Always authorization, disabling the indicator also affects whether iReloc maintains a background activity session. iOS determines what appears.
+
+The app uses background location updates. Neither Background App Refresh nor Always authorization alone guarantees uninterrupted updates.
 </details>
 
 <details>
 <summary><strong>12. Importing GPX or JSON backups in LiveContainer or via "Share to iReloc" does nothing?</strong></summary>
 
-- The latest release replaces SwiftUI `.fileImporter` with native UIKit `UIDocumentPickerViewController` (copy mode), disables in-place document access (`LSSupportsOpeningDocumentsInPlace = false`), registers `.gpx` / `.xml` / `.json` document types, and auto-detects file format by extension and header bytes. Both in-app picking and sharing from Files, WeChat, or AirDrop copy files cleanly into the app sandbox and switch straight to the Map tab for GPX routes.
-- If you experienced greyed-out files or unresponsive imports in an older build or inside LiveContainer, update to the latest IPA, and stop any active route simulation before importing a new GPX route.
+- Confirm the import request when sharing a file from another app. If nothing happens, save a copy to Files and select it inside iReloc. Supported inputs include GPX, XML in GPX format and iReloc JSON backups.
+- Stop any active session before importing a multi-point GPX. For a single point, stop route or joystick sessions first. JSON merges may update existing places and routes. Make a backup before importing.
 </details>
 
 <details>
 <summary><strong>13. Are iOS 15 or jailbroken / TrollStore devices supported?</strong></summary>
 
-iReloc requires **iOS / iPadOS 16.0 or later** and does not support iOS 15 due to missing system APIs and SwiftUI / AppIntents capabilities. Jailbroken or TrollStore iOS 15 users have dedicated system-level location tools available for that version.
+The minimum deployment target is **iOS or iPadOS 16.0**. iOS 15 is unsupported. Other installation environments require separate verification.
 </details>
 
 <details>
 <summary><strong>14. Why doesn't iReloc work in certain third-party apps, or why was my issue closed without response?</strong></summary>
 
 iReloc is strictly intended for accessory location protocol research, development debugging, and standard testing. **We do not support or adapt to check-in/attendance scenarios, risk-control or policy bypasses, or any use violating applicable rules or third-party terms — related inquiries or issues will not be handled and will be closed directly.** For general usage questions, please check this README and the FAQ above first.
+
+When reporting a problem, include the OS version, build number, mode, time window, steps, expected result and actual result. Review and redact logs before sharing. Omit IPAs, credentials, exact coordinates and personal routes.
 </details>
 
 ---

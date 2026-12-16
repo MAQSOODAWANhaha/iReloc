@@ -2,12 +2,21 @@ import Combine
 import CoreLocation
 import Foundation
 
+/// Measured at delegate entry, before any hop to the main actor.
+public struct LocationDelivery: Sendable {
+    let receivedAt: TimeInterval
+    let batchCount: Int
+}
+
 enum LocationDiagnosticSource: String {
     case keepalive, standalone
 
     /// Summarize the flags in delivery order. Only the final fix enters the live location pipeline.
-    func reportBatch(_ locations: [CLLocation], to emit: ((String, [String: Any]) -> Void)?) {
+    func reportBatch(_ locations: [CLLocation], delivery: LocationDelivery, processedAt: TimeInterval? = nil,
+                     to emit: ((String, [String: Any]) -> Void)?) {
         guard locations.count > 1, let emit else { return }
+        // The session still holds the previous delivery until the final fix is forwarded.
+        let delay = max(0, (processedAt ?? ProcessInfo.processInfo.systemUptime) - delivery.receivedAt)
         let now = Date()
         var firstAccessory: Bool?
         var lastAccessory: Bool?
@@ -30,7 +39,8 @@ enum LocationDiagnosticSource: String {
               let firstAccessory, let lastAccessory else { return }
         let event = changes > 0 ? "location_batch_source_changed" : "location_batch_device_observed"
         emit(event, [
-            "source": rawValue, "batch_count": locations.count, "source_changes": changes,
+            "source": rawValue, "batch_count": locations.count, "delivery_delay_ms": (delay * 1000).rounded(),
+            "source_changes": changes,
             "first_known_accessory": firstAccessory, "last_known_accessory": lastAccessory,
             "non_accessory_count": nonAccessoryCount, "fresh_device_count": freshDeviceCount
         ])
@@ -119,6 +129,8 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
 
     /// Always holds the most recent telemetry even while UI publishing is throttled in the background.
     public private(set) var latestRaw: LiveLocationTelemetry?
+    /// Scoped to the synchronous onTelemetryUpdate callback.
+    private(set) var lastDelivery: LocationDelivery?
     public var onTelemetryUpdate: ((LiveLocationTelemetry) -> Void)?
     public var onDiagnostic: ((String, [String: Any]) -> Void)?
 
@@ -128,6 +140,7 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     private var ownManagerRunning = false
     private var pendingOneShot = false
     private var lockGeneration: UInt64 = 0
+    private var standaloneWindowStart: TimeInterval = 0
 
     public var isReducedAccuracy: Bool {
         (authorizationStatus == .authorizedAlways || authorizationStatus == .authorizedWhenInUse)
@@ -154,6 +167,7 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     /// (zero duplicate GPS consumer during active sessions) and running our own standalone manager.
     public func setExternalFeedActive(_ active: Bool) {
         guard externalFeedActive != active else { return }
+        standaloneWindowStart = ProcessInfo.processInfo.systemUptime
         lockGeneration &+= 1
         errorDiagnostics.reset()
         externalFeedActive = active
@@ -171,7 +185,7 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     }
 
     /// Feeds a `CLLocation` delivered by `BackgroundKeepAlive` without running a second manager.
-    public func ingestExternalLocation(_ loc: CLLocation, publishToUI: Bool) {
+    public func ingestExternalLocation(_ loc: CLLocation, publishToUI: Bool, delivery: LocationDelivery? = nil) {
         let snap = Self.makeTelemetry(from: loc)
         latestRaw = snap
         let flagsChanged = latest?.isProducedByAccessory != snap.isProducedByAccessory
@@ -179,6 +193,13 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
         if publishToUI || latest == nil || flagsChanged {
             latest = snap
         }
+        forwardTelemetry(snap, delivery: delivery)
+    }
+
+    private func forwardTelemetry(_ snap: LiveLocationTelemetry, delivery: LocationDelivery?) {
+        let previous = lastDelivery
+        lastDelivery = delivery
+        defer { lastDelivery = previous }
         onTelemetryUpdate?(snap)
     }
 
@@ -265,6 +286,7 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     }
 
     public func stop() {
+        standaloneWindowStart = ProcessInfo.processInfo.systemUptime
         lockGeneration &+= 1
         errorDiagnostics.reset()
         pendingOneShot = false
@@ -334,24 +356,26 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
+        let delivery = LocationDelivery(receivedAt: ProcessInfo.processInfo.systemUptime, batchCount: locations.count)
         let snap = Self.makeTelemetry(from: loc)
         runOnMainActor { [weak self] in
-            guard let self, !self.externalFeedActive else { return }
-            LocationDiagnosticSource.standalone.reportBatch(locations, to: self.onDiagnostic)
+            guard let self, !self.externalFeedActive, delivery.receivedAt >= self.standaloneWindowStart else { return }
+            LocationDiagnosticSource.standalone.reportBatch(locations, delivery: delivery, to: self.onDiagnostic)
             if snap.horizontalAccuracy >= 0 { self.errorDiagnostics.reset() }
             self.pendingOneShot = false
             self.latestRaw = snap
             self.latest = snap
             // A synchronous completion subscriber may immediately read the latest fix.
             self.isRequestingOneShot = false
-            self.onTelemetryUpdate?(snap)
+            self.forwardTelemetry(snap, delivery: delivery)
         }
     }
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        let receivedAt = ProcessInfo.processInfo.systemUptime
         let failure = LocationErrorDiagnostics.Failure(error)
         runOnMainActor { [weak self] in
-            guard let self, !self.externalFeedActive else { return }
+            guard let self, !self.externalFeedActive, receivedAt >= self.standaloneWindowStart else { return }
             self.pendingOneShot = false
             self.isRequestingOneShot = false
             if let details = self.errorDiagnostics.details(for: failure) {
