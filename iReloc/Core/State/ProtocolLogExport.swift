@@ -4,6 +4,13 @@ import Foundation
 /// Clipboard output is a separate, allowlisted projection of local diagnostics.
 /// Neither malformed input nor a newly introduced event may expose the original detail.
 enum ProtocolLogExport {
+    private static let timestampFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
     /// The row's context menu uses the same projection as the full export.
     static func text(for event: ProtocolEvent) -> String {
         text(for: [event])
@@ -14,14 +21,11 @@ enum ProtocolLogExport {
         droppedDiagnosticEvents: Int = 0,
         droppedTransportEvents: Int = 0
     ) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return events.enumerated().map { index, event in
             let line = json(for: event,
                             diagnosticsDropped: index == 0 ? droppedDiagnosticEvents : 0,
                             transportDropped: index == 0 ? droppedTransportEvents : 0)
-            return "[\(formatter.string(from: event.timestamp))] \(line)"
+            return "[\(timestampFormatter.string(from: event.timestamp))] \(line)"
         }.joined(separator: "\n")
     }
 
