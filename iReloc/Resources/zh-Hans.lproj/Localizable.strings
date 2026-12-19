@@ -627,3 +627,4 @@
 "map.fixed.sustained_deviation.detail" = "已连续收到 %d 条偏离目标的定位（距目标 %@），建议检查或刷新。";
 "map.fixed.suspected_snapback.detail" = "连续 %d 次偏离目标，最新定位距目标 %@，接近启动前的本机位置。";
 "map.fixed.service_fault.detail" = "外设链路、定位权限或系统订阅已中断。";
+"storage.unreadable.message" = "部分已保存的收藏或路线无法读取。原始数据仍保留在本机，不会被覆盖。你可以从备份文件恢复。";

@@ -214,6 +214,7 @@ struct MapHUDIconButton: View {
 /// Unified sticky Liquid Glass modal navigation bar:
 /// 40pt `xmark` dismiss button on leading edge, horizontally centered title, and optional trailing icon(s).
 struct iRelocModalHeader<Trailing: View, BottomContent: View>: View {
+    @Environment(\.appStrings) private var strings
     let title: String
     let onDismiss: () -> Void
     @ViewBuilder let trailing: () -> Trailing
@@ -245,7 +246,7 @@ struct iRelocModalHeader<Trailing: View, BottomContent: View>: View {
                     MapHUDIconButton(systemName: "xmark") {
                         onDismiss()
                     }
-                    .accessibilityLabel(L10n.tr("common.close"))
+                    .accessibilityLabel(strings.tr("common.close"))
 
                     Spacer(minLength: 8)
 

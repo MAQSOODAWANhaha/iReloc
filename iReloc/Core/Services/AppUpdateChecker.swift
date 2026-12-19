@@ -75,8 +75,8 @@ final class AppUpdateChecker: ObservableObject {
     @Published private(set) var isChecking = false
 
     /// Manually checks GitHub Releases for a newer version. Never runs automatically on launch.
-    func checkNow() async -> AppUpdateCheckResult {
-        guard !isChecking else { return .failed(L10n.tr("settings.update.checking")) }
+    func checkNow(strings: L10n.Resources = L10n.resources()) async -> AppUpdateCheckResult {
+        guard !isChecking else { return .failed(strings.tr("settings.update.checking")) }
         isChecking = true
         defer { isChecking = false }
 
@@ -94,7 +94,7 @@ final class AppUpdateChecker: ObservableObject {
         do {
             let (data, response) = try await session.data(for: request)
             guard let httpResponse = response as? HTTPURLResponse else {
-                return .failed(L10n.tr("settings.update.error_title"))
+                return .failed(strings.tr("settings.update.error_title"))
             }
             if httpResponse.statusCode == 404 {
                 return .noRelease

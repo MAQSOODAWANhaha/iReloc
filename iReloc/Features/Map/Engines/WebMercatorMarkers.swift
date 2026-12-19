@@ -319,7 +319,6 @@ final class MapPinView: UIView {
         isUserInteractionEnabled = false
         isAccessibilityElement = true
         accessibilityTraits = .image
-        accessibilityLabel = L10n.tr("map.pin.active")
 
         stem.frame = CGRect(x: 17, y: 32, width: 4, height: 14)
         stem.layer.cornerRadius = 2
@@ -368,11 +367,16 @@ final class MapPinView: UIView {
         pointerTipLayer.fillColor = color.cgColor
     }
 
-    func setHeading(_ degrees: Double?) {
+    private var labelLanguage: String?
+
+    func setHeading(_ degrees: Double?, strings: L10n.Resources) {
         let wantDirectional = (degrees != nil)
+        if labelLanguage != strings.resolvedCode || wantDirectional != isDirectional {
+            labelLanguage = strings.resolvedCode
+            accessibilityLabel = strings.tr(wantDirectional ? "map.pin.simulated" : "map.pin.active")
+        }
         if wantDirectional != isDirectional {
             isDirectional = wantDirectional
-            accessibilityLabel = L10n.tr(wantDirectional ? "map.pin.simulated" : "map.pin.active")
             if wantDirectional {
                 bounds = CGRect(x: 0, y: 0, width: 44, height: 44)
                 stem.isHidden = true

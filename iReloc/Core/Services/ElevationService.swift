@@ -1,4 +1,5 @@
 import Foundation
+import GeoKit
 
 /// Shared elevation resolution and route elevation profile enrichment client.
 public enum ElevationService {

@@ -187,10 +187,11 @@ iReloc は 4 つのネイティブ **Apple ショートカット（App Intents�
 ├── iReloc/
 │   ├── App/            # アプリエントリーポイント & Apple ショートカット (App Intents)
 │   ├── LowLevelObjC/   # CoreAccessories 仮想アクセサリ、iAP2 プロトコル、MFi-v3 & Mach-O 検証
-│   ├── Core/           # Geo、Localization、Location、Protocol、Services、Simulation、State、Storage
+│   ├── Core/           # Confirmation、Diagnostics、Localization、Location、Protocol、Services、Session、Simulation、State、Storage
 │   ├── Features/       # Diagnostics、Map、Places、RefreshGuide、Search、Settings
 │   ├── DesignSystem/   # テーマおよび共通 UI コンポーネント
 │   └── Resources/      # 6 言語ローカライズ、アセット、ローカル MFi/ 認証ファイル（gitignore 済み）
+├── Packages/GeoKit/    # 座標、測地系変換、ルート計算（ローカル Swift Package）
 ├── iRelocTests/        # XCTest ユニットテスト（座標変換、検索／リンク解析、GPX／バックアップ、軌跡／NMEA、更新確認）
 ├── scripts/            # MFi／ブランド難読化埋め込み、Mach-O __TEXT シール、ローカル IPA パッケージスクリプト
 └── .github/workflows/  # ci.yml（署名不要のビルド＆テスト）と release.yml（IPA 生成・リリース公開）

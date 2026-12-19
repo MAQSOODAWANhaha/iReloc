@@ -1,3 +1,4 @@
+import GeoKit
 import XCTest
 @testable import iReloc
 

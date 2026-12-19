@@ -57,6 +57,7 @@ final class LocationSearchCompleter: NSObject, ObservableObject, MKLocalSearchCo
     private var geocodeTask: Task<Void, Never>?
     private var fallbackSearch: MKLocalSearch?
     private var activeQuery = ""
+    private var activeLanguage: AppLanguage = .system
     private var activeScope: PlaceSearchScope = .global
     private var activeRegion = MKCoordinateRegion(
         center: CLLocationCoordinate2D(latitude: 37.334606, longitude: -122.009102),
@@ -89,7 +90,8 @@ final class LocationSearchCompleter: NSObject, ObservableObject, MKLocalSearchCo
         query: String,
         scope: PlaceSearchScope,
         appleRegion: MKCoordinateRegion,
-        wgsRegion: MKCoordinateRegion
+        wgsRegion: MKCoordinateRegion,
+        language: AppLanguage
     ) {
         debounceTask?.cancel()
         photonTask?.cancel()
@@ -101,6 +103,7 @@ final class LocationSearchCompleter: NSObject, ObservableObject, MKLocalSearchCo
         fallbackSearch = nil
 
         activeQuery = query
+        activeLanguage = language
         activeScope = scope
         activeRegion = appleRegion
         activeWGSRegion = wgsRegion
@@ -161,7 +164,8 @@ final class LocationSearchCompleter: NSObject, ObservableObject, MKLocalSearchCo
                 query: effectiveQuery,
                 scope: scope,
                 biasCoordinate: bias,
-                limit: 6
+                limit: 6,
+                language: self.activeLanguage
             )
             guard !Task.isCancelled, self.activeQuery == query else { return }
             self.photonSuggestions = results.map { .place($0) }
@@ -209,8 +213,9 @@ final class LocationSearchCompleter: NSObject, ObservableObject, MKLocalSearchCo
                 guard !(self.completerRespondedForActiveQuery && !self.appleSuggestions.isEmpty) else { return }
                 let items = response?.mapItems ?? []
                 if !items.isEmpty {
+                    let strings = L10n.resources(for: self.activeLanguage)
                     self.appleSuggestions = items.prefix(6).enumerated().map { idx, item in
-                        .place(FullScreenSearchView.makePlaceSearchResult(from: item, index: idx))
+                        .place(FullScreenSearchView.makePlaceSearchResult(from: item, index: idx, strings: strings))
                     }
                     self.publishMergedSuggestions()
                 } else if SearchQueryNormalizer.stripLeadingHouseNumber(effectiveQuery) != nil {

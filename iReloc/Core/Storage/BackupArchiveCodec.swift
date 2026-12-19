@@ -1,4 +1,5 @@
 import Foundation
+import GeoKit
 
 // MARK: - iReloc Favorites & Routes Backup Archive (JSON)
 
@@ -8,16 +9,18 @@ public enum iRelocBackupError: LocalizedError, Sendable {
     case invalidFormat(String)
     case emptyArchive
 
-    public var errorDescription: String? {
+    public var errorDescription: String? { message(in: L10n.resources()) }
+
+    func message(in strings: L10n.Resources) -> String {
         switch self {
         case .unreadableFile:
-            return L10n.tr("backup.error.unreadable")
+            return strings.tr("backup.error.unreadable")
         case .fileTooLarge:
-            return L10n.tr("backup.error.too_large")
+            return strings.tr("backup.error.too_large")
         case .invalidFormat(let detail):
-            return L10n.format("backup.error.invalid_format", detail)
+            return strings.format("backup.error.invalid_format", detail)
         case .emptyArchive:
-            return L10n.tr("backup.error.empty")
+            return strings.tr("backup.error.empty")
         }
     }
 }

@@ -15,6 +15,10 @@ settings:
     CLANG_ENABLE_MODULES: YES
     ENABLE_USER_SCRIPT_SANDBOXING: NO
 
+packages:
+  GeoKit:
+    path: Packages/GeoKit
+
 targets:
   iReloc:
     type: application
@@ -121,6 +125,7 @@ targets:
           GCC_SYMBOLS_PRIVATE_EXTERN: YES
           DEAD_CODE_STRIPPING: YES
     dependencies:
+      - package: GeoKit
       - sdk: Security.framework
       - sdk: MapKit.framework
       - sdk: CoreLocation.framework

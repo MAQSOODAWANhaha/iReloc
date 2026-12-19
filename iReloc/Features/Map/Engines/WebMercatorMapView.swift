@@ -41,6 +41,7 @@ struct WebMercatorMapView: UIViewRepresentable {
         view.setCenter(activeCoordinate, zoom: 15.0, animated: false)
         view.updatePins(
             active: activeCoordinate,
+            strings: context.environment.appStrings,
             headingDegrees: activeHeadingDegrees,
             isRunning: isSessionRunning,
             pending: pendingCoordinate,
@@ -75,6 +76,7 @@ struct WebMercatorMapView: UIViewRepresentable {
         }
         uiView.updatePins(
             active: activeCoordinate,
+            strings: context.environment.appStrings,
             headingDegrees: activeHeadingDegrees,
             isRunning: isSessionRunning,
             pending: pendingCoordinate,
@@ -480,6 +482,7 @@ final class WebMercatorCanvasView: UIView, UIGestureRecognizerDelegate {
 
     func updatePins(
         active: CLLocationCoordinate2D,
+        strings: L10n.Resources,
         headingDegrees: Double? = nil,
         isRunning: Bool,
         pending: CLLocationCoordinate2D?,
@@ -488,7 +491,7 @@ final class WebMercatorCanvasView: UIView, UIGestureRecognizerDelegate {
     ) {
         let wasDirectional = activePin.isDirectional
         activePin.setRunning(isRunning)
-        activePin.setHeading(headingDegrees)
+        activePin.setHeading(headingDegrees, strings: strings)
         let activeChanged = abs(activeCoord.latitude - active.latitude) > 1e-9
             || abs(activeCoord.longitude - active.longitude) > 1e-9
             || showActivePin != showActive

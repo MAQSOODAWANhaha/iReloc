@@ -1,3 +1,4 @@
+import GeoKit
 import SwiftUI
 
 extension MapControlDeck {
@@ -56,11 +57,11 @@ extension MapControlDeck {
                         HStack(spacing: 8) {
                             Image(systemName: "location.slash.fill")
                                 .foregroundStyle(iRelocTheme.error)
-                            Text(L10n.tr("map.permission.denied"))
+                            Text(strings.tr("map.permission.denied"))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(iRelocTheme.onSurface)
                             Spacer()
-                            Button(L10n.tr("common.enable")) {
+                            Button(strings.tr("common.enable")) {
                                 viewModel.openAppSettings()
                             }
                             .font(.caption.weight(.semibold))
@@ -75,11 +76,11 @@ extension MapControlDeck {
                         HStack(spacing: 8) {
                             Image(systemName: "scope")
                                 .foregroundStyle(iRelocTheme.amberSolid)
-                            Text(L10n.tr("map.permission.reduced"))
+                            Text(strings.tr("map.permission.reduced"))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(iRelocTheme.onSurface)
                             Spacer()
-                            Button(L10n.tr("common.enable")) {
+                            Button(strings.tr("common.enable")) {
                                 viewModel.openAppSettings()
                             }
                             .font(.caption.weight(.semibold))
@@ -98,7 +99,7 @@ extension MapControlDeck {
                         HStack(spacing: 8) {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(iRelocTheme.tertiary)
-                            Text(L10n.tr("map.restored.notice"))
+                            Text(strings.tr("map.restored.notice"))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(iRelocTheme.tertiary)
                             Spacer()
@@ -106,7 +107,7 @@ extension MapControlDeck {
                         .padding(10)
                         .background(iRelocTheme.routeGreen.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     } else if let err = viewModel.snapshot.lastError {
-                        Text(L10n.format("map.last_error", err))
+                        Text(strings.format("map.last_error", err))
                             .font(.caption)
                             .foregroundStyle(iRelocTheme.error)
                             .lineLimit(2)
@@ -131,12 +132,12 @@ extension MapControlDeck {
                 .foregroundStyle(.white)
                 .frame(width: 28, height: 28)
                 .background(iRelocTheme.amberSolid, in: Circle())
-            Text(L10n.format("map.distant.warning", RouteGeometry.formatDistance(meters)))
+            Text(strings.format("map.distant.warning", RouteGeometry.formatDistance(meters)))
                 .font(.caption)
                 .foregroundStyle(iRelocTheme.onSurface)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button(L10n.tr("map.distant.rules_button")) {
+            Button(strings.tr("map.distant.rules_button")) {
                 iRelocTheme.hapticLight()
                 onShowProxyRules()
             }
@@ -164,7 +165,7 @@ extension MapControlDeck {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                         .foregroundStyle(iRelocTheme.amberSolid)
-                    Text(L10n.tr("map.restore.banner.stale"))
+                    Text(strings.tr("map.restore.banner.stale"))
                         .font(.caption)
                         .foregroundStyle(iRelocTheme.onSurface)
                         .fixedSize(horizontal: false, vertical: true)
@@ -174,7 +175,7 @@ extension MapControlDeck {
                     iRelocTheme.hapticMedium()
                     viewModel.launchOneTapRestoreRefresh()
                 } label: {
-                    Label(L10n.tr("map.restore.banner.button"), systemImage: "pip.enter")
+                    Label(strings.tr("map.restore.banner.button"), systemImage: "pip.enter")
                         .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -193,12 +194,12 @@ extension MapControlDeck {
             HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
-                Text(L10n.tr("map.restore.banner.working"))
+                Text(strings.tr("map.restore.banner.working"))
                     .font(.caption)
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button(L10n.tr("map.restore.banner.refresh_now")) {
+                Button(strings.tr("map.restore.banner.refresh_now")) {
                     iRelocTheme.hapticLight()
                     viewModel.launchOneTapRestoreRefresh()
                 }
@@ -226,7 +227,7 @@ extension MapControlDeck {
     private var liveTriggerStatusBanner: some View {
         if let presentation = viewModel.telemetryStore.fixedPresentation {
             if let progress = presentation.progress {
-                locationProgressBanner(progress.detail, allowRefresh: false)
+                locationProgressBanner(progress.detail(in: strings), allowRefresh: false)
             } else {
                 TelemetryObserved(telemetryStore: viewModel.telemetryStore) { telemetry in
                     fixedModeStatusBanner(presentation, measured: telemetry.measuredSummary)
@@ -244,7 +245,7 @@ extension MapControlDeck {
         case .confirmed, .horizontalMatchVerticalRisk:
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 fixedConfirmedCard(
-                    title: state.status.title,
+                    title: state.status.title(in: strings),
                     subtitle: fixedConfirmedSubtitle(summary: measured, now: ctx.date, state: state),
                     icon: state == .confirmed ? "checkmark.seal.fill" : "checkmark.circle.fill",
                     accent: iRelocTheme.tertiary,
@@ -253,26 +254,26 @@ extension MapControlDeck {
                 )
             }
         case .waitingInitialConfirmation:
-            fixedFeedback(L10n.tr("map.fixed.waiting_initial.detail"), presentation)
+            fixedFeedback(strings.tr("map.fixed.waiting_initial.detail"), presentation)
         case .awaitingUpdate:
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 let detail = fixedAwaitingUpdateDetail(summary: measured, now: ctx.date)
                 fixedFeedback(detail, presentation)
             }
         case .qualityInsufficient:
-            fixedFeedback(presentation.notice?.detail ?? L10n.tr("map.fixed.quality_insufficient.detail"), presentation)
+            fixedFeedback(presentation.notice?.detail(in: strings) ?? strings.tr("map.fixed.quality_insufficient.detail"), presentation)
         case .reviewingDeviation:
-            fixedFeedback(L10n.tr("map.fixed.reviewing_deviation.detail"), presentation)
+            fixedFeedback(strings.tr("map.fixed.reviewing_deviation.detail"), presentation)
         case .sustainedDeviation, .suspectedSnapback:
             if let measured, !measured.isHistorical, measured.deviationStreak > 0 {
                 let key = state == .suspectedSnapback
                     ? "map.fixed.suspected_snapback.detail" : "map.fixed.sustained_deviation.detail"
-                fixedFeedback(L10n.format(key, measured.deviationStreak, measured.formattedDistance), presentation)
+                fixedFeedback(strings.format(key, measured.deviationStreak, measured.formattedDistance), presentation)
             } else {
-                fixedInfoBanner(LocationNotice.noUpdates.detail, icon: "clock.arrow.circlepath", accent: iRelocTheme.accent)
+                fixedInfoBanner(LocationNotice.noUpdates.detail(in: strings), icon: "clock.arrow.circlepath", accent: iRelocTheme.accent)
             }
         case .serviceFault:
-            fixedFeedback(L10n.tr("map.fixed.service_fault.detail"), presentation)
+            fixedFeedback(strings.tr("map.fixed.service_fault.detail"), presentation)
         }
     }
 
@@ -296,28 +297,28 @@ extension MapControlDeck {
 
     private func fixedConfirmedSubtitle(summary: FixedMeasuredSummary?, now: Date, state: FixedLocationDetail) -> String {
         guard let summary, !summary.isHistorical, let accuracy = summary.roundedAccuracy else {
-            return L10n.tr("map.live.confirmed.subtitle")
+            return strings.tr("map.live.confirmed.subtitle")
         }
         if state == .horizontalMatchVerticalRisk {
-            let detail = L10n.format("map.fixed.measured.vertical_risk_note", summary.formattedDistance, accuracy)
+            let detail = strings.format("map.fixed.measured.vertical_risk_note", summary.formattedDistance, accuracy)
             guard let age = summary.elapsedSeconds(at: now) else { return detail }
-            return detail + " · " + L10n.format("logs.telemetry.age", Double(age))
+            return detail + " · " + strings.format("logs.telemetry.age", Double(age))
         }
         if let age = summary.elapsedSeconds(at: now) {
-            return L10n.format("map.fixed.measured.confirmed_detail", summary.formattedDistance, accuracy, age)
+            return strings.format("map.fixed.measured.confirmed_detail", summary.formattedDistance, accuracy, age)
         }
-        return L10n.format("map.fixed.measured.confirmed_no_age", summary.formattedDistance, accuracy)
+        return strings.format("map.fixed.measured.confirmed_no_age", summary.formattedDistance, accuracy)
     }
 
     private func fixedAwaitingUpdateDetail(summary: FixedMeasuredSummary?, now: Date) -> String {
         guard let summary, let age = summary.elapsedSeconds(at: now) else {
-            return L10n.tr("map.fixed.awaiting_update.no_age")
+            return strings.tr("map.fixed.awaiting_update.no_age")
         }
         if !summary.isHistorical && viewModel.snapshot.activeSentences.isEmpty {
-            return L10n.format("map.fixed.awaiting_update.unsubscribed_detail", summary.formattedDistance, age)
+            return strings.format("map.fixed.awaiting_update.unsubscribed_detail", summary.formattedDistance, age)
         }
         let key = summary.isHistorical ? "map.fixed.awaiting_update.historical_detail" : "map.fixed.awaiting_update.detail"
-        return L10n.format(key, summary.formattedDistance, age)
+        return strings.format(key, summary.formattedDistance, age)
     }
 
     private func fixedConfirmedCard(
@@ -378,10 +379,10 @@ extension MapControlDeck {
                 Image(systemName: "checkmark.seal.fill")
                     .foregroundStyle(iRelocTheme.tertiary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.tr("map.live.confirmed.title"))
+                    Text(strings.tr("map.live.confirmed.title"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(iRelocTheme.tertiary)
-                    Text(L10n.tr("map.live.confirmed.subtitle"))
+                    Text(strings.tr("map.live.confirmed.subtitle"))
                         .font(.caption2)
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         .fixedSize(horizontal: false, vertical: true)
@@ -397,25 +398,25 @@ extension MapControlDeck {
             )
 
         case .qualityDegraded:
-            locationProgressBanner(L10n.tr("map.live.quality_degraded"), allowRefresh: false)
+            locationProgressBanner(strings.tr("map.live.quality_degraded"), allowRefresh: false)
         case .recovering:
             if viewModel.needsLocationServiceRefresh {
-                locationRefreshBanner(L10n.tr("map.live.recovery_pending"))
+                locationRefreshBanner(strings.tr("map.live.recovery_pending"))
             } else {
-                locationProgressBanner(L10n.tr("map.live.recovering"), allowRefresh: false)
+                locationProgressBanner(strings.tr("map.live.recovering"), allowRefresh: false)
             }
         case .waitingSubscription where viewModel.needsLocationServiceRefresh:
-            locationRefreshBanner(L10n.tr("map.live.waiting_sub.detail"))
+            locationRefreshBanner(strings.tr("map.live.waiting_sub.detail"))
         case .injectingPendingLock where viewModel.needsLocationServiceRefresh:
             locationRefreshBanner(viewModel.isDistantFromRealLocation
-                ? L10n.tr("map.live.pending_lock.distant_detail")
-                : L10n.tr("map.live.pending_lock.detail"))
+                ? strings.tr("map.live.pending_lock.distant_detail")
+                : strings.tr("map.live.pending_lock.detail"))
         case .connecting:
-            locationProgressBanner(L10n.tr("map.live.connecting"), allowRefresh: true)
+            locationProgressBanner(strings.tr("map.live.connecting"), allowRefresh: true)
         case .waitingSubscription:
-            locationProgressBanner(L10n.tr("map.live.waking_sub"), allowRefresh: true)
+            locationProgressBanner(strings.tr("map.live.waking_sub"), allowRefresh: true)
         case .injectingPendingLock, .idle:
-            locationProgressBanner(L10n.tr("map.live.injecting"), allowRefresh: true)
+            locationProgressBanner(strings.tr("map.live.injecting"), allowRefresh: true)
         }
     }
 
@@ -436,7 +437,7 @@ extension MapControlDeck {
                     iRelocTheme.hapticMedium()
                     viewModel.launchOneTapLocationRefresh()
                 } label: {
-                    Label(L10n.tr(optional ? "map.live.force_refresh" : "map.live.refresh_button"), systemImage: "pip.enter")
+                    Label(strings.tr(optional ? "map.live.force_refresh" : "map.live.refresh_button"), systemImage: "pip.enter")
                         .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -449,7 +450,7 @@ extension MapControlDeck {
                     iRelocTheme.hapticLight()
                     viewModel.retryAutoLock()
                 } label: {
-                    Text(L10n.tr("common.retry"))
+                    Text(strings.tr("common.retry"))
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -481,7 +482,7 @@ extension MapControlDeck {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if allowRefresh && viewModel.snapshot.authenticated {
-                Button(L10n.tr("map.live.force_refresh")) {
+                Button(strings.tr("map.live.force_refresh")) {
                     iRelocTheme.hapticLight()
                     viewModel.launchOneTapLocationRefresh()
                 }

@@ -1,6 +1,5 @@
 import AVFoundation
 import AVKit
-import Combine
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -9,22 +8,15 @@ import UIKit
 
 /// Floating live guidance while switching system Location Services off and on.
 @MainActor
-final class LocationRefreshPresenter: NSObject, ObservableObject {
-    static let shared = LocationRefreshPresenter()
-
-    @Published private(set) var isSupported: Bool = AVPictureInPictureController.isPictureInPictureSupported()
-    @Published private(set) var isActive = false
-    @Published private(set) var isPossible = false
-
-    enum CloseReason { case stopped, failedToStart }
-    var onGuideClosed: ((CloseReason) -> Void)?
+final class LocationRefreshPresenter: NSObject, RefreshGuideDisplay {
+    var isActive: Bool { pipController?.isPictureInPictureActive == true }
+    var onClose: ((RefreshGuideCoordinator.CloseReason) -> Void)?
 
     private static let logger = Logger(subsystem: "com.ireloc.ios", category: "refresh-pip")
 
     private var hostView: SampleBufferHostView?
     private var pipController: AVPictureInPictureController?
     private var possibleObserver: NSKeyValueObservation?
-    private var dismissTimer: Timer?
     private var heartbeatTimer: Timer?
 
     private struct RenderCacheKey: Equatable {
@@ -39,8 +31,8 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
     private static let sharedColorSpace = CGColorSpaceCreateDeviceRGB()
 
     private var stepIndex: Int = 1
-    private var headline: String = L10n.tr("pip.preparing.headline")
-    private var subtitle: String = L10n.tr("pip.preparing.subtitle")
+    private var headline: String
+    private var subtitle: String
     private var countdownSeconds: Int?
     private var outcome: Outcome = .inProgress
     private var frameCounter: Int64 = 0
@@ -56,45 +48,40 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
         case failed
     }
 
-    private override init() {
+    var language: AppLanguage
+    private var strings: L10n.Resources { L10n.resources(for: language) }
+
+    init(language: AppLanguage) {
+        self.language = language
+        let strings = L10n.resources(for: language)
+        self.headline = strings.tr("pip.preparing.headline")
+        self.subtitle = strings.tr("pip.preparing.subtitle")
         super.init()
     }
 
-    func startLocationRefreshGuide(countdownSeconds: Int = 7, isDistant: Bool = false) {
-        dismissTimer?.invalidate()
-        dismissTimer = nil
-        stopHeartbeat()
+    func start(countdownSeconds: Int, isDistant: Bool) -> Bool {
+        guard AVPictureInPictureController.isPictureInPictureSupported(),
+              ensureControllerAttached() else { return false }
 
         let clampedSecs = max(5, min(30, countdownSeconds))
         self.stepIndex = 1
-        self.headline = L10n.tr("pip.step1.headline")
+        self.headline = strings.tr("pip.step1.headline")
         self.subtitle = isDistant
-            ? L10n.format("pip.step1.distant_subtitle_seconds", clampedSecs)
-            : L10n.format("pip.step1.subtitle_seconds", clampedSecs)
+            ? strings.format("pip.step1.distant_subtitle_seconds", clampedSecs)
+            : strings.format("pip.step1.subtitle_seconds", clampedSecs)
         self.countdownSeconds = nil
         self.outcome = .inProgress
         self.wantsAutoStart = true
 
-        guard AVPictureInPictureController.isPictureInPictureSupported() else {
-            isSupported = false
-            wantsAutoStart = false
-            onGuideClosed?(.failedToStart)
-            return
-        }
-        isSupported = true
-
-        guard ensureControllerAttached() else {
-            wantsAutoStart = false
-            onGuideClosed?(.failedToStart)
-            return
-        }
         configureAudioSession()
         enqueueCurrentFrame()
         startHeartbeat()
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.tryStartPiPIfDesired()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak controller = pipController] in
+            guard let self, let controller, self.pipController === controller else { return }
+            self.tryStartPiPIfDesired()
         }
+        return true
     }
 
     private func startHeartbeat() {
@@ -116,7 +103,7 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
         heartbeatTimer = nil
     }
 
-    func updateLocationRefresh(step: Int, headline: String, subtitle: String, countdown: Int? = nil) {
+    func update(step: Int, headline: String, subtitle: String, countdown: Int? = nil) {
         if self.outcome == .inProgress,
            self.stepIndex == step,
            self.headline == headline,
@@ -132,39 +119,24 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
         enqueueCurrentFrame()
     }
 
-    func finishLocationRefresh(succeeded: Bool, message: String, headline: String? = nil) {
+    func finish(succeeded: Bool, message: String, headline: String? = nil) {
         stopHeartbeat()
         self.outcome = succeeded ? .succeeded : .failed
         self.stepIndex = succeeded ? 3 : self.stepIndex
-        self.headline = headline ?? (succeeded ? L10n.tr("pip.finish.succeeded.headline") : L10n.tr("pip.finish.cancelled.headline"))
+        self.headline = headline ?? (succeeded ? strings.tr("pip.finish.succeeded.headline") : strings.tr("pip.finish.cancelled.headline"))
         self.subtitle = message
         self.countdownSeconds = nil
         self.wantsAutoStart = false
         enqueueCurrentFrame()
-
-        dismissTimer?.invalidate()
-        let dTimer = Timer(timeInterval: succeeded ? 3.5 : 2.5, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                self?.teardown()
-            }
-        }
-        RunLoop.main.add(dTimer, forMode: .common)
-        dismissTimer = dTimer
     }
 
     func teardown() {
-        cleanupControllerResources(stopActivePiP: true)
-    }
-
-    private func cleanupControllerResources(stopActivePiP: Bool) {
-        dismissTimer?.invalidate()
-        dismissTimer = nil
         stopHeartbeat()
         wantsAutoStart = false
 
         if let pip = pipController {
             pip.delegate = nil
-            if stopActivePiP && pip.isPictureInPictureActive {
+            if pip.isPictureInPictureActive {
                 pip.stopPictureInPicture()
             }
         }
@@ -177,10 +149,13 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
         cachedRenderKey = nil
         cachedPixelBuffer = nil
         cachedFormatDescription = nil
-        isActive = false
-        isPossible = false
-        deactivateAudioSession()
+        if audioSessionActivated {
+            audioSessionActivated = false
+            deactivateAudioSession()
+        }
     }
+
+    private var audioSessionActivated = false
 
     // MARK: - Setup & Frame Rendering
 
@@ -189,6 +164,7 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
         do {
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
+            audioSessionActivated = true
         } catch {
             Self.logger.error("Failed to configure AVAudioSession for PiP guide: \(error.localizedDescription, privacy: .public)")
         }
@@ -233,7 +209,6 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
                 let possible = ctrl.isPictureInPicturePossible
                 Task { @MainActor in
                     guard let self, self.pipController === ctrl else { return }
-                    self.isPossible = possible
                     if possible {
                         self.tryStartPiPIfDesired()
                     }
@@ -301,7 +276,7 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
             headline: headline,
             subtitle: subtitle,
             countdownSeconds: countdownSeconds,
-            languageCode: L10n.resolvedLanguageCode
+            languageCode: strings.resolvedCode
         )
 
         let pb: CVPixelBuffer
@@ -437,7 +412,7 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
         accentColor.setFill()
         UIRectFill(CGRect(x: 0, y: 0, width: rect.width, height: 6))
 
-        let isRTL = L10n.isRTL
+        let isRTL = strings.isRTL
         let writingDirection: NSWritingDirection = isRTL ? .rightToLeft : .leftToRight
 
         // Header badge
@@ -449,7 +424,7 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
         headerPara.baseWritingDirection = writingDirection
         headerPara.lineBreakMode = .byTruncatingTail
 
-        let headerText = L10n.tr("pip.header") as NSString
+        let headerText = strings.tr("pip.header") as NSString
         headerText.draw(
             in: CGRect(x: isRTL ? 24 : 46, y: 20, width: rect.width - 70, height: 32),
             withAttributes: [
@@ -461,7 +436,7 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
 
         // Trailing countdown or step pill
         if outcome == .inProgress {
-            let statusBadge = L10n.format("pip.step_badge", stepIndex) as NSString
+            let statusBadge = strings.format("pip.step_badge", stepIndex) as NSString
             let badgePara = NSMutableParagraphStyle()
             badgePara.alignment = isRTL ? .left : .right
             badgePara.baseWritingDirection = writingDirection
@@ -480,7 +455,7 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
         UIRectFill(CGRect(x: 24, y: 58, width: rect.width - 48, height: 1.5))
 
         if let secs = countdownSeconds {
-            let text = (secs > 0 ? L10n.format("pip.countdown.seconds", secs) : L10n.tr("pip.countdown.now")) as NSString
+            let text = (secs > 0 ? strings.format("pip.countdown.seconds", secs) : strings.tr("pip.countdown.now")) as NSString
             let bigPara = NSMutableParagraphStyle()
             bigPara.alignment = .center
             bigPara.baseWritingDirection = writingDirection
@@ -542,26 +517,17 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
 }
 
 extension LocationRefreshPresenter: AVPictureInPictureControllerDelegate {
-    nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        Task { @MainActor in
-            guard pictureInPictureController === self.pipController else { return }
-            self.isActive = true
-        }
-    }
-
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         Task { @MainActor in
             guard pictureInPictureController === self.pipController else { return }
-            self.cleanupControllerResources(stopActivePiP: false)
-            self.onGuideClosed?(.stopped)
+            self.onClose?(.stopped)
         }
     }
 
     nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         Task { @MainActor in
             guard pictureInPictureController === self.pipController else { return }
-            self.cleanupControllerResources(stopActivePiP: false)
-            self.onGuideClosed?(.failedToStart)
+            self.onClose?(.failedToStart)
         }
     }
 }

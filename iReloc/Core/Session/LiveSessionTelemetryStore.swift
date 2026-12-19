@@ -53,5 +53,13 @@ public final class LiveSessionTelemetryStore: ObservableObject {
         }
     }
 
+    // A new view model has no transport session or pending teardown to back old state.
+    var canBindToViewModel: Bool {
+        onControlsWillChange == nil && snapshot == SessionSnapshot()
+            && injectionPhase == .idle && !isAccessoryLocationConfirmed && !isStoppingSession
+            && fixedPresentation == nil && measuredSummary == nil
+            && trajectoryProgress == nil && joystickProgress == nil
+    }
+
     public init() {}
 }

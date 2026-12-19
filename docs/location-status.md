@@ -129,4 +129,4 @@ flowchart TD
 
 主动停止或正常到期后，应用会等待本机新读数。切换成功时由新会话接管，终止错误也可能直接退出。缺少恢复成功记录时，只能说日志尚未证实恢复。
 
-实现与测试可查 [确认条件与计时](../iReloc/Core/State/LocationFixAssessment.swift)、[偏离证据](../iReloc/Core/State/LocationEvidence.swift)、[界面与诊断](../iReloc/Core/State/LocationSessionDiagnostics.swift)、[会话与恢复](../iReloc/Core/State/iRelocViewModel.swift) 和 [固定定位回归测试](../iRelocTests/FixedLocationReviewTests.swift)。
+实现与测试可查 [确认条件与计时](../iReloc/Core/Confirmation/LocationFixAssessment.swift)、[偏离证据](../iReloc/Core/Confirmation/LocationEvidence.swift)、[界面与诊断](../iReloc/Core/Diagnostics/LocationSessionDiagnostics.swift)、[会话协调](../iReloc/Core/State/iRelocViewModel.swift)、[会话生命周期](../iReloc/Core/Session/LocationSessionController.swift)、[停止后的恢复](../iReloc/Core/Session/RealLocationRecovery.swift) 和 [固定定位回归测试](../iRelocTests/FixedLocationReviewTests.swift)。

@@ -230,6 +230,7 @@ struct InteractiveMKMapView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> MKFreehandHostView {
+        context.coordinator.strings = context.environment.appStrings
         let host = MKFreehandHostView(frame: .zero)
         let mapView = host.mapView
         mapView.delegate = context.coordinator
@@ -293,6 +294,11 @@ struct InteractiveMKMapView: UIViewRepresentable {
 
     func updateUIView(_ uiView: MKFreehandHostView, context: Context) {
         let mapView = uiView.mapView
+        let strings = context.environment.appStrings
+        if context.coordinator.strings.resolvedCode != strings.resolvedCode {
+            context.coordinator.strings = strings
+            context.coordinator.lastRouteRevision = nil
+        }
         context.coordinator.onTapCoordinate = onTapCoordinate
         context.coordinator.onRegionChange = onRegionChange
         context.coordinator.onFinishFreehandStroke = onFinishFreehandStroke
@@ -477,10 +483,11 @@ struct InteractiveMKMapView: UIViewRepresentable {
         var lastRoutePointCount: Int = 0
         var lastWaypointCount: Int = 0
         var lastRunningColorState = false
+        var strings = L10n.resources()
         var activePinTitle: String {
-            L10n.tr(activeHeadingDegrees == nil ? "map.pin.active" : "map.pin.simulated")
+            strings.tr(activeHeadingDegrees == nil ? "map.pin.active" : "map.pin.simulated")
         }
-        let pendingPinTitle = L10n.tr("map.pin.pending")
+        var pendingPinTitle: String { strings.tr("map.pin.pending") }
         private var lastFreehandEnabled: Bool?
         private var lastFreehandHead: CLLocationCoordinate2D?
         private var lastFreehandTail: CLLocationCoordinate2D?
@@ -701,13 +708,13 @@ struct InteractiveMKMapView: UIViewRepresentable {
                     let title: String
                     if idx == 0 {
                         role = .start
-                        title = L10n.tr("route.pin.start")
+                        title = strings.tr("route.pin.start")
                     } else if idx == waypoints.count - 1 {
                         role = .end
-                        title = L10n.tr("route.pin.end")
+                        title = strings.tr("route.pin.end")
                     } else {
                         role = .via(idx)
-                        title = L10n.format("route.pin.via", idx)
+                        title = strings.format("route.pin.via", idx)
                     }
                     let ann = RoutePinAnnotation(role: role, index: idx)
                     ann.coordinate = coord

@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 import UniformTypeIdentifiers
 
 public extension UTType {
@@ -17,16 +18,18 @@ public enum GPXCodecError: LocalizedError, Sendable {
     case invalidXML(String)
     case noCoordinates
 
-    public var errorDescription: String? {
+    public var errorDescription: String? { message(in: L10n.resources()) }
+
+    func message(in strings: L10n.Resources) -> String {
         switch self {
         case .unreadableFile:
-            return L10n.tr("gpx.error.unreadable")
+            return strings.tr("gpx.error.unreadable")
         case .fileTooLarge:
-            return L10n.tr("gpx.error.too_large")
+            return strings.tr("gpx.error.too_large")
         case .invalidXML(let detail):
-            return L10n.format("gpx.error.invalid_xml", detail)
+            return strings.format("gpx.error.invalid_xml", detail)
         case .noCoordinates:
-            return L10n.tr("gpx.error.no_coordinates")
+            return strings.tr("gpx.error.no_coordinates")
         }
     }
 }

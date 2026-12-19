@@ -1,4 +1,5 @@
 import Foundation
+import GeoKit
 
 /// A vertical trend is meaningful only across consecutive accessory readings.
 /// Coordinates stay in memory and never enter the diagnostic payload.
