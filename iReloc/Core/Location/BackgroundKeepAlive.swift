@@ -79,7 +79,12 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     private(set) var lastDelivery: LocationDelivery?
     public var onLocationUpdate: ((CLLocation) -> Void)?
     public var onAuthorizationChange: ((CLAuthorizationStatus, CLAccuracyAuthorization) -> Void)?
-    public var onForegroundResume: (() -> Void)?
+
+    var canBindToViewModel: Bool {
+        !isActive && !locationSubscriptionActive && !isLocationUpdating
+            && onLocationUpdate == nil && onDiagnostic == nil && onAuthorizationChange == nil
+            && onStallCheck == nil && stallThresholdProvider == nil
+    }
 
     public var authorizationStatus: CLAuthorizationStatus {
         locationManager.authorizationStatus
@@ -510,25 +515,14 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
             }
         }
         emitStatus("app_foreground", appStateOverride: "foreground")
-        onForegroundResume?()
     }
 
     // MARK: - CLLocationManagerDelegate
 
-    private nonisolated func runOnMainActor(_ work: @escaping @MainActor () -> Void) {
-        if Thread.isMainThread {
-            MainActor.assumeIsolated(work)
-        } else {
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated(work)
-            }
-        }
-    }
-
     public nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let newStatus = manager.authorizationStatus
         let newAccuracy = manager.accuracyAuthorization
-        runOnMainActor { [weak self] in
+        deliveryContext.runOnMainActor { [weak self] in
             guard let self else { return }
             self.onAuthorizationChange?(newStatus, newAccuracy)
             guard self.isActive else { return }
@@ -547,7 +541,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     public nonisolated func locationManagerDidPauseLocationUpdates(_ manager: CLLocationManager) {
-        runOnMainActor { [weak self] in
+        deliveryContext.runOnMainActor { [weak self] in
             guard let self, self.isActive, self.locationSubscriptionActive else { return }
             self.isLocationUpdating = false
             self.startBackgroundLocation(forceRestart: false)
@@ -558,7 +552,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     public nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
         let receipt = deliveryContext.capture(batchCount: locations.count, keepalive: true)
-        runOnMainActor { [weak self] in
+        deliveryContext.runOnMainActor { [weak self] in
             guard let self, self.isActive, receipt.receivedAt >= self.sessionStartedAt else { return }
             let delivery = self.deliveryContext.processing(receipt)
             LocationDiagnosticSource.keepalive.reportBatch(locations, delivery: delivery, to: self.onDiagnostic)
@@ -577,7 +571,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     public nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         let receivedAt = LocationDiagnosticClock.now
         let failure = LocationErrorDiagnostics.Failure(error)
-        runOnMainActor { [weak self] in
+        deliveryContext.runOnMainActor { [weak self] in
             guard let self, self.isActive, receivedAt >= self.sessionStartedAt,
                   let details = self.errorDiagnostics.details(for: failure) else { return }
             self.onDiagnostic?("location_error", details)

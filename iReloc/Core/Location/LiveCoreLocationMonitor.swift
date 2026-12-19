@@ -27,8 +27,23 @@ public struct LocationDelivery: Sendable {
 /// Snapshot the last observed path and session at receipt, before either can change.
 final class LocationDeliveryContext: @unchecked Sendable {
     private let lock = NSLock()
+    private let deliverInlineOnMain: Bool
     private var network: DiagnosticNetwork = .unknown
     private var activity: LocationActivityDiagnostics?
+
+    init(deliverInlineOnMain: Bool = true) {
+        self.deliverInlineOnMain = deliverInlineOnMain
+    }
+
+    func runOnMainActor(_ work: @escaping @MainActor () -> Void) {
+        if deliverInlineOnMain && Thread.isMainThread {
+            MainActor.assumeIsolated(work)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(work)
+            }
+        }
+    }
 
     func updateNetwork(_ next: DiagnosticNetwork) {
         lock.lock()
@@ -174,7 +189,7 @@ public struct LiveLocationTelemetry: Equatable, Sendable {
 /// maintains a single `CLLocationManager` consumer.
 @MainActor
 public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
-    nonisolated let deliveryContext = LocationDeliveryContext()
+    nonisolated let deliveryContext: LocationDeliveryContext
     @Published public private(set) var latest: LiveLocationTelemetry?
     @Published public private(set) var isMonitoring = false
     @Published public private(set) var isRequestingOneShot = false
@@ -204,12 +219,26 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     private var lockGeneration: UInt64 = 0
     private var standaloneWindowStart: TimeInterval = 0
 
+    /// A handoff must not redirect another owner's callbacks or accept queued fixes from before it.
+    func prepareForViewModel() -> Bool {
+        guard onTelemetryUpdate == nil, onDiagnostic == nil, onAccuracyChange == nil,
+              !isMonitoring, !isRequestingOneShot, !pendingOneShot, !externalFeedActive,
+              !ownManagerRunning, latestRaw == nil else { return false }
+        standaloneWindowStart = LocationDiagnosticClock.now
+        return true
+    }
+
     public var isReducedAccuracy: Bool {
         (authorizationStatus == .authorizedAlways || authorizationStatus == .authorizedWhenInUse)
             && accuracyAuthorization == .reducedAccuracy
     }
 
-    public override init() {
+    public override convenience init() {
+        self.init(deliveryContext: LocationDeliveryContext())
+    }
+
+    init(deliveryContext: LocationDeliveryContext) {
+        self.deliveryContext = deliveryContext
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
@@ -377,20 +406,10 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
         )
     }
 
-    private nonisolated func runOnMainActor(_ work: @escaping @MainActor () -> Void) {
-        if Thread.isMainThread {
-            MainActor.assumeIsolated(work)
-        } else {
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated(work)
-            }
-        }
-    }
-
     public nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
         let accuracy = manager.accuracyAuthorization
-        runOnMainActor { [weak self] in
+        deliveryContext.runOnMainActor { [weak self] in
             guard let self else { return }
             self.authorizationStatus = status
             self.accuracyAuthorization = accuracy
@@ -420,7 +439,7 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
         guard let loc = locations.last else { return }
         let receipt = deliveryContext.capture(batchCount: locations.count, keepalive: false)
         let snap = Self.makeTelemetry(from: loc)
-        runOnMainActor { [weak self] in
+        deliveryContext.runOnMainActor { [weak self] in
             guard let self, !self.externalFeedActive, receipt.receivedAt >= self.standaloneWindowStart else { return }
             let delivery = self.deliveryContext.processing(receipt)
             LocationDiagnosticSource.standalone.reportBatch(locations, delivery: delivery, to: self.onDiagnostic)
@@ -437,7 +456,7 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     public nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         let receivedAt = LocationDiagnosticClock.now
         let failure = LocationErrorDiagnostics.Failure(error)
-        runOnMainActor { [weak self] in
+        deliveryContext.runOnMainActor { [weak self] in
             guard let self, !self.externalFeedActive, receivedAt >= self.standaloneWindowStart else { return }
             self.pendingOneShot = false
             self.isRequestingOneShot = false

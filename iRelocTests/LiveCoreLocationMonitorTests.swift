@@ -150,39 +150,75 @@ final class LiveCoreLocationMonitorTests: XCTestCase {
     }
 
     @MainActor
+    func testDefaultDeliveryRunsInlineOnMainAndHandsOffFromABackgroundQueue() async {
+        let context = LocationDeliveryContext()
+        var ranInline = false
+        context.runOnMainActor { ranInline = true }
+        XCTAssertTrue(ranInline)
+
+        let delivered = XCTestExpectation(description: "Background callback reached the main actor")
+        DispatchQueue.global(qos: .userInitiated).async {
+            XCTAssertFalse(Thread.isMainThread)
+            context.runOnMainActor {
+                XCTAssertTrue(Thread.isMainThread)
+                delivered.fulfill()
+            }
+        }
+        let result = await XCTWaiter.fulfillment(of: [delivered], timeout: 2)
+        XCTAssertEqual(result, .completed)
+    }
+
+    @MainActor
     func testQueuedUpdatesCannotCrossSessionOrFeedChanges() async {
-        let keepAlive = BackgroundKeepAlive()
-        let monitor = LiveCoreLocationMonitor()
+        func drainMainQueue() async {
+            let drained = XCTestExpectation(description: "Queued location callbacks drained")
+            DispatchQueue.main.async { drained.fulfill() }
+            let result = await XCTWaiter.fulfillment(of: [drained], timeout: 2)
+            XCTAssertEqual(result, .completed)
+        }
+
+        let context = LocationDeliveryContext(deliverInlineOnMain: false)
+        let keepAlive = BackgroundKeepAlive(deliveryContext: context)
+        let monitor = LiveCoreLocationMonitor(deliveryContext: context)
         let manager = CLLocationManager()
         let batch = [fix(accessory: false), fix(accessory: true)]
         keepAlive.prepareForSession()
         defer { keepAlive.stop() }
-        keepAlive.onLocationUpdate = { _ in XCTFail("Old session delivered a fix") }
-        monitor.onTelemetryUpdate = { _ in XCTFail("Old standalone feed delivered a fix") }
+        var forwarded: [CLLocation] = []
+        var updates: [LiveLocationTelemetry] = []
+        keepAlive.onLocationUpdate = { forwarded.append($0) }
+        monitor.onTelemetryUpdate = { updates.append($0) }
         keepAlive.onDiagnostic = { name, _ in
             if name.hasPrefix("location_batch") || name == "location_error" { XCTFail("Late callback: \(name)") }
         }
         monitor.onDiagnostic = keepAlive.onDiagnostic
 
-        // Queue both callbacks while the main actor still owns the old sessions.
-        let queued = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let error = NSError(domain: kCLErrorDomain, code: 0)
-            keepAlive.locationManager(manager, didUpdateLocations: batch)
-            monitor.locationManager(manager, didUpdateLocations: batch)
-            keepAlive.locationManager(manager, didFailWithError: error)
-            monitor.locationManager(manager, didFailWithError: error)
-            queued.signal()
-        }
-        guard queued.wait(timeout: .now() + 2) == .success else { return XCTFail("Callbacks did not queue") }
+        // Capture the old receipts now. Do not yield the main actor until both windows change.
+        let error = NSError(domain: kCLErrorDomain, code: 0)
+        keepAlive.locationManager(manager, didUpdateLocations: batch)
+        monitor.locationManager(manager, didUpdateLocations: batch)
+        keepAlive.locationManager(manager, didFailWithError: error)
+        monitor.locationManager(manager, didFailWithError: error)
+
         keepAlive.stop()
         keepAlive.prepareForSession()
         monitor.setExternalFeedActive(true)
         monitor.setExternalFeedActive(false)
-        await withCheckedContinuation { done in
-            DispatchQueue.main.async { done.resume() }
-        }
+        await drainMainQueue()
+        XCTAssertTrue(forwarded.isEmpty)
+        XCTAssertTrue(updates.isEmpty)
         XCTAssertNil(monitor.latestRaw)
+
+        // The same queue must still deliver a fresh fix from each new window.
+        let current = fix(accessory: false)
+        keepAlive.locationManager(manager, didUpdateLocations: [current])
+        monitor.locationManager(manager, didUpdateLocations: [current])
+        await drainMainQueue()
+        XCTAssertEqual(forwarded.count, 1)
+        XCTAssertTrue(forwarded.first === current)
+        XCTAssertEqual(updates.count, 1)
+        XCTAssertEqual(updates.first?.isProducedByAccessory, false)
+        XCTAssertEqual(monitor.latestRaw?.timestamp, current.timestamp)
     }
 
     @MainActor

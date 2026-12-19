@@ -187,7 +187,7 @@ The project is written in pure Swift + Objective-C with no Rust toolchain or ext
 ├── iReloc/
 │   ├── App/            # App entry point & Apple Shortcuts (App Intents)
 │   ├── LowLevelObjC/   # CoreAccessories virtual accessory, iAP2 wire, MFi-v3 & Mach-O integrity guard
-│   ├── Core/           # Geo, Localization, Location, Protocol, Services, Simulation, State, Storage
+│   ├── Core/           # Confirmation, Diagnostics, Geo, Localization, Location, Protocol, Services, Session, Simulation, State, Storage
 │   ├── Features/       # Diagnostics, Map, Places, RefreshGuide, Search, Settings
 │   ├── DesignSystem/   # Theme & reusable UI components
 │   └── Resources/      # 6 localizations, assets, and local MFi/ vault inputs (gitignored)

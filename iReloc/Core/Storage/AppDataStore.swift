@@ -1,27 +1,42 @@
 import Foundation
 import os
 
-public typealias AppDataStore = CredentialStore
-
-public final class CredentialStore {
+/// App persistence store backing `UserDefaults` preferences, favorites/recents/search history,
+/// interrupted-session and cached real-location records, coalesced async `saved_routes.json`
+/// writes, and read-only access to the embedded `RLMFiSigner`.
+///
+/// UserDefaults holds app data only. The signer is loaded from the embedded vault.
+public final class AppDataStore {
     private static let logger = Logger(subsystem: "com.ireloc.ios", category: "storage")
     private let defaults: UserDefaults
-    private let routesFileURL: URL?
+    let routesFileURL: URL?
+    var usesStandardDefaults: Bool { defaults === UserDefaults.standard }
     private let encodeRoutes: @Sendable ([SavedRoute]) throws -> Data
+    /// True once a load found saved favorites or routes it could not read. Loading never changes
+    /// the original. The next save moves it aside instead of overwriting it.
+    private(set) var foundUnreadableData = false
 
-    public convenience init(defaults: UserDefaults = .standard, savedRoutesFileURL: URL? = nil) {
-        self.init(defaults: defaults, savedRoutesFileURL: savedRoutesFileURL) { routes in
-            try JSONEncoder().encode(routes)
-        }
+    /// The app and App Intents share the standard preferences and route file.
+    public convenience init() {
+        self.init(defaults: .standard, routesFileURL: Self.defaultRoutesFileURL)
     }
 
-    init(
+    /// Any other preferences domain must name its own route file, so the caller owns both lifetimes.
+    convenience init(
         defaults: UserDefaults,
-        savedRoutesFileURL: URL?,
-        encodeRoutes: @escaping @Sendable ([SavedRoute]) throws -> Data
+        savedRoutesFileURL: URL,
+        encodeRoutes: @escaping @Sendable ([SavedRoute]) throws -> Data = { try JSONEncoder().encode($0) }
+    ) {
+        self.init(defaults: defaults, routesFileURL: savedRoutesFileURL, encodeRoutes: encodeRoutes)
+    }
+
+    private init(
+        defaults: UserDefaults,
+        routesFileURL: URL?,
+        encodeRoutes: @escaping @Sendable ([SavedRoute]) throws -> Data = { try JSONEncoder().encode($0) }
     ) {
         self.defaults = defaults
-        self.routesFileURL = (savedRoutesFileURL ?? Self.defaultRoutesFileURL)?.standardizedFileURL
+        self.routesFileURL = routesFileURL?.standardizedFileURL
         self.encodeRoutes = encodeRoutes
     }
 
@@ -55,6 +70,8 @@ public final class CredentialStore {
         static let lastLongitude = "ireloc.lastLon"
         static let lastAltitude = "ireloc.lastAlt"
     }
+
+    // MARK: - App Preferences & Appearance
 
     public var intervalSeconds: Double {
         get {
@@ -99,7 +116,7 @@ public final class CredentialStore {
         get { defaults.string(forKey: Keys.language).flatMap(AppLanguage.init) ?? .system }
         set {
             defaults.set(newValue.rawValue, forKey: Keys.language)
-            L10n.invalidateCache()
+            if usesStandardDefaults { L10n.invalidateCache() }
         }
     }
 
@@ -112,6 +129,8 @@ public final class CredentialStore {
         get { defaults.string(forKey: Keys.mapSource).flatMap(MapSource.init) ?? .appleNative }
         set { defaults.set(newValue.rawValue, forKey: Keys.mapSource) }
     }
+
+    // MARK: - Last Target Location
 
     public var lastTargetLocation: TargetLocation {
         get {
@@ -225,10 +244,31 @@ public final class CredentialStore {
     private static let savedRoutesLock = NSLock()
     private static let routeWrites = RouteWrites()
 
+    /// Route files that failed to load in this process. Guarded by `savedRoutesLock`.
+    private static var unreadableRouteFiles = Set<URL>()
+
+    /// `<name>.corrupt.json`, then `<name>.corrupt-2.json` and so on. An earlier copy is never replaced.
+    private static func unusedBackupURL(named name: String, in directory: URL) -> URL {
+        var candidate = directory.appendingPathComponent("\(name).corrupt.json", isDirectory: false)
+        var index = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = directory.appendingPathComponent("\(name).corrupt-\(index).json", isDirectory: false)
+            index += 1
+        }
+        return candidate
+    }
+
+    private func backUpUndecodable<T: Decodable>(_ type: T.Type, forKey key: String, named name: String) throws {
+        guard let data = defaults.data(forKey: key), (try? JSONDecoder().decode(type, from: data)) == nil else { return }
+        guard let directory = routesFileURL?.deletingLastPathComponent() else { throw CocoaError(.fileNoSuchFile) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: Self.unusedBackupURL(named: name, in: directory), options: .atomic)
+    }
+
     // App Intents create fresh stores. Share pending and encoding snapshots by destination
     // until disk catches up, then release the queue and its retained writer.
     private final class RouteWrites: @unchecked Sendable {
-        private typealias Snapshot = (store: CredentialStore, routes: [SavedRoute])
+        private typealias Snapshot = (store: AppDataStore, routes: [SavedRoute])
 
         private struct FileWrites {
             let queue = DispatchQueue(label: "com.ireloc.storage.routes", qos: .utility)
@@ -246,7 +286,7 @@ public final class CredentialStore {
             }
         }
 
-        func enqueue(_ routes: [SavedRoute], from store: CredentialStore, at url: URL) {
+        func enqueue(_ routes: [SavedRoute], from store: AppDataStore, at url: URL) {
             lock.withLock {
                 let snapshot = (store: store, routes: routes)
                 if active[url] != nil {
@@ -281,26 +321,42 @@ public final class CredentialStore {
         }
     }
 
+    /// Call with `savedRoutesLock` held. A failure to keep the unreadable original aborts the write.
     private static func persistRoutesData(_ data: Data, at url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if unreadableRouteFiles.contains(url) {
+            if FileManager.default.fileExists(atPath: url.path) {
+                let name = url.deletingPathExtension().lastPathComponent
+                try FileManager.default.moveItem(at: url, to: unusedBackupURL(named: name, in: directory))
+            }
+            unreadableRouteFiles.remove(url)
+        }
         try data.write(to: url, options: .atomic)
     }
 
     public func loadSavedRoutes() -> [SavedRoute] {
+        Self.savedRoutesLock.lock()
+        defer { Self.savedRoutesLock.unlock() }
         if let routesFileURL, let current = Self.routeWrites.current(at: routesFileURL) {
             return current
         }
-        Self.savedRoutesLock.lock()
-        defer { Self.savedRoutesLock.unlock() }
         let decoder = JSONDecoder()
-        if let routesFileURL,
-           let data = try? Data(contentsOf: routesFileURL),
-           let decoded = try? decoder.decode([SavedRoute].self, from: data) {
-            return decoded
+        if let routesFileURL {
+            do {
+                return try decoder.decode([SavedRoute].self, from: Data(contentsOf: routesFileURL))
+            } catch CocoaError.fileReadNoSuchFile {
+                // Nothing has been saved yet, or the routes are still in UserDefaults.
+            } catch {
+                Self.logger.error("Failed to load saved_routes.json: \(error.localizedDescription, privacy: .private)")
+                Self.unreadableRouteFiles.insert(routesFileURL)
+                foundUnreadableData = true
+            }
         }
         // Seamless one-time migration from legacy UserDefaults storage to avoid the 4 MB cfprefsd cap.
-        guard let legacyData = defaults.data(forKey: Keys.savedRoutes),
-              let decoded = try? decoder.decode([SavedRoute].self, from: legacyData) else {
+        guard let legacyData = defaults.data(forKey: Keys.savedRoutes) else { return [] }
+        guard let decoded = try? decoder.decode([SavedRoute].self, from: legacyData) else {
+            foundUnreadableData = true
             return []
         }
         if let routesFileURL,
@@ -332,10 +388,11 @@ public final class CredentialStore {
             defer { Self.savedRoutesLock.unlock() }
             try Self.persistRoutesData(encoded, at: fileURL)
             if defaults.object(forKey: Keys.savedRoutes) != nil {
+                try backUpUndecodable([SavedRoute].self, forKey: Keys.savedRoutes, named: "saved_routes_legacy")
                 defaults.removeObject(forKey: Keys.savedRoutes)
             }
         } catch {
-            Self.logger.error("Failed to persist saved_routes.json: \(error.localizedDescription, privacy: .public)")
+            Self.logger.error("Failed to persist saved_routes.json: \(error.localizedDescription, privacy: .private)")
         }
     }
 
@@ -345,9 +402,29 @@ public final class CredentialStore {
     private static let starterTokyoStationID = UUID(uuidString: "10000000-0000-4000-8000-000000000002")!
     private static let starterTaipei101ID = UUID(uuidString: "10000000-0000-4000-8000-000000000003")!
 
+    private func decodeCodable<T: Decodable>(_ type: T.Type, forKey key: String) -> T? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            Self.logger.error("Failed to decode \(key, privacy: .public) (\(error.localizedDescription, privacy: .private))")
+            return nil
+        }
+    }
+
+    private func encodeCodable<T: Encodable>(_ value: T, forKey key: String) {
+        do {
+            let encoded = try JSONEncoder().encode(value)
+            defaults.set(encoded, forKey: key)
+        } catch {
+            Self.logger.error("Failed to encode \(key, privacy: .public) (\(error.localizedDescription, privacy: .private))")
+        }
+    }
+
     public func loadFavorites() -> [FavoriteLocation] {
-        guard let data = defaults.data(forKey: Keys.favorites),
-              let decoded = try? JSONDecoder().decode([FavoriteLocation].self, from: data) else {
+        guard let decoded = decodeCodable([FavoriteLocation].self, forKey: Keys.favorites) else {
+            if defaults.object(forKey: Keys.favorites) != nil { foundUnreadableData = true }
+            let strings = L10n.resources(for: appLanguage)
             return [
                 FavoriteLocation(
                     id: Self.starterAppleParkID,
@@ -359,16 +436,16 @@ public final class CredentialStore {
                 ),
                 FavoriteLocation(
                     id: Self.starterTokyoStationID,
-                    name: L10n.tr("favorite.tokyo_station.name"),
-                    subtitle: L10n.tr("favorite.tokyo_station.subtitle"),
+                    name: strings.tr("favorite.tokyo_station.name"),
+                    subtitle: strings.tr("favorite.tokyo_station.subtitle"),
                     latitude: 35.681236,
                     longitude: 139.767125,
                     altitude: 10.0
                 ),
                 FavoriteLocation(
                     id: Self.starterTaipei101ID,
-                    name: L10n.tr("favorite.taipei_101.name"),
-                    subtitle: L10n.tr("favorite.taipei_101.subtitle"),
+                    name: strings.tr("favorite.taipei_101.name"),
+                    subtitle: strings.tr("favorite.taipei_101.subtitle"),
                     latitude: 25.033964,
                     longitude: 121.564468,
                     altitude: 12.0
@@ -379,24 +456,21 @@ public final class CredentialStore {
     }
 
     public func saveFavorites(_ favorites: [FavoriteLocation]) {
-        if let encoded = try? JSONEncoder().encode(favorites) {
+        do {
+            let encoded = try JSONEncoder().encode(favorites)
+            try backUpUndecodable([FavoriteLocation].self, forKey: Keys.favorites, named: "favorites")
             defaults.set(encoded, forKey: Keys.favorites)
+        } catch {
+            Self.logger.error("Failed to save favorites: \(error.localizedDescription, privacy: .private)")
         }
     }
 
     public func loadRecents() -> [RecentLocation] {
-        guard let data = defaults.data(forKey: Keys.recents),
-              let decoded = try? JSONDecoder().decode([RecentLocation].self, from: data) else {
-            return []
-        }
-        return decoded
+        decodeCodable([RecentLocation].self, forKey: Keys.recents) ?? []
     }
 
     public func saveRecents(_ recents: [RecentLocation]) {
-        let trimmed = Array(recents.prefix(30))
-        if let encoded = try? JSONEncoder().encode(trimmed) {
-            defaults.set(encoded, forKey: Keys.recents)
-        }
+        encodeCodable(Array(recents.prefix(30)), forKey: Keys.recents)
     }
 
     public func loadRecentSearches() -> [String] {
@@ -408,8 +482,7 @@ public final class CredentialStore {
     }
 
     public func loadInterruptedSession() -> InterruptedSessionRecord? {
-        guard let data = defaults.data(forKey: Keys.interruptedSession) else { return nil }
-        return try? JSONDecoder().decode(InterruptedSessionRecord.self, from: data)
+        decodeCodable(InterruptedSessionRecord.self, forKey: Keys.interruptedSession)
     }
 
     public func saveInterruptedSession(_ record: InterruptedSessionRecord?) {
@@ -417,14 +490,11 @@ public final class CredentialStore {
             defaults.removeObject(forKey: Keys.interruptedSession)
             return
         }
-        if let data = try? JSONEncoder().encode(record) {
-            defaults.set(data, forKey: Keys.interruptedSession)
-        }
+        encodeCodable(record, forKey: Keys.interruptedSession)
     }
 
     public func loadCachedRealLocation(maxAgeSeconds: TimeInterval = 24 * 3600) -> TargetLocation? {
-        guard let data = defaults.data(forKey: Keys.lastRealLocation),
-              let rec = try? JSONDecoder().decode(CachedRealLocationRecord.self, from: data),
+        guard let rec = decodeCodable(CachedRealLocationRecord.self, forKey: Keys.lastRealLocation),
               rec.latitude.isFinite, rec.longitude.isFinite,
               abs(rec.savedAt.timeIntervalSinceNow) <= maxAgeSeconds else {
             return nil
@@ -439,13 +509,12 @@ public final class CredentialStore {
             longitude: location.longitude,
             altitude: location.altitude.isFinite ? location.altitude : 10.0
         )
-        if let data = try? JSONEncoder().encode(rec) {
-            defaults.set(data, forKey: Keys.lastRealLocation)
-        }
+        encodeCodable(rec, forKey: Keys.lastRealLocation)
     }
 
-    // MARK: - Internal Embedded MFi Signer
+    // MARK: - Embedded MFi Signer (Read-Only)
 
+    /// Loads the bundled signer without reading or writing credentials in UserDefaults.
     public func loadBundledMFiSigner() -> RLMFiSigner? {
         return try? RLMFiSigner.embeddedSigner()
     }

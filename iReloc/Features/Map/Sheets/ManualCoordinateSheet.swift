@@ -9,19 +9,19 @@ enum ManualCoordinateDatum: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var shortTitle: String {
+    func shortTitle(in strings: L10n.Resources) -> String {
         switch self {
-        case .wgs84: return L10n.tr("manual.datum.wgs84.short")
-        case .gcj02: return L10n.tr("manual.datum.gcj02.short")
-        case .bd09: return L10n.tr("manual.datum.bd09.short")
+        case .wgs84: return strings.tr("manual.datum.wgs84.short")
+        case .gcj02: return strings.tr("manual.datum.gcj02.short")
+        case .bd09: return strings.tr("manual.datum.bd09.short")
         }
     }
 
-    var helperText: String {
+    func helperText(in strings: L10n.Resources) -> String {
         switch self {
-        case .wgs84: return L10n.tr("manual.footer.hint")
-        case .gcj02: return L10n.tr("manual.footer.gcj02_hint")
-        case .bd09: return L10n.tr("manual.footer.bd09_hint")
+        case .wgs84: return strings.tr("manual.footer.hint")
+        case .gcj02: return strings.tr("manual.footer.gcj02_hint")
+        case .bd09: return strings.tr("manual.footer.bd09_hint")
         }
     }
 
@@ -51,6 +51,7 @@ enum ManualCoordinateDatum: String, CaseIterable, Identifiable {
 }
 
 struct ManualCoordinateSheet: View {
+    @Environment(\.appStrings) private var strings
     private enum Field: Hashable {
         case lat, lon, alt, favorite
     }
@@ -71,8 +72,8 @@ struct ManualCoordinateSheet: View {
     @State private var pasteLinkTask: Task<Void, Never>?
 
     private var parsedCoordinate: (lat: Double, lon: Double, alt: Double, autoAltitude: Bool)? {
-        guard let lat = L10n.parseDouble(latText),
-              let lon = L10n.parseDouble(lonText),
+        guard let lat = strings.parseDouble(latText),
+              let lon = strings.parseDouble(lonText),
               lat.isFinite, lon.isFinite,
               (-90.0...90.0).contains(lat),
               (-180.0...180.0).contains(lon) else {
@@ -82,7 +83,7 @@ struct ManualCoordinateSheet: View {
         if trimmedAlt.isEmpty {
             return (lat, lon, viewModel.inspectedLocation.altitude, true)
         }
-        guard let alt = L10n.parseDouble(trimmedAlt), alt.isFinite, (-500.0...50_000.0).contains(alt) else {
+        guard let alt = strings.parseDouble(trimmedAlt), alt.isFinite, (-500.0...50_000.0).contains(alt) else {
             return nil
         }
         return (lat, lon, alt, false)
@@ -100,14 +101,14 @@ struct ManualCoordinateSheet: View {
     }
 
     private var latHemisphereUnit: String {
-        if let lat = L10n.parseDouble(latText), lat < 0 {
+        if let lat = strings.parseDouble(latText), lat < 0 {
             return "°S"
         }
         return "°N"
     }
 
     private var lonHemisphereUnit: String {
-        if let lon = L10n.parseDouble(lonText), lon < 0 {
+        if let lon = strings.parseDouble(lonText), lon < 0 {
             return "°W"
         }
         return "°E"
@@ -165,7 +166,7 @@ struct ManualCoordinateSheet: View {
 
     private var stickyHeader: some View {
         let isValid = parsedCoordinate != nil
-        return iRelocModalHeader(title: L10n.tr("manual.title"), onDismiss: { dismiss() }) {
+        return iRelocModalHeader(title: strings.tr("manual.title"), onDismiss: { dismiss() }) {
             Button {
                 applyCoordinates()
             } label: {
@@ -202,14 +203,14 @@ struct ManualCoordinateSheet: View {
             }
             .buttonStyle(.plain)
             .disabled(!isValid)
-            .accessibilityLabel(L10n.tr("common.apply"))
+            .accessibilityLabel(strings.tr("common.apply"))
         }
     }
 
     private var coordinatesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text(L10n.tr("manual.section.header"))
+                Text(strings.tr("manual.section.header"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
 
@@ -227,7 +228,7 @@ struct ManualCoordinateSheet: View {
                                 Image(systemName: "doc.on.clipboard")
                                     .font(.caption2.weight(.semibold))
                             }
-                            Text(L10n.tr("manual.smart_paste"))
+                            Text(strings.tr("manual.smart_paste"))
                                 .font(.caption.weight(.medium))
                         }
                         .foregroundStyle(iRelocTheme.primary)
@@ -251,7 +252,7 @@ struct ManualCoordinateSheet: View {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up.arrow.down")
                                 .font(.caption2.weight(.semibold))
-                            Text(L10n.tr("manual.swap"))
+                            Text(strings.tr("manual.swap"))
                                 .font(.caption.weight(.medium))
                         }
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
@@ -267,7 +268,7 @@ struct ManualCoordinateSheet: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.tr("manual.swap"))
+                    .accessibilityLabel(strings.tr("manual.swap"))
                 }
             }
             .padding(.horizontal, 4)
@@ -279,7 +280,7 @@ struct ManualCoordinateSheet: View {
                         Button {
                             selectDatum(item)
                         } label: {
-                            Text(item.shortTitle)
+                            Text(item.shortTitle(in: strings))
                                 .font(.caption.weight(.medium))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
@@ -309,8 +310,8 @@ struct ManualCoordinateSheet: View {
                     .frame(height: 0.5)
 
                 coordinateInputRow(
-                    label: L10n.tr("manual.lat.label"),
-                    placeholder: L10n.tr("manual.lat.smart_placeholder"),
+                    label: strings.tr("manual.lat.label"),
+                    placeholder: strings.tr("manual.lat.smart_placeholder"),
                     text: $latText,
                     unit: latHemisphereUnit,
                     field: .lat
@@ -321,8 +322,8 @@ struct ManualCoordinateSheet: View {
                     .frame(height: 0.5)
 
                 coordinateInputRow(
-                    label: L10n.tr("manual.lon.label"),
-                    placeholder: L10n.tr("manual.lon.range_placeholder"),
+                    label: strings.tr("manual.lon.label"),
+                    placeholder: strings.tr("manual.lon.range_placeholder"),
                     text: $lonText,
                     unit: lonHemisphereUnit,
                     field: .lon
@@ -333,8 +334,8 @@ struct ManualCoordinateSheet: View {
                     .frame(height: 0.5)
 
                 coordinateInputRow(
-                    label: L10n.tr("manual.alt.label"),
-                    placeholder: L10n.tr("manual.alt.auto_placeholder"),
+                    label: strings.tr("manual.alt.label"),
+                    placeholder: strings.tr("manual.alt.auto_placeholder"),
                     text: $altText,
                     unit: "m",
                     field: .alt
@@ -351,7 +352,7 @@ struct ManualCoordinateSheet: View {
             .shadow(color: Color.black.opacity(0.04), radius: 6, y: 2)
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(datum.helperText)
+                Text(datum.helperText(in: strings))
                     .font(.caption)
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
                     .fixedSize(horizontal: false, vertical: true)
@@ -401,7 +402,7 @@ struct ManualCoordinateSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(L10n.tr("common.clear"))
+                .accessibilityLabel(strings.tr("common.clear"))
             }
         }
         .padding(.horizontal, 16)
@@ -416,10 +417,10 @@ struct ManualCoordinateSheet: View {
             message = notice.message
         } else if parsedCoordinate != nil {
             hasError = false
-            message = L10n.tr("manual.valid.ok")
+            message = strings.tr("manual.valid.ok")
         } else {
             hasError = true
-            message = L10n.tr("manual.valid.invalid")
+            message = strings.tr("manual.valid.invalid")
         }
 
         return HStack(spacing: 8) {
@@ -456,11 +457,11 @@ struct ManualCoordinateSheet: View {
     private var favoriteSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(L10n.tr("manual.favorite.header"))
+                Text(strings.tr("manual.favorite.header"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 Spacer()
-                Text(L10n.tr("manual.favorite.auto_hint"))
+                Text(strings.tr("manual.favorite.auto_hint"))
                     .font(.caption)
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
             }
@@ -471,7 +472,7 @@ struct ManualCoordinateSheet: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(iRelocTheme.primary)
 
-                TextField(L10n.tr("manual.favorite.example_placeholder"), text: $favoriteName)
+                TextField(strings.tr("manual.favorite.example_placeholder"), text: $favoriteName)
                     .font(.subheadline)
                     .foregroundStyle(iRelocTheme.onSurface)
                     .focused($focusedField, equals: .favorite)
@@ -490,7 +491,7 @@ struct ManualCoordinateSheet: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.tr("common.clear"))
+                    .accessibilityLabel(strings.tr("common.clear"))
                 }
             }
             .padding(.horizontal, 16)
@@ -510,8 +511,8 @@ struct ManualCoordinateSheet: View {
     private func selectDatum(_ nextDatum: ManualCoordinateDatum) {
         guard nextDatum != datum else { return }
         iRelocTheme.hapticLight()
-        if let lat = L10n.parseDouble(latText),
-           let lon = L10n.parseDouble(lonText),
+        if let lat = strings.parseDouble(latText),
+           let lon = strings.parseDouble(lonText),
            lat.isFinite, lon.isFinite,
            (-90.0...90.0).contains(lat),
            (-180.0...180.0).contains(lon) {
@@ -544,7 +545,7 @@ struct ManualCoordinateSheet: View {
     private func handleSmartPaste() {
         guard let raw = UIPasteboard.general.string else {
             iRelocTheme.hapticLight()
-            feedbackNotice = (L10n.tr("manual.valid.clipboard_empty"), true)
+            feedbackNotice = (strings.tr("manual.valid.clipboard_empty"), true)
             return
         }
         if let linkURL = MapShareLinkResolver.extractSupportedURL(from: raw) {
@@ -554,7 +555,7 @@ struct ManualCoordinateSheet: View {
             }
             pasteLinkTask?.cancel()
             isResolvingPasteLink = true
-            feedbackNotice = (L10n.tr("search.map_link.resolving"), false)
+            feedbackNotice = (strings.tr("search.map_link.resolving"), false)
             pasteLinkTask = Task { @MainActor in
                 defer { isResolvingPasteLink = false }
                 let resolution = await MapShareLinkResolver.resolve(text: raw)
@@ -563,17 +564,17 @@ struct ManualCoordinateSheet: View {
                     applyResolvedMapLinkResult(result)
                 } else {
                     iRelocTheme.hapticLight()
-                    feedbackNotice = (L10n.tr("search.map_link.error"), true)
+                    feedbackNotice = (strings.tr("search.map_link.error"), true)
                 }
             }
             return
         }
         if parseAndFillCoordinatePair(raw) {
             iRelocTheme.hapticSuccess()
-            feedbackNotice = (L10n.tr("manual.valid.pasted"), false)
+            feedbackNotice = (strings.tr("manual.valid.pasted"), false)
         } else {
             iRelocTheme.hapticLight()
-            feedbackNotice = (L10n.tr("manual.valid.clipboard_empty"), true)
+            feedbackNotice = (strings.tr("manual.valid.clipboard_empty"), true)
         }
     }
 
@@ -589,7 +590,7 @@ struct ManualCoordinateSheet: View {
             favoriteName = result.name
         }
         iRelocTheme.hapticSuccess()
-        feedbackNotice = (L10n.tr("manual.valid.pasted"), false)
+        feedbackNotice = (strings.tr("manual.valid.pasted"), false)
     }
 
     private static let coordinatePairRegex = try? NSRegularExpression(

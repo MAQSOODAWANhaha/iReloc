@@ -8,6 +8,7 @@ struct iRelocApp: App {
     init() {
         if !Self.isRunningUnitTests {
             iRelocAppShortcuts.updateAppShortcutParameters()
+            iRelocViewModel.shared.onShortcutItemsChanged = { iRelocAppShortcuts.updateAppShortcutParameters() }
             iRelocViewModel.applyLayoutDirection(isRTL: iRelocViewModel.shared.appLanguage.isRTL)
         }
     }
@@ -32,9 +33,6 @@ private struct iRelocAppRootView: View {
         ContentView(viewModel: viewModel)
             .id(isRTL)
             .tint(iRelocTheme.accent)
-            .preferredColorScheme(chromeState.appearanceMode.colorScheme)
-            .environment(\.locale, chromeState.appLanguage.locale)
-            .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
             .onAppear {
                 iRelocViewModel.applyLayoutDirection(isRTL: isRTL)
             }
@@ -55,6 +53,8 @@ struct ContentView: View {
     }
 
     var body: some View {
+        let strings = viewModel.strings
+        let promptID = chromeState.promptID
         MapPickerView(viewModel: viewModel)
             .onAppear {
                 viewModel.processPendingInboxFiles()
@@ -64,11 +64,11 @@ struct ContentView: View {
                 viewModel.processPendingInboxFiles()
             }
         }
-        .alert(L10n.tr("common.alert.title"), isPresented: Binding(
+        .alert(strings.tr("common.alert.title"), isPresented: Binding(
             get: { chromeState.alertMessage != nil },
             set: { if !$0 { chromeState.alertMessage = nil } }
         )) {
-            Button(L10n.tr("common.ok"), role: .cancel) {
+            Button(strings.tr("common.ok"), role: .cancel) {
                 chromeState.alertMessage = nil
             }
         } message: {
@@ -78,32 +78,43 @@ struct ContentView: View {
             externalActionAlertTitle,
             isPresented: Binding(
                 get: { chromeState.pendingExternalAction != nil },
-                set: { if !$0 { viewModel.cancelPendingExternalAction() } }
+                set: { presented in
+                    // Button handlers and the dismissal binding can both fire for the same alert.
+                    guard !presented else { return }
+                    DispatchQueue.main.async {
+                        viewModel.cancelPendingExternalAction(for: promptID)
+                    }
+                }
             ),
             presenting: chromeState.pendingExternalAction
         ) { _ in
-            Button(L10n.tr("external.confirm.allow")) {
-                viewModel.confirmPendingExternalAction()
+            Button(strings.tr("external.confirm.allow")) {
+                viewModel.confirmPendingExternalAction(for: promptID)
             }
-            Button(L10n.tr("common.cancel"), role: .cancel) {
-                viewModel.cancelPendingExternalAction()
+            Button(strings.tr("common.cancel"), role: .cancel) {
+                viewModel.cancelPendingExternalAction(for: promptID)
             }
         } message: { action in
             switch action {
-            case .urlCommand(_, let summary):
+            case .command(_, let summary):
                 Text(summary)
             case .incomingFile(_, let fileName):
-                Text(L10n.format("external.confirm.file_import", fileName))
+                Text(strings.format("external.confirm.file_import", fileName))
             }
         }
+        .preferredColorScheme(chromeState.appearanceMode.colorScheme)
+        .environment(\.appStrings, strings)
+        .environment(\.locale, strings.locale)
+        .environment(\.layoutDirection, strings.isRTL ? .rightToLeft : .leftToRight)
     }
 
     private var externalActionAlertTitle: String {
+        let strings = viewModel.strings
         switch chromeState.pendingExternalAction {
         case .incomingFile:
-            return L10n.tr("external.confirm.file_title")
-        case .urlCommand, .none:
-            return L10n.tr("external.confirm.url_title")
+            return strings.tr("external.confirm.file_title")
+        case .command, .none:
+            return strings.tr("external.confirm.url_title")
         }
     }
 }

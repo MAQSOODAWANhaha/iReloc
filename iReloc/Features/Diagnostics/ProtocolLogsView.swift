@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 struct ProtocolLogsView: View {
+    @Environment(\.appStrings) private var strings
     let viewModel: iRelocViewModel
     @ObservedObject private var logStore: ProtocolLogStore
     @Environment(\.dismiss) private var dismiss
@@ -21,13 +22,13 @@ struct ProtocolLogsView: View {
         case nmea
         case errors
         var id: String { rawValue }
-        var title: String {
+        func title(in strings: L10n.Resources) -> String {
             switch self {
-            case .business: return L10n.tr("logs.category.business")
-            case .all: return L10n.tr("logs.category.all")
-            case .diagnostics: return L10n.tr("logs.category.diagnostics")
-            case .nmea: return L10n.tr("logs.category.nmea")
-            case .errors: return L10n.tr("logs.category.errors")
+            case .business: return strings.tr("logs.category.business")
+            case .all: return strings.tr("logs.category.all")
+            case .diagnostics: return strings.tr("logs.category.diagnostics")
+            case .nmea: return strings.tr("logs.category.nmea")
+            case .errors: return strings.tr("logs.category.errors")
             }
         }
     }
@@ -122,7 +123,7 @@ struct ProtocolLogsView: View {
                                 categoryFilter = cat
                             }
                         } label: {
-                            Text(cat.title)
+                            Text(cat.title(in: strings))
                                 .font(.caption.weight(.medium))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
@@ -143,18 +144,18 @@ struct ProtocolLogsView: View {
                     }
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(L10n.tr("logs.copy_hint"))
+                    Text(strings.tr("logs.copy_hint"))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    Text(L10n.format("logs.events_count", eventCount))
+                    Text(strings.format("logs.events_count", eventCount))
                         .monospacedDigit()
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 .font(.caption)
                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 if logStore.droppedEvents > 0 {
-                    let total = L10n.format("logs.dropped", logStore.droppedEvents)
-                    let channels = L10n.format("logs.dropped_channels", logStore.droppedDiagnosticEvents, logStore.droppedTransportEvents)
+                    let total = strings.format("logs.dropped", logStore.droppedEvents)
+                    let channels = strings.format("logs.dropped_channels", logStore.droppedDiagnosticEvents, logStore.droppedTransportEvents)
                     Text(total + " · " + channels)
                         .font(.caption2)
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
@@ -168,10 +169,10 @@ struct ProtocolLogsView: View {
             Image(systemName: "doc.text.magnifyingglass")
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(iRelocTheme.onSurfaceVariant.opacity(0.75))
-            Text(L10n.tr("\(key).title"))
+            Text(strings.tr("\(key).title"))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(iRelocTheme.onSurface)
-            Text(L10n.tr("\(key).subtitle"))
+            Text(strings.tr("\(key).subtitle"))
                 .font(.caption)
                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 .multilineTextAlignment(.center)
@@ -257,7 +258,7 @@ struct ProtocolLogsView: View {
     }
 
     private var stickyHeader: some View {
-        iRelocModalHeader(title: L10n.tr("logs.title"), onDismiss: { dismiss() }) {
+        iRelocModalHeader(title: strings.tr("logs.title"), onDismiss: { dismiss() }) {
             HStack(spacing: 8) {
                 MapHUDIconButton(
                     systemName: copiedBanner ? "checkmark" : "doc.on.doc",
@@ -268,8 +269,8 @@ struct ProtocolLogsView: View {
                 }
                 .disabled(logStore.events.isEmpty)
                 .opacity(logStore.events.isEmpty ? 0.40 : 1.0)
-                .accessibilityLabel(L10n.tr("logs.copy_all"))
-                .accessibilityHint(Text(L10n.tr("logs.copy_hint")))
+                .accessibilityLabel(strings.tr("logs.copy_all"))
+                .accessibilityHint(Text(strings.tr("logs.copy_hint")))
 
                 MapHUDIconButton(
                     systemName: "trash",
@@ -279,7 +280,7 @@ struct ProtocolLogsView: View {
                 }
                 .disabled(logStore.events.isEmpty)
                 .opacity(logStore.events.isEmpty ? 0.40 : 1.0)
-                .accessibilityLabel(L10n.tr("common.clear"))
+                .accessibilityLabel(strings.tr("common.clear"))
             }
         } bottomContent: {
             HStack(spacing: 8) {
@@ -287,7 +288,7 @@ struct ProtocolLogsView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(iRelocTheme.primary)
 
-                TextField(L10n.format("logs.search.prompt", categoryFilter.title), text: $filterText)
+                TextField(strings.format("logs.search.prompt", categoryFilter.title(in: strings)), text: $filterText)
                     .font(.subheadline)
                     .foregroundStyle(iRelocTheme.onSurface)
                     .textInputAutocapitalization(.never)
@@ -353,13 +354,14 @@ struct ProtocolLogsView: View {
             Button {
                 copyLogs(entry: event)
             } label: {
-                Label(L10n.tr("logs.copy_entry"), systemImage: "doc.on.doc")
+                Label(strings.tr("logs.copy_entry"), systemImage: "doc.on.doc")
             }
         }
     }
 }
 
 private struct ProtocolTelemetryDashboardView: View {
+    @Environment(\.appStrings) private var strings
     @ObservedObject private var viewModel: iRelocViewModel
     @ObservedObject private var monitor: LiveCoreLocationMonitor
     @ObservedObject private var telemetryStore: LiveSessionTelemetryStore
@@ -384,9 +386,9 @@ private struct ProtocolTelemetryDashboardView: View {
 
     private var status: String {
         if telemetryStore.snapshot.isRunning { return viewModel.locationStatusTitle }
-        if permissionBlocked { return L10n.tr("map.status.permission_off") }
-        if monitor.isReducedAccuracy { return L10n.tr("map.status.reduced") }
-        return L10n.tr(monitor.isMonitoring ? "logs.telemetry.monitoring" : "logs.telemetry.idle")
+        if permissionBlocked { return strings.tr("map.status.permission_off") }
+        if monitor.isReducedAccuracy { return strings.tr("map.status.reduced") }
+        return strings.tr(monitor.isMonitoring ? "logs.telemetry.monitoring" : "logs.telemetry.idle")
     }
 
     var body: some View {
@@ -398,7 +400,7 @@ private struct ProtocolTelemetryDashboardView: View {
                     size: 38
                 )
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.tr("logs.telemetry.title"))
+                    Text(strings.tr("logs.telemetry.title"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(iRelocTheme.onSurface)
                     Text(status)
@@ -408,7 +410,7 @@ private struct ProtocolTelemetryDashboardView: View {
                 }
                 Spacer(minLength: 4)
                 if telemetryStore.snapshot.isRunning {
-                    Text(L10n.tr("places.active_badge"))
+                    Text(strings.tr("places.active_badge"))
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
@@ -416,7 +418,7 @@ private struct ProtocolTelemetryDashboardView: View {
                         .overlay(Capsule().strokeBorder(iRelocTheme.routeGreen.opacity(0.35), lineWidth: 0.85))
                         .foregroundStyle(iRelocTheme.tertiary)
                 } else if permissionBlocked {
-                    Button(L10n.tr("common.enable")) { viewModel.openAppSettings() }
+                    Button(strings.tr("common.enable")) { viewModel.openAppSettings() }
                         .font(.caption.weight(.semibold))
                 } else {
                     Button {
@@ -427,7 +429,7 @@ private struct ProtocolTelemetryDashboardView: View {
                             monitor.requestAndStart()
                         }
                     } label: {
-                        Text(monitor.isMonitoring ? L10n.tr("common.stop") : L10n.tr("logs.telemetry.start"))
+                        Text(monitor.isMonitoring ? strings.tr("common.stop") : strings.tr("logs.telemetry.start"))
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
@@ -456,9 +458,9 @@ private struct ProtocolTelemetryDashboardView: View {
                     // The header already explains why no reading can be requested.
                     EmptyView()
                 } else if !running && viewModel.needsRestoreLocationRefresh && !monitor.isMonitoring {
-                    Text(L10n.tr("map.restore.banner.stale")).font(.caption)
+                    Text(strings.tr("map.restore.banner.stale")).font(.caption)
                 } else if viewModel.isRestoringRealLocation {
-                    Text(L10n.tr("map.restore.banner.working")).font(.caption)
+                    Text(strings.tr("map.restore.banner.working")).font(.caption)
                 } else if let fix {
                     reading(fix, age: Date().timeIntervalSince(fix.timestamp))
                 } else {
@@ -466,11 +468,11 @@ private struct ProtocolTelemetryDashboardView: View {
                         if let target = fixedTarget { targetMetric(target) }
                         if running, !permissionBlocked, let summary = telemetryStore.measuredSummary,
                            summary.isHistorical, let age = summary.elapsedSeconds(at: Date()) {
-                            Text(L10n.format("map.fixed.awaiting_update.historical_detail", summary.formattedDistance, age))
+                            Text(strings.format("map.fixed.awaiting_update.historical_detail", summary.formattedDistance, age))
                                 .font(.caption)
                                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         }
-                        Text(L10n.tr(running || monitor.isMonitoring ? "logs.telemetry.waiting" : "logs.telemetry.hint"))
+                        Text(strings.tr(running || monitor.isMonitoring ? "logs.telemetry.waiting" : "logs.telemetry.hint"))
                             .font(.caption)
                             .foregroundStyle(iRelocTheme.onSurfaceVariant)
                     }
@@ -488,7 +490,7 @@ private struct ProtocolTelemetryDashboardView: View {
 
     private func targetMetric(_ target: TargetLocation) -> some View {
         telemetryMetric(
-            label: L10n.tr("logs.telemetry.target"),
+            label: strings.tr("logs.telemetry.target"),
             value: String(format: "%.6f, %.6f", target.latitude, target.longitude)
         )
     }
@@ -508,12 +510,12 @@ private struct ProtocolTelemetryDashboardView: View {
         let expiry = telemetryStore.snapshot.isRunning ? viewModel.locationAwaitingUpdateThreshold : LocationFixAssessment.maximumAge
         let stale = !validAge || age >= expiry
         let ageLabel = validAge
-            ? L10n.format(stale ? "logs.telemetry.stale_age" : "logs.telemetry.age", age.rounded(.down))
-            : L10n.tr("logs.telemetry.invalid_time")
+            ? strings.format(stale ? "logs.telemetry.stale_age" : "logs.telemetry.age", age.rounded(.down))
+            : strings.tr("logs.telemetry.invalid_time")
         let horizontal = fix.horizontalAccuracy.isFinite && fix.horizontalAccuracy >= 0
             ? String(format: "±%.1fm", fix.horizontalAccuracy) : "—"
         let vertical = fix.verticalAccuracy.isFinite && fix.verticalAccuracy > 0
-            ? L10n.format("logs.telemetry.vertical", fix.verticalAccuracy) : nil
+            ? strings.format("logs.telemetry.vertical", fix.verticalAccuracy) : nil
         let altitude = vertical != nil && fix.altitude.isFinite ? String(format: "%.0fm", fix.altitude) : "—"
         let row = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         let target = fixedTarget
@@ -529,25 +531,25 @@ private struct ProtocolTelemetryDashboardView: View {
             row {
                 if let target { targetMetric(target) }
                 telemetryMetric(
-                    label: L10n.tr("logs.telemetry.coords"),
+                    label: strings.tr("logs.telemetry.coords"),
                     value: String(format: "%.6f, %.6f", fix.latitude, fix.longitude)
                 )
             }
 
             row {
                 if let target {
-                    telemetryMetric(label: L10n.tr("logs.telemetry.distance"), value: distanceText(from: target, to: fix))
+                    telemetryMetric(label: strings.tr("logs.telemetry.distance"), value: distanceText(from: target, to: fix))
                 }
-                telemetryMetric(label: L10n.tr("logs.telemetry.acc_alt"), value: "\(horizontal) · \(altitude)")
+                telemetryMetric(label: strings.tr("logs.telemetry.acc_alt"), value: "\(horizontal) · \(altitude)")
             }
 
             row {
                 flagBadge(
-                    title: L10n.tr("logs.telemetry.simulated"), key: "isSimulatedBySoftware",
+                    title: strings.tr("logs.telemetry.simulated"), key: "isSimulatedBySoftware",
                     value: fix.isSimulatedBySoftware, goodWhen: false
                 )
                 flagBadge(
-                    title: L10n.tr("logs.telemetry.accessory"), key: "isProducedByAccessory",
+                    title: strings.tr("logs.telemetry.accessory"), key: "isProducedByAccessory",
                     value: fix.isProducedByAccessory, goodWhen: true
                 )
             }

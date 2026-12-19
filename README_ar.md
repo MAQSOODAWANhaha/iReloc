@@ -187,7 +187,7 @@ host, gs-loc-cn.apple.com, reject
 ├── iReloc/
 │   ├── App/            # نقطة دخول التطبيق واختصارات Apple (App Intents)
 │   ├── LowLevelObjC/   # الإكسسوار الافتراضي CoreAccessories وبروتوكول iAP2 و MFi-v3 وفحص Mach-O
-│   ├── Core/           # Geo و Localization و Location و Protocol و Services و Simulation و State و Storage
+│   ├── Core/           # Confirmation و Diagnostics و Geo و Localization و Location و Protocol و Services و Session و Simulation و State و Storage
 │   ├── Features/       # Diagnostics و Map و Places و RefreshGuide و Search و Settings
 │   ├── DesignSystem/   # السمات ومكونات الواجهة المشتركة
 │   └── Resources/      # 6 لغات والرموز ومدخلات MFi/ المحلية (مُستثناة في gitignore)

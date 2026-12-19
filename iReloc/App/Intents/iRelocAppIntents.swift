@@ -1,5 +1,4 @@
 import AppIntents
-import CoreLocation
 import Foundation
 import UIKit
 
@@ -73,7 +72,7 @@ public struct FavoritePlaceQuery: EntityStringQuery {
     public init() {}
 
     public func entities(for identifiers: [String]) async throws -> [FavoritePlaceEntity] {
-        let all = CredentialStore().loadFavorites()
+        let all = AppDataStore().loadFavorites()
         var byLowerID: [String: FavoriteLocation] = [:]
         for fav in all {
             byLowerID[fav.id.uuidString.lowercased()] = fav
@@ -91,7 +90,7 @@ public struct FavoritePlaceQuery: EntityStringQuery {
 
     public func entities(matching string: String) async throws -> [FavoritePlaceEntity] {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let all = CredentialStore().loadFavorites()
+        let all = AppDataStore().loadFavorites()
         guard !trimmed.isEmpty else { return all.map(FavoritePlaceEntity.init) }
         return all
             .filter {
@@ -103,7 +102,7 @@ public struct FavoritePlaceQuery: EntityStringQuery {
     }
 
     public func suggestedEntities() async throws -> [FavoritePlaceEntity] {
-        CredentialStore().loadFavorites().map(FavoritePlaceEntity.init)
+        AppDataStore().loadFavorites().map(FavoritePlaceEntity.init)
     }
 }
 
@@ -141,7 +140,7 @@ public struct SavedRouteQuery: EntityStringQuery {
     public init() {}
 
     public func entities(for identifiers: [String]) async throws -> [SavedRouteEntity] {
-        let all = CredentialStore().loadSavedRoutes()
+        let all = AppDataStore().loadSavedRoutes()
         var byLowerID: [String: SavedRoute] = [:]
         for r in all {
             byLowerID[r.id.uuidString.lowercased()] = r
@@ -159,7 +158,7 @@ public struct SavedRouteQuery: EntityStringQuery {
 
     public func entities(matching string: String) async throws -> [SavedRouteEntity] {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let all = CredentialStore().loadSavedRoutes()
+        let all = AppDataStore().loadSavedRoutes()
         guard !trimmed.isEmpty else { return all.map(SavedRouteEntity.init) }
         return all
             .filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
@@ -167,11 +166,20 @@ public struct SavedRouteQuery: EntityStringQuery {
     }
 
     public func suggestedEntities() async throws -> [SavedRouteEntity] {
-        CredentialStore().loadSavedRoutes().map(SavedRouteEntity.init)
+        AppDataStore().loadSavedRoutes().map(SavedRouteEntity.init)
     }
 }
 
-// MARK: - Shared Shortcut Handoff Helper
+// MARK: - Shared Shortcut Helpers
+
+@MainActor
+private func modelReadyToStart() throws -> iRelocViewModel {
+    let vm = iRelocViewModel.shared
+    guard vm.isMFiSignerReady else { throw iRelocIntentError.mfiUnavailable }
+    let auth = vm.locationAuthorizationStatus
+    if auth == .denied || auth == .restricted { throw iRelocIntentError.locationPermissionDenied }
+    return vm
+}
 
 @MainActor
 private func performLocationRefreshHandoff(
@@ -291,14 +299,7 @@ public struct StartFavoriteLocationIntent: AppIntent {
 
     @MainActor
     public func perform() async throws -> some IntentResult & ReturnsValue<URL?> {
-        let vm = iRelocViewModel.shared
-        guard vm.isMFiSignerReady else {
-            throw iRelocIntentError.mfiUnavailable
-        }
-        let auth = vm.locationAuthorizationStatus
-        if auth == .denied || auth == .restricted {
-            throw iRelocIntentError.locationPermissionDenied
-        }
+        let vm = try modelReadyToStart()
 
         let loc = TargetLocation(latitude: place.latitude, longitude: place.longitude, altitude: place.altitude)
         let result = await vm.startFixedLocationCommand(
@@ -343,14 +344,7 @@ public struct StartSavedRouteIntent: AppIntent {
 
     @MainActor
     public func perform() async throws -> some IntentResult & ReturnsValue<URL?> {
-        let vm = iRelocViewModel.shared
-        guard vm.isMFiSignerReady else {
-            throw iRelocIntentError.mfiUnavailable
-        }
-        let auth = vm.locationAuthorizationStatus
-        if auth == .denied || auth == .restricted {
-            throw iRelocIntentError.locationPermissionDenied
-        }
+        let vm = try modelReadyToStart()
 
         let result = await vm.startSavedRouteCommand(routeID: route.id, routeName: route.name)
         let settingsURL = try await finishShortcutStart(
@@ -405,31 +399,17 @@ public struct StartCoordinateIntent: AppIntent {
 
     @MainActor
     public func perform() async throws -> some IntentResult & ReturnsValue<URL?> {
-        let vm = iRelocViewModel.shared
-        guard vm.isMFiSignerReady else {
-            throw iRelocIntentError.mfiUnavailable
-        }
-        let auth = vm.locationAuthorizationStatus
-        if auth == .denied || auth == .restricted {
-            throw iRelocIntentError.locationPermissionDenied
-        }
-        guard latitude.isFinite, longitude.isFinite,
-              (-90.0...90.0).contains(latitude),
-              (-180.0...180.0).contains(longitude) else {
+        let vm = try modelReadyToStart()
+        let request = CoordinateRequest(latitude: latitude, longitude: longitude, altitude: altitude, isGCJ02: isGCJ02)
+        guard let loc = request.location(defaultAltitude: vm.inspectedLocation.altitude) else {
             throw iRelocIntentError.invalidCoordinate
         }
-
-        let wgs: CLLocationCoordinate2D = isGCJ02
-            ? CoordinateTransform.gcj02ToWGS84(lat: latitude, lon: longitude)
-            : CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
-        let alt = altitude.flatMap { $0.isFinite ? min(50_000.0, max(-500.0, $0)) : nil } ?? vm.inspectedLocation.altitude
-        let loc = TargetLocation(latitude: wgs.latitude, longitude: wgs.longitude, altitude: alt)
 
         let result = await vm.startFixedLocationCommand(
             wgsLocation: loc,
             name: placeName,
             subtitle: nil,
-            resolveAltitude: altitude == nil
+            resolveAltitude: request.needsAltitude
         )
         let settingsURL = try await finishShortcutStart(
             vm: vm,

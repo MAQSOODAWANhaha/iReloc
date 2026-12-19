@@ -121,4 +121,31 @@ final class GlobalSearchAndMapLinkTests: XCTestCase {
         XCTAssertEqual(baiduResult?.isPureWGS84, true)
         XCTAssertLessThan(baiduResult?.latitude ?? 99, 39.9087)
     }
+
+    func testGeoLinksPreferTheQueryPositionOverThePlaceholder() async throws {
+        func parse(_ text: String) throws -> PlaceSearchResult? {
+            MapShareLinkResolver.parseDirect(url: try XCTUnwrap(MapShareLinkResolver.extractSupportedURL(from: text)))
+        }
+        let pin = try XCTUnwrap(parse("geo:0,0?q=31.2304,121.4737(人民广场)"))
+        XCTAssertEqual(pin.latitude, 31.2304, accuracy: 1e-9)
+        XCTAssertEqual(pin.longitude, 121.4737, accuracy: 1e-9)
+        XCTAssertEqual(pin.name, "人民广场")
+
+        let encoded = try XCTUnwrap(parse("geo:0,0?z=15&q=-33.8568%2C151.2153(Opera+House)"))
+        XCTAssertEqual(encoded.latitude, -33.8568, accuracy: 1e-9)
+        XCTAssertEqual(encoded.name, "Opera House")
+
+        let named = try XCTUnwrap(parse("geo:48.8584,2.2945?q=Eiffel%20Tower"))
+        XCTAssertEqual(named.latitude, 48.8584, accuracy: 1e-9)
+        XCTAssertEqual(named.name, "Eiffel Tower")
+
+        let plain = try XCTUnwrap(parse("geo:37.786971,-122.399677;u=35"))
+        XCTAssertEqual(plain.longitude, -122.399677, accuracy: 1e-9)
+
+        XCTAssertNil(try parse("geo:0,0?q=Eiffel%20Tower"))
+        guard case .fallbackQuery(let query) = await MapShareLinkResolver.resolve(text: "geo:0,0?q=Eiffel%20Tower") else {
+            return XCTFail("An address needs a search, not the placeholder position")
+        }
+        XCTAssertEqual(query, "Eiffel Tower")
+    }
 }

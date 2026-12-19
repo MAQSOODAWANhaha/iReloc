@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ReleaseUpdateSheet: View {
+    @Environment(\.appStrings) private var strings
     let currentVersion: String
     let release: AppReleaseInfo
     let onDownload: (URL) -> Void
@@ -20,7 +21,7 @@ struct ReleaseUpdateSheet: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                iRelocModalHeader(title: L10n.tr("settings.update.available_title"), onDismiss: { dismiss() })
+                iRelocModalHeader(title: strings.tr("settings.update.available_title"), onDismiss: { dismiss() })
 
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 18) {
@@ -66,7 +67,7 @@ struct ReleaseUpdateSheet: View {
                         .irelocTonalCard(cornerRadius: 18, padding: 14)
 
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(L10n.tr("settings.update.notes_header"))
+                            Text(strings.tr("settings.update.notes_header"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                                 .padding(.horizontal, 4)
@@ -77,7 +78,7 @@ struct ReleaseUpdateSheet: View {
                                 } else if !release.body.isEmpty {
                                     Text(release.body)
                                 } else {
-                                    Text(L10n.tr("settings.update.notes_empty"))
+                                    Text(strings.tr("settings.update.notes_empty"))
                                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                                 }
                             }
@@ -94,7 +95,7 @@ struct ReleaseUpdateSheet: View {
                                 onDownload(release.releasePageURL)
                                 dismiss()
                             } label: {
-                                Label(L10n.tr("settings.update.download"), systemImage: "arrow.up.forward.app")
+                                Label(strings.tr("settings.update.download"), systemImage: "arrow.up.forward.app")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .frame(maxWidth: .infinity)
@@ -106,7 +107,7 @@ struct ReleaseUpdateSheet: View {
                             Button {
                                 dismiss()
                             } label: {
-                                Text(L10n.tr("settings.update.later"))
+                                Text(strings.tr("settings.update.later"))
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
                                     .frame(maxWidth: .infinity)

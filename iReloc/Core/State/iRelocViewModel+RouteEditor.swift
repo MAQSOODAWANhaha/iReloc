@@ -1,4 +1,3 @@
-import AppIntents
 import CoreLocation
 import Foundation
 import SwiftUI
@@ -228,7 +227,7 @@ extension iRelocViewModel {
     private func applyFreehandPoints(_ points: [RoutePoint], closed: Bool) {
         plannedRoutePoints = points
         plannedRouteDistanceMeters = RouteGeometry.totalDistance(of: points)
-        routeWaypoints = routeEditor.waypoints(for: points, closed: closed)
+        routeWaypoints = routeEditor.waypoints(for: points, closed: closed, strings: strings)
     }
 
     public func undoLastRouteWaypoint() {
@@ -312,9 +311,9 @@ extension iRelocViewModel {
             self.plannedRoutePoints = result.points
             self.plannedRouteDistanceMeters = result.totalDistanceMeters
             if result.usedStraightFallback && !result.usedRoadRouting {
-                self.routePlanningNotice = L10n.tr("route.notice.straight_fallback")
+                self.routePlanningNotice = self.strings.tr("route.notice.straight_fallback")
             } else if result.usedStraightFallback {
-                self.routePlanningNotice = L10n.tr("route.notice.partial_fallback")
+                self.routePlanningNotice = self.strings.tr("route.notice.partial_fallback")
             } else {
                 self.routePlanningNotice = nil
             }
@@ -340,16 +339,14 @@ extension iRelocViewModel {
         )
         savedRoutes.insert(route, at: 0)
         activeSavedRouteID = route.id
-        store.saveSavedRoutes(savedRoutes)
-        iRelocAppShortcuts.updateAppShortcutParameters()
+        persistSavedRoutes()
     }
 
     public func renameSavedRoute(id: UUID, newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let idx = savedRoutes.firstIndex(where: { $0.id == id }) else { return }
         savedRoutes[idx].name = trimmed
-        store.saveSavedRoutes(savedRoutes)
-        iRelocAppShortcuts.updateAppShortcutParameters()
+        persistSavedRoutes()
     }
 
     public func deleteSavedRoute(id: UUID) {
@@ -357,8 +354,7 @@ extension iRelocViewModel {
         if activeSavedRouteID == id {
             activeSavedRouteID = nil
         }
-        store.saveSavedRoutes(savedRoutes)
-        iRelocAppShortcuts.updateAppShortcutParameters()
+        persistSavedRoutes()
     }
 
     public func loadSavedRoute(_ route: SavedRoute) {

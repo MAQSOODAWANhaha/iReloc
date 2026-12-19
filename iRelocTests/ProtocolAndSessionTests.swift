@@ -185,4 +185,18 @@ final class ProtocolAndSessionTests: XCTestCase {
         XCTAssertFalse(hugeETA.isEmpty)
         XCTAssertNotEqual(hugeETA, "--")
     }
+
+    func testDeadlineDuringBackoffOnlyFailsASessionThatNeverDelivered() {
+        var working = SessionSnapshot()
+        working.packetsAcknowledged = 12
+        working.lastError = "accessoryd restarted"
+        working.completeAtDeadline()
+        XCTAssertNil(working.lastError)
+        XCTAssertEqual(working.packetsAcknowledged, 12)
+
+        var unreachable = SessionSnapshot()
+        unreachable.lastError = "unavailable"
+        unreachable.completeAtDeadline()
+        XCTAssertEqual(unreachable.lastError, "unavailable")
+    }
 }

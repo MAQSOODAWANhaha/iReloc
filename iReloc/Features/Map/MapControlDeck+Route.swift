@@ -7,8 +7,8 @@ extension MapControlDeck {
             VStack(alignment: .leading, spacing: 2) {
                 Text(
                     hasDrawn
-                        ? L10n.format("route.freehand.drawn_distance", RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))
-                        : L10n.tr("route.freehand.drawing_title")
+                        ? strings.format("route.freehand.drawn_distance", RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))
+                        : strings.tr("route.freehand.drawing_title")
                 )
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(iRelocTheme.onSurface)
@@ -16,8 +16,8 @@ extension MapControlDeck {
                     .lineLimit(1)
                 Text(
                     hasDrawn
-                        ? L10n.tr("route.freehand.continue_subtitle")
-                        : L10n.tr("route.freehand.drawing_subtitle")
+                        ? strings.tr("route.freehand.continue_subtitle")
+                        : strings.tr("route.freehand.drawing_subtitle")
                 )
                     .font(.caption2)
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
@@ -25,16 +25,16 @@ extension MapControlDeck {
             }
             Spacer(minLength: 4)
             if viewModel.canUndoFreehandRoute {
-                routeMiniIconButton("arrow.uturn.backward", accessibilityLabel: L10n.tr("accessibility.undo")) {
+                routeMiniIconButton("arrow.uturn.backward", accessibilityLabel: strings.tr("accessibility.undo")) {
                     viewModel.undoLastRouteWaypoint()
                 }
             }
             if hasDrawn {
-                routeMiniIconButton("arrow.counterclockwise", accessibilityLabel: L10n.tr("route.freehand.redraw")) {
+                routeMiniIconButton("arrow.counterclockwise", accessibilityLabel: strings.tr("route.freehand.redraw")) {
                     viewModel.resetFreehandStrokeForRedraw()
                 }
             }
-            Button(hasDrawn ? L10n.tr("route.freehand.done") : L10n.tr("route.freehand.stop_draw")) {
+            Button(hasDrawn ? strings.tr("route.freehand.done") : strings.tr("route.freehand.stop_draw")) {
                 iRelocTheme.hapticLight()
                 viewModel.cancelFreehandDrawing()
             }
@@ -83,7 +83,7 @@ extension MapControlDeck {
                                     HStack(spacing: 5) {
                                         Image(systemName: mode.systemImage)
                                             .font(.system(size: 13, weight: .semibold))
-                                        Text(mode.title)
+                                        Text(mode.title(in: strings))
                                             .font(.subheadline.weight(.medium))
                                             .lineLimit(1)
                                     }
@@ -143,14 +143,14 @@ extension MapControlDeck {
                                 routeMiniIconButton(
                                     viewModel.activeSavedRouteID != nil ? "star.fill" : "star",
                                     tint: viewModel.activeSavedRouteID != nil ? iRelocTheme.primary : iRelocTheme.onSurfaceVariant,
-                                    accessibilityLabel: L10n.tr("accessibility.save_route")
+                                    accessibilityLabel: strings.tr("accessibility.save_route")
                                 ) {
                                     saveRouteName = defaultRouteSaveName
                                     showSaveRouteAlert = true
                                 }
                             }
                             if !viewModel.routeWaypoints.isEmpty || viewModel.plannedRoutePoints.count >= 2 {
-                                routeMiniIconButton("arrow.uturn.backward", accessibilityLabel: L10n.tr("accessibility.undo")) {
+                                routeMiniIconButton("arrow.uturn.backward", accessibilityLabel: strings.tr("accessibility.undo")) {
                                     selectedWaypointIndex = nil
                                     viewModel.undoLastRouteWaypoint()
                                 }
@@ -161,7 +161,7 @@ extension MapControlDeck {
                                             selectedWaypointIndex = nil
                                             viewModel.reverseRouteWaypoints()
                                         } label: {
-                                            Label(L10n.tr("route.action.reverse"), systemImage: "arrow.up.arrow.down")
+                                            Label(strings.tr("route.action.reverse"), systemImage: "arrow.up.arrow.down")
                                         }
                                     }
                                     if viewModel.plannedRoutePoints.count >= 2 && !viewModel.isPlanningRoute {
@@ -169,20 +169,20 @@ extension MapControlDeck {
                                             saveRouteName = defaultRouteSaveName
                                             showSaveRouteAlert = true
                                         } label: {
-                                            Label(L10n.tr("route.save.title"), systemImage: "star")
+                                            Label(strings.tr("route.save.title"), systemImage: "star")
                                         }
                                         Button {
                                             if let url = viewModel.exportCurrentRouteToGPX(suggestedName: defaultRouteSaveName) {
                                                 onShare(url)
                                             }
                                         } label: {
-                                            Label(L10n.tr("gpx.action.export"), systemImage: "square.and.arrow.up")
+                                            Label(strings.tr("gpx.action.export"), systemImage: "square.and.arrow.up")
                                         }
                                     }
                                     Button {
                                         presentGPXImporter()
                                     } label: {
-                                        Label(L10n.tr("gpx.action.import"), systemImage: "square.and.arrow.down")
+                                        Label(strings.tr("gpx.action.import"), systemImage: "square.and.arrow.down")
                                     }
                                     Divider()
                                     Button(role: .destructive) {
@@ -190,7 +190,7 @@ extension MapControlDeck {
                                         selectedWaypointIndex = nil
                                         viewModel.clearRoute()
                                     } label: {
-                                        Label(L10n.tr("common.clear"), systemImage: "trash")
+                                        Label(strings.tr("common.clear"), systemImage: "trash")
                                     }
                                 } label: {
                                     Image(systemName: "ellipsis")
@@ -254,7 +254,7 @@ extension MapControlDeck {
                                 iRelocTheme.hapticLight()
                                 viewModel.routeLoopMode = loop
                             } label: {
-                                Text(loop.title)
+                                Text(loop.title(in: strings))
                                     .font(.caption.weight(.medium))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
@@ -288,7 +288,7 @@ extension MapControlDeck {
                             HStack(spacing: 4) {
                                 Image(systemName: "sparkles")
                                     .font(.system(size: 10, weight: .bold))
-                                Text(L10n.tr("route.realistic.short"))
+                                Text(strings.tr("route.realistic.short"))
                                     .font(.caption.weight(.medium))
                                     .lineLimit(1)
                             }
@@ -319,7 +319,7 @@ extension MapControlDeck {
             iRelocSessionActionContainer(isRunning: viewModel.isRouteSessionActive) {
                 if viewModel.isRouteSessionActive {
                     iRelocLiquidGlassButton(
-                        title: isPaused ? L10n.tr("route.button.resume") : L10n.tr("route.button.pause"),
+                        title: isPaused ? strings.tr("route.button.resume") : strings.tr("route.button.pause"),
                         systemImage: isPaused ? "play.fill" : "pause.fill"
                     ) {
                         viewModel.toggleTrajectoryPause()
@@ -333,10 +333,10 @@ extension MapControlDeck {
                 }
                 iRelocLiquidGlassButton(
                     title: viewModel.isRouteSessionActive
-                        ? L10n.tr("map.button.stop_restore")
+                        ? strings.tr("map.button.stop_restore")
                         : (viewModel.routeCreationMode == .freehand
-                            ? L10n.tr("route.freehand.start_sim")
-                            : L10n.tr("route.button.start")),
+                            ? strings.tr("route.freehand.start_sim")
+                            : strings.tr("route.button.start")),
                     systemImage: viewModel.isRouteSessionActive ? "stop.circle.fill" : "play.fill",
                     destructive: viewModel.isRouteSessionActive,
                     disabled: !viewModel.isRouteSessionActive && !viewModel.canStartRouteSession,
@@ -375,7 +375,7 @@ extension MapControlDeck {
     private var routeWaypointListSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(L10n.tr("route.nodes.header"))
+                Text(strings.tr("route.nodes.header"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
 
@@ -389,7 +389,7 @@ extension MapControlDeck {
                         Image(systemName: "plus")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(iRelocTheme.primary)
-                        Text(L10n.tr("route.nodes.add"))
+                        Text(strings.tr("route.nodes.add"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(iRelocTheme.onSurface)
                     }
@@ -409,7 +409,7 @@ extension MapControlDeck {
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.down.doc")
                             .font(.system(size: 10, weight: .semibold))
-                        Text(L10n.tr("gpx.action.import_short"))
+                        Text(strings.tr("gpx.action.import_short"))
                             .font(.caption.weight(.medium))
                     }
                     .foregroundStyle(iRelocTheme.primary)
@@ -432,7 +432,7 @@ extension MapControlDeck {
                         Image(systemName: "mappin.and.ellipse")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(iRelocTheme.primary)
-                        Text(L10n.tr("route.nodes.empty_hint"))
+                        Text(strings.tr("route.nodes.empty_hint"))
                             .font(.caption)
                             .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         Spacer()
@@ -468,9 +468,9 @@ extension MapControlDeck {
         let isEnd = total >= 2 && index == total - 1
         let dotColor: Color = isStart ? iRelocTheme.routeGreen : (isEnd ? iRelocTheme.cobaltBlue : iRelocTheme.routeCyan)
         let rolePrefix: String = {
-            if isStart { return L10n.tr("route.pin.start") }
-            if isEnd { return L10n.tr("route.pin.end") }
-            return L10n.format("route.pin.via", index)
+            if isStart { return strings.tr("route.pin.start") }
+            if isEnd { return strings.tr("route.pin.end") }
+            return strings.format("route.pin.via", index)
         }()
         let isSelected = selectedWaypointIndex == index
 
@@ -500,7 +500,7 @@ extension MapControlDeck {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(L10n.tr("accessibility.move_up"))
+                        .accessibilityLabel(strings.tr("accessibility.move_up"))
                     }
                     if index < total - 1 {
                         Button {
@@ -515,7 +515,7 @@ extension MapControlDeck {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(L10n.tr("accessibility.move_down"))
+                        .accessibilityLabel(strings.tr("accessibility.move_down"))
                     }
                 }
             }
@@ -534,7 +534,7 @@ extension MapControlDeck {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(L10n.tr("common.delete"))
+            .accessibilityLabel(strings.tr("common.delete"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -568,8 +568,8 @@ extension MapControlDeck {
 
             Text(
                 hasDrawn
-                    ? L10n.tr("route.freehand.drawn_compact")
-                    : L10n.tr("route.freehand.empty_title")
+                    ? strings.tr("route.freehand.drawn_compact")
+                    : strings.tr("route.freehand.empty_title")
             )
             .font(.caption.weight(.medium))
             .foregroundStyle(iRelocTheme.onSurface)
@@ -586,7 +586,7 @@ extension MapControlDeck {
                         Image(systemName: "pencil")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(iRelocTheme.primary)
-                        Text(L10n.tr("route.freehand.continue"))
+                        Text(strings.tr("route.freehand.continue"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(iRelocTheme.onSurface)
                     }
@@ -611,8 +611,8 @@ extension MapControlDeck {
                         .font(.system(size: 10, weight: .semibold))
                     Text(
                         viewModel.isFreehandDrawing
-                            ? L10n.tr("route.freehand.stop_draw")
-                            : (hasDrawn ? L10n.tr("route.freehand.redraw") : L10n.tr("route.freehand.start_draw"))
+                            ? strings.tr("route.freehand.stop_draw")
+                            : (hasDrawn ? strings.tr("route.freehand.redraw") : strings.tr("route.freehand.start_draw"))
                     )
                     .font(.caption.weight(.medium))
                 }
@@ -666,7 +666,7 @@ extension MapControlDeck {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(iRelocTheme.tertiary)
                 }
-                Text(liveSpeedMps != nil ? L10n.tr("route.speed.live_label") : L10n.tr("route.pace.title_compact"))
+                Text(liveSpeedMps != nil ? strings.tr("route.speed.live_label") : strings.tr("route.pace.title_compact"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
                     .lineLimit(1)
@@ -702,7 +702,7 @@ extension MapControlDeck {
                 HStack(spacing: 8) {
                     routeSpeedStepButton(
                         systemName: "minus",
-                        accessibilityLabel: L10n.tr("accessibility.decrease_speed")
+                        accessibilityLabel: strings.tr("accessibility.decrease_speed")
                     ) {
                         nudgeRouteSpeed(faster: false)
                     }
@@ -723,7 +723,7 @@ extension MapControlDeck {
                     }
                     routeSpeedStepButton(
                         systemName: "plus",
-                        accessibilityLabel: L10n.tr("accessibility.increase_speed")
+                        accessibilityLabel: strings.tr("accessibility.increase_speed")
                     ) {
                         nudgeRouteSpeed(faster: true)
                     }
@@ -809,41 +809,41 @@ extension MapControlDeck {
             return imported
         }
         if viewModel.isCurrentRouteFreehand {
-            return "\(L10n.tr("route.creation.freehand")) \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))"
+            return "\(strings.tr("route.creation.freehand")) \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))"
         }
         if let first = viewModel.routeWaypoints.first?.name,
            let last = viewModel.routeWaypoints.last?.name,
            first != last {
             return "\(first) → \(last)"
         }
-        return "\(viewModel.routePreset.title) \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))"
+        return "\(viewModel.routePreset.title(in: strings)) \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))"
     }
 
     private func routeHeaderTitle(progress: TrajectoryProgress?) -> String {
         if viewModel.isRouteSessionActive, let prog = progress {
             if prog.isCompleted {
-                return L10n.tr("route.status.completed")
+                return strings.tr("route.status.completed")
             } else if prog.isPaused {
-                return L10n.tr("route.status.paused")
+                return strings.tr("route.status.paused")
             } else if prog.isWaitingForStartLock {
                 return prog.cumulativeTraveledMeters > 1.0
-                    ? L10n.tr("route.status.waiting_relock")
-                    : L10n.tr("route.status.waiting_lock")
+                    ? strings.tr("route.status.waiting_relock")
+                    : strings.tr("route.status.waiting_lock")
             } else if prog.isBriefStopping {
-                return L10n.tr("route.status.brief_stop")
+                return strings.tr("route.status.brief_stop")
             } else if let maxLaps = prog.targetLaps, viewModel.routeLoopMode != .once {
-                return L10n.format("route.status.moving_lap_goal", prog.lapCount, maxLaps)
+                return strings.format("route.status.moving_lap_goal", prog.lapCount, maxLaps)
             } else if viewModel.routeLoopMode != .once {
-                return L10n.format("route.status.moving_lap", prog.lapCount)
+                return strings.format("route.status.moving_lap", prog.lapCount)
             } else {
-                return L10n.tr("route.status.moving")
+                return strings.tr("route.status.moving")
             }
         }
         if viewModel.isPlanningRoute {
-            return L10n.tr("route.planning.calculating")
+            return strings.tr("route.planning.calculating")
         }
         if viewModel.isFreehandDrawing {
-            return L10n.tr("route.freehand.drawing_title")
+            return strings.tr("route.freehand.drawing_title")
         }
         if viewModel.isCurrentRouteFreehand {
             if viewModel.plannedRoutePoints.count >= 2 {
@@ -853,17 +853,17 @@ extension MapControlDeck {
                 let key = viewModel.routeLoopMode == .loop
                     ? "route.freehand.ready_loop_title"
                     : "route.freehand.ready_title"
-                return L10n.format(key, RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))
+                return strings.format(key, RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))
             }
-            return L10n.tr("route.freehand.empty_title")
+            return strings.tr("route.freehand.empty_title")
         }
         switch viewModel.routeWaypoints.count {
         case 0:
-            return L10n.tr("route.planning.empty_title")
+            return strings.tr("route.planning.empty_title")
         case 1:
-            return L10n.tr("route.planning.need_end_title")
+            return strings.tr("route.planning.need_end_title")
         default:
-            return L10n.format("route.planning.ready_title", RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))
+            return strings.format("route.planning.ready_title", RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))
         }
     }
 
@@ -875,33 +875,33 @@ extension MapControlDeck {
                 let traveled = RouteGeometry.formatDistance(prog.cumulativeTraveledMeters)
                 let target = RouteGeometry.formatDistance(goalDist)
                 let rem = max(0, goalDist - prog.cumulativeTraveledMeters)
-                let eta = prog.isCompleted ? L10n.tr("route.eta.done") : RouteGeometry.formatETA(seconds: rem / max(0.3, speedForETA))
+                let eta = prog.isCompleted ? strings.tr("route.eta.done") : RouteGeometry.formatETA(seconds: rem / max(0.3, speedForETA))
                 return "\(traveled) / \(target) · \(pct)% · ETA \(eta)"
             }
             let traveled = RouteGeometry.formatDistance(prog.traveledMeters)
             let total = RouteGeometry.formatDistance(prog.totalDistanceMeters)
             let remainingMeters = prog.isReversing ? prog.traveledMeters : max(0, prog.totalDistanceMeters - prog.traveledMeters)
-            let eta = prog.isCompleted ? L10n.tr("route.eta.done") : RouteGeometry.formatETA(seconds: remainingMeters / max(0.3, speedForETA))
+            let eta = prog.isCompleted ? strings.tr("route.eta.done") : RouteGeometry.formatETA(seconds: remainingMeters / max(0.3, speedForETA))
             return "\(traveled) / \(total) · \(pct)% · ETA \(eta)"
         }
         if viewModel.isFreehandDrawing {
-            return L10n.tr("route.freehand.drawing_subtitle")
+            return strings.tr("route.freehand.drawing_subtitle")
         }
         if viewModel.isCurrentRouteFreehand {
             if viewModel.plannedRoutePoints.count >= 2 {
                 let eta = RouteGeometry.formatETA(seconds: viewModel.plannedRouteDistanceMeters / max(0.3, viewModel.routeSpeedMps))
-                return L10n.format("route.freehand.ready_subtitle", viewModel.routeLoopMode.title, eta)
+                return strings.format("route.freehand.ready_subtitle", viewModel.routeLoopMode.title(in: strings), eta)
             }
-            return L10n.tr("route.freehand.empty_subtitle")
+            return strings.tr("route.freehand.empty_subtitle")
         }
         switch viewModel.routeWaypoints.count {
         case 0:
-            return L10n.tr("route.planning.empty_subtitle")
+            return strings.tr("route.planning.empty_subtitle")
         case 1:
-            return L10n.format("route.planning.start_selected", viewModel.routeWaypoints[0].name)
+            return strings.format("route.planning.start_selected", viewModel.routeWaypoints[0].name)
         default:
             let eta = RouteGeometry.formatETA(seconds: viewModel.plannedRouteDistanceMeters / max(0.3, viewModel.routeSpeedMps))
-            return L10n.format("route.planning.ready_subtitle", viewModel.routeWaypoints.count, eta)
+            return strings.format("route.planning.ready_subtitle", viewModel.routeWaypoints.count, eta)
         }
     }
 

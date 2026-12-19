@@ -105,7 +105,127 @@ final class StorageAndSecurityTests: XCTestCase {
         }
     }
 
-    func testCredentialStoreValidatesTargetLocationAndPersistsSavedRoutesAsync() throws {
+    private func makeStoreLocation() throws -> (suite: UserDefaults, routes: URL) {
+        let name = "com.ireloc.tests.\(UUID().uuidString)"
+        let suite = try XCTUnwrap(UserDefaults(suiteName: name))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+        addTeardownBlock {
+            UserDefaults.standard.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        return (suite, directory.appendingPathComponent("saved_routes.json"))
+    }
+
+    private func makeEmptyRoute(_ name: String) -> SavedRoute {
+        SavedRoute(name: name, waypoints: [], points: [], preset: .walking,
+                   speedMetersPerSecond: 1.5, loopMode: .once, totalDistanceMeters: 0)
+    }
+
+    func testUnreadableFavoritesAreBackedUpBeforeTheNextSave() throws {
+        let (suite, routes) = try makeStoreLocation()
+        let backup = routes.deletingLastPathComponent().appendingPathComponent("favorites.corrupt.json")
+        let store = AppDataStore(defaults: suite, savedRoutesFileURL: routes)
+        let starters = store.loadFavorites()
+        XCTAssertFalse(store.foundUnreadableData)
+        let favorite = FavoriteLocation(name: "Saved", latitude: 1, longitude: 2)
+        store.saveFavorites([favorite])
+
+        var invalid = favorite
+        invalid.altitude = .nan
+        store.saveFavorites([invalid])
+        XCTAssertEqual(store.loadFavorites(), [favorite])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backup.path))
+
+        let corrupt = Data("invalid JSON".utf8)
+        suite.set(corrupt, forKey: "ireloc.favorites")
+        XCTAssertEqual(store.loadFavorites(), starters)
+        XCTAssertTrue(store.foundUnreadableData)
+        XCTAssertEqual(suite.data(forKey: "ireloc.favorites"), corrupt)
+        store.saveFavorites([])
+        XCTAssertTrue(store.loadFavorites().isEmpty)
+        XCTAssertEqual(try Data(contentsOf: backup), corrupt)
+    }
+
+    func testFavoritesAreNotOverwrittenWhenTheBackupFails() throws {
+        let (suite, routes) = try makeStoreLocation()
+        // A file where the directory should be makes every backup fail.
+        let blocked = routes.deletingLastPathComponent()
+        try Data().write(to: blocked)
+        let store = AppDataStore(defaults: suite, savedRoutesFileURL: routes)
+        let corrupt = Data("invalid JSON".utf8)
+        suite.set(corrupt, forKey: "ireloc.favorites")
+        store.saveFavorites([])
+        XCTAssertEqual(suite.data(forKey: "ireloc.favorites"), corrupt)
+    }
+
+    func testUnreadableRouteFilesAreKeptSeparatelyAndNeverReplaced() throws {
+        let (suite, routes) = try makeStoreLocation()
+        let directory = routes.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (index, name) in ["saved_routes.corrupt.json", "saved_routes.corrupt-2.json"].enumerated() {
+            let corrupt = Data("damaged \(index)".utf8)
+            try corrupt.write(to: routes)
+            let store = AppDataStore(defaults: suite, savedRoutesFileURL: routes)
+            XCTAssertTrue(store.loadSavedRoutes().isEmpty)
+            XCTAssertTrue(store.foundUnreadableData)
+            XCTAssertEqual(try Data(contentsOf: routes), corrupt)
+
+            // Another store in the process can be the one that saves next.
+            let route = makeEmptyRoute("New")
+            let writer = AppDataStore(defaults: suite, savedRoutesFileURL: routes)
+            writer.saveSavedRoutes([route])
+            writer.flushSavedRoutesSync()
+            XCTAssertEqual(writer.loadSavedRoutes().map(\.id), [route.id])
+            XCTAssertFalse(writer.foundUnreadableData)
+            XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent(name)), corrupt)
+        }
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("saved_routes.corrupt.json")),
+                       Data("damaged 0".utf8))
+    }
+
+    func testLegacyRoutesMigrateWithoutReplacingAnUnreadableFile() throws {
+        let (suite, routes) = try makeStoreLocation()
+        let directory = routes.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let corrupt = Data("damaged".utf8)
+        try corrupt.write(to: routes)
+        let route = makeEmptyRoute("Legacy")
+        suite.set(try JSONEncoder().encode([route]), forKey: "ireloc.savedRoutes")
+        let store = AppDataStore(defaults: suite, savedRoutesFileURL: routes)
+        XCTAssertEqual(store.loadSavedRoutes().map(\.id), [route.id])
+        XCTAssertNil(suite.data(forKey: "ireloc.savedRoutes"))
+        XCTAssertEqual(store.loadSavedRoutes().map(\.id), [route.id])
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("saved_routes.corrupt.json")), corrupt)
+
+        let damagedLegacy = Data("damaged legacy".utf8)
+        suite.set(damagedLegacy, forKey: "ireloc.savedRoutes")
+        store.saveSavedRoutes([])
+        store.flushSavedRoutesSync()
+        XCTAssertNil(suite.data(forKey: "ireloc.savedRoutes"))
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("saved_routes_legacy.corrupt.json")), damagedLegacy)
+    }
+
+    func testStoresKeepSeparateRouteFilesAndLanguages() throws {
+        let (first, firstURL) = try makeStoreLocation()
+        let (second, secondURL) = try makeStoreLocation()
+        XCTAssertEqual(AppDataStore().routesFileURL?.lastPathComponent, "saved_routes.json")
+        let a = AppDataStore(defaults: first, savedRoutesFileURL: firstURL)
+        let b = AppDataStore(defaults: second, savedRoutesFileURL: secondURL)
+        let route = makeEmptyRoute("Private route")
+        a.saveSavedRoutes([route])
+        a.flushSavedRoutesSync()
+        XCTAssertEqual(a.loadSavedRoutes().map(\.id), [route.id])
+        XCTAssertTrue(b.loadSavedRoutes().isEmpty)
+
+        let standardLanguage = L10n.currentLanguage
+        a.appLanguage = .ja
+        b.appLanguage = .en
+        XCTAssertEqual(a.loadFavorites().dropFirst().first?.name, "東京駅")
+        XCTAssertEqual(b.loadFavorites().dropFirst().first?.name, "Tokyo Station")
+        XCTAssertEqual(L10n.currentLanguage, standardLanguage)
+    }
+
+    func testAppDataStoreValidatesTargetLocationAndPersistsSavedRoutesAsync() throws {
         let suiteName = "com.ireloc.tests.\(UUID().uuidString)"
         let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -115,7 +235,7 @@ final class StorageAndSecurityTests: XCTestCase {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        let store = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL)
+        let store = AppDataStore(defaults: suite, savedRoutesFileURL: routesURL)
         let validLoc = TargetLocation(latitude: 51.3721, longitude: -0.0728, altitude: 42.0)
         store.lastTargetLocation = validLoc
 
@@ -143,7 +263,7 @@ final class StorageAndSecurityTests: XCTestCase {
         store.saveSavedRoutes([route])
         store.flushSavedRoutesSync()
 
-        let reloaded = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL).loadSavedRoutes()
+        let reloaded = AppDataStore(defaults: suite, savedRoutesFileURL: routesURL).loadSavedRoutes()
         XCTAssertEqual(reloaded.count, 1)
         XCTAssertEqual(reloaded.first?.name, "Isolated Test Route")
     }
@@ -177,14 +297,14 @@ final class StorageAndSecurityTests: XCTestCase {
             )
         }
 
-        let reader = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL)
+        let reader = AppDataStore(defaults: suite, savedRoutesFileURL: routesURL)
         let initial = makeRoute(index: 0)
         reader.saveSavedRoutes([initial])
         reader.flushSavedRoutesSync()
 
         let encoding = DispatchSemaphore(value: 0)
         let resume = DispatchSemaphore(value: 0)
-        let writer = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL) { routes in
+        let writer = AppDataStore(defaults: suite, savedRoutesFileURL: routesURL) { routes in
             encoding.signal()
             guard resume.wait(timeout: .now() + 10) == .success else {
                 XCTFail("Timed out waiting to resume route encoding")
@@ -202,15 +322,15 @@ final class StorageAndSecurityTests: XCTestCase {
             XCTAssertEqual(reader.loadSavedRoutes().map(\.id), [inFlight.id])
 
             let otherURL = tempDir.appendingPathComponent("other.json")
-            let other = CredentialStore(defaults: suite, savedRoutesFileURL: otherURL)
+            let other = AppDataStore(defaults: suite, savedRoutesFileURL: otherURL)
             XCTAssertTrue(other.loadSavedRoutes().isEmpty)
 
             let newer = makeRoute(index: 2)
             reader.saveSavedRoutes([newer])
             XCTAssertEqual(writer.loadSavedRoutes().map(\.id), [newer.id])
-            let shortcutReader = CredentialStore(defaults: suite, savedRoutesFileURL: routesURL)
+            let shortcutReader = AppDataStore(defaults: suite, savedRoutesFileURL: routesURL)
             XCTAssertEqual(shortcutReader.loadSavedRoutes().map(\.id), [newer.id])
-            CredentialStore(defaults: suite, savedRoutesFileURL: routesURL).saveSavedRoutes([])
+            AppDataStore(defaults: suite, savedRoutesFileURL: routesURL).saveSavedRoutes([])
             XCTAssertTrue(reader.loadSavedRoutes().isEmpty)
             XCTAssertTrue(writer.loadSavedRoutes().isEmpty)
             let onDisk = try JSONDecoder().decode([SavedRoute].self, from: Data(contentsOf: routesURL))
@@ -220,7 +340,7 @@ final class StorageAndSecurityTests: XCTestCase {
         reader.flushSavedRoutesSync()
         let onDisk = try JSONDecoder().decode([SavedRoute].self, from: Data(contentsOf: routesURL))
         XCTAssertTrue(onDisk.isEmpty)
-        XCTAssertTrue(CredentialStore(defaults: suite, savedRoutesFileURL: routesURL).loadSavedRoutes().isEmpty)
+        XCTAssertTrue(AppDataStore(defaults: suite, savedRoutesFileURL: routesURL).loadSavedRoutes().isEmpty)
     }
 
     func testSearchResponseCacheLRUPromotion() async {

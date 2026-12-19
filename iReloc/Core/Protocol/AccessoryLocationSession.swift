@@ -93,6 +93,12 @@ public struct SessionSnapshot: Equatable, Sendable {
         packetsAcknowledged = packetCount
         lastError = nil
     }
+
+    /// The duration can run out during a reconnect backoff. An error from that gap does not turn
+    /// a working session into a failure, but one that never delivered a packet did fail.
+    mutating func completeAtDeadline() {
+        if packetsAcknowledged > 0 { lastError = nil }
+    }
 }
 
 public enum SessionMode: String, Sendable {
@@ -433,7 +439,10 @@ public final class AccessoryLocationSession: @unchecked Sendable {
             var shouldReconnect = true
             var consecutiveFailures = 0
             while shouldReconnect && !self.isCancelled(forGeneration: myGeneration) {
-                if let wallDeadline, Date() >= wallDeadline { break }
+                if let wallDeadline, Date() >= wallDeadline {
+                    finalSnapshot.completeAtDeadline()
+                    break
+                }
                 var reconnectDelay: TimeInterval = 0.5
                 do {
                     let transport = try RLVirtualAccessoryTransport(

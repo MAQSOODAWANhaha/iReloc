@@ -10,6 +10,7 @@ private final class MapRegionBox {
 }
 
 struct MapPickerView: View {
+    @Environment(\.appStrings) private var strings
     private enum PostPlacesAction {
         case importGPX
         case importBackup
@@ -404,8 +405,8 @@ struct MapPickerView: View {
 
                     Text(
                         isRouteMode
-                            ? L10n.tr("route.search.placeholder")
-                            : L10n.tr("map.search.placeholder")
+                            ? strings.tr("route.search.placeholder")
+                            : strings.tr("map.search.placeholder")
                     )
                     .font(.subheadline)
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
@@ -432,7 +433,7 @@ struct MapPickerView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(L10n.tr("manual.title"))
+            .accessibilityLabel(strings.tr("manual.title"))
         }
         .padding(.leading, 14)
         .padding(.trailing, 6)
@@ -462,29 +463,29 @@ struct MapPickerView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(L10n.tr("settings.title"))
+            .accessibilityLabel(strings.tr("settings.title"))
 
             Rectangle()
                 .fill(iRelocTheme.outlineVariant.opacity(0.35))
                 .frame(height: 0.7)
 
             Menu {
-                Section(L10n.tr("map.menu.source")) {
+                Section(strings.tr("map.menu.source")) {
                     ForEach(MapSource.allCases) { source in
                         Button {
                             viewModel.mapSource = source
                         } label: {
-                            Label(source.shortTitle, systemImage: viewModel.mapSource == source ? "checkmark" : "globe")
+                            Label(source.shortTitle(in: strings), systemImage: viewModel.mapSource == source ? "checkmark" : "globe")
                         }
                     }
                 }
                 if viewModel.mapSource == .appleNative {
-                    Section(L10n.tr("map.menu.style")) {
+                    Section(strings.tr("map.menu.style")) {
                         ForEach(MapDisplayStyle.allCases) { style in
                             Button {
                                 viewModel.mapStyle = style
                             } label: {
-                                Label(style.title, systemImage: viewModel.mapStyle == style ? "checkmark" : "map")
+                                Label(style.title(in: strings), systemImage: viewModel.mapStyle == style ? "checkmark" : "map")
                             }
                         }
                     }
@@ -498,7 +499,7 @@ struct MapPickerView: View {
             }
             .buttonStyle(.plain)
             .tint(iRelocTheme.onSurface)
-            .accessibilityLabel(L10n.tr("map.menu.source"))
+            .accessibilityLabel(strings.tr("map.menu.source"))
 
             Rectangle()
                 .fill(iRelocTheme.outlineVariant.opacity(0.35))
@@ -533,8 +534,8 @@ struct MapPickerView: View {
             .buttonStyle(.plain)
             .disabled(pendingFlyToRealLocation && !viewModel.snapshot.isRunning)
             .accessibilityLabel(viewModel.snapshot.isRunning
-                ? L10n.tr(viewModel.isRouteSessionActive || viewModel.isJoystickSessionActive ? "map.pin.simulated" : "map.pin.active")
-                : L10n.tr("tab.location"))
+                ? strings.tr(viewModel.isRouteSessionActive || viewModel.isJoystickSessionActive ? "map.pin.simulated" : "map.pin.active")
+                : strings.tr("tab.location"))
         }
         .frame(width: 40)
         .background {
@@ -559,12 +560,12 @@ struct MapPickerView: View {
                 .foregroundStyle(.white)
                 .frame(width: 28, height: 28)
                 .background(hasDrawn ? iRelocTheme.routeGreen : iRelocTheme.cobaltBlue, in: Circle())
-            Text(hasDrawn ? L10n.tr("route.freehand.continue_banner") : L10n.tr("route.freehand.banner"))
+            Text(hasDrawn ? strings.tr("route.freehand.continue_banner") : strings.tr("route.freehand.banner"))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(iRelocTheme.onSurface)
                 .lineLimit(2)
             Spacer(minLength: 4)
-            Button(hasDrawn ? L10n.tr("route.freehand.done") : L10n.tr("route.freehand.stop_draw")) {
+            Button(hasDrawn ? strings.tr("route.freehand.done") : strings.tr("route.freehand.stop_draw")) {
                 iRelocTheme.hapticLight()
                 viewModel.cancelFreehandDrawing()
             }
@@ -612,11 +613,11 @@ struct MapPickerView: View {
             .frame(width: 34, height: 34)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(L10n.tr("map.interrupted.title"))
+                Text(strings.tr("map.interrupted.title"))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(iRelocTheme.onSurface)
                     .lineLimit(1)
-                Text(L10n.format("map.interrupted.subtitle", record.placeName))
+                Text(strings.format("map.interrupted.subtitle", record.placeName))
                     .font(.caption)
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
                     .lineLimit(1)
@@ -634,7 +635,7 @@ struct MapPickerView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "play.fill")
                             .font(.system(size: 9.5, weight: .bold))
-                        Text(L10n.tr("common.restore"))
+                        Text(strings.tr("common.restore"))
                             .font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(iRelocTheme.amber)
@@ -664,7 +665,7 @@ struct MapPickerView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(L10n.tr("common.close"))
+                .accessibilityLabel(strings.tr("common.close"))
             }
         }
         .padding(.leading, 12)

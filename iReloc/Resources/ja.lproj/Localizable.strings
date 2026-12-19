@@ -627,3 +627,4 @@
 "map.fixed.sustained_deviation.detail" = "目標から離れた位置を%d回連続で受信（%@）。状態確認または更新を行ってください。";
 "map.fixed.suspected_snapback.detail" = "目標から%d回連続で離れています。最新の測位は目標から %@ で、開始前の端末位置に近い状態です。";
 "map.fixed.service_fault.detail" = "アクセサリ接続、権限、またはシステム購読が中断されています。";
+"storage.unreadable.message" = "保存済みのお気に入りまたはルートの一部を読み込めませんでした。元のデータはこのデバイスに残り、上書きされません。バックアップファイルから復元できます。";

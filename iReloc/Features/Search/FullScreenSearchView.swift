@@ -16,12 +16,12 @@ enum SearchHistoryFilter: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .all: return L10n.tr("logs.category.all")
-        case .fixed: return L10n.tr("search.history.filter.fixed")
-        case .route: return L10n.tr("mode.route")
-        case .joystick: return L10n.tr("mode.joystick")
+        case .all: return strings.tr("logs.category.all")
+        case .fixed: return strings.tr("search.history.filter.fixed")
+        case .route: return strings.tr("mode.route")
+        case .joystick: return strings.tr("mode.joystick")
         }
     }
 }
@@ -30,6 +30,7 @@ enum SearchHistoryFilter: String, CaseIterable, Identifiable {
 // MARK: - Full-Screen Animated Search View
 
 struct FullScreenSearchView: View {
+    @Environment(\.appStrings) private var strings
     @ObservedObject var viewModel: iRelocViewModel
     let target: SearchSelectionTarget
     let searchRegion: MKCoordinateRegion
@@ -156,22 +157,23 @@ struct FullScreenSearchView: View {
                     query: trimmedQuery,
                     scope: searchScope,
                     appleRegion: searchRegion,
-                    wgsRegion: wgsSearchRegion
+                    wgsRegion: wgsSearchRegion,
+                    language: strings.language
                 )
             }
         }
         .alert(
-            L10n.tr("places.routes.switch_confirm.title"),
+            strings.tr("places.routes.switch_confirm.title"),
             isPresented: Binding(
                 get: { pendingStopAndLoadRoute != nil },
                 set: { if !$0 { pendingStopAndLoadRoute = nil } }
             ),
             presenting: pendingStopAndLoadRoute
         ) { route in
-            Button(L10n.tr("common.cancel"), role: .cancel) {
+            Button(strings.tr("common.cancel"), role: .cancel) {
                 pendingStopAndLoadRoute = nil
             }
-            Button(L10n.tr("places.routes.switch_confirm.action"), role: .destructive) {
+            Button(strings.tr("places.routes.switch_confirm.action"), role: .destructive) {
                 pendingStopAndLoadRoute = nil
                 viewModel.stopAndRestore()
                 viewModel.controlMode = .route
@@ -182,7 +184,7 @@ struct FullScreenSearchView: View {
                 onDismiss()
             }
         } message: { route in
-            Text(L10n.format("places.routes.switch_confirm.message", route.name))
+            Text(strings.format("places.routes.switch_confirm.message", route.name))
         }
     }
 
@@ -196,7 +198,7 @@ struct FullScreenSearchView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(iRelocTheme.primary)
 
-                    TextField(L10n.tr("search.placeholder.full"), text: $searchText)
+                    TextField(strings.tr("search.placeholder.full"), text: $searchText)
                     .font(.subheadline)
                     .foregroundStyle(iRelocTheme.onSurface)
                     .textInputAutocapitalization(.never)
@@ -222,7 +224,7 @@ struct FullScreenSearchView: View {
                                 .frame(width: 24, height: 24)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(L10n.tr("common.clear"))
+                        .accessibilityLabel(strings.tr("common.clear"))
                     }
 
                     Button {
@@ -230,7 +232,7 @@ struct FullScreenSearchView: View {
                         isSearchFocused = false
                         onDismiss()
                     } label: {
-                        Text(L10n.tr("common.cancel"))
+                        Text(strings.tr("common.cancel"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(iRelocTheme.primary)
                             .padding(.horizontal, 12)
@@ -280,7 +282,7 @@ struct FullScreenSearchView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: scope == .global ? "globe" : "location.circle")
                                     .font(.caption2.weight(.semibold))
-                                Text(scope.localizedTitle)
+                                Text(scope.localizedTitle(in: strings))
                                     .font(.caption.weight(.semibold))
                             }
                             .foregroundStyle(selected ? .white : iRelocTheme.onSurfaceVariant)
@@ -310,7 +312,7 @@ struct FullScreenSearchView: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(iRelocTheme.primary)
                                 Text(
-                                    L10n.format(
+                                    strings.format(
                                         "search.target.replace_node",
                                         index + 1,
                                         currentName ?? ""
@@ -329,7 +331,7 @@ struct FullScreenSearchView: View {
                                 Image(systemName: "plus.circle.fill")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(iRelocTheme.primary)
-                                Text(L10n.tr("search.target.add_node"))
+                                Text(strings.tr("search.target.add_node"))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(iRelocTheme.primary)
                                 Spacer()
@@ -369,12 +371,12 @@ struct FullScreenSearchView: View {
             // Section 1: Recent Searches
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(L10n.tr("search.section.recent_queries"))
+                    Text(strings.tr("search.section.recent_queries"))
                         .font(.headline.weight(.semibold))
                         .foregroundStyle(iRelocTheme.onSurface)
                     Spacer()
                     if !viewModel.recentSearchQueries.isEmpty {
-                        Button(L10n.tr("common.clear")) {
+                        Button(strings.tr("common.clear")) {
                             iRelocTheme.hapticLight()
                             withAnimation(.easeInOut(duration: 0.18)) {
                                 viewModel.clearSearchQueries()
@@ -387,7 +389,7 @@ struct FullScreenSearchView: View {
                 }
 
                 if viewModel.recentSearchQueries.isEmpty {
-                    Text(L10n.tr("search.recent_queries.empty"))
+                    Text(strings.tr("search.recent_queries.empty"))
                         .font(.subheadline)
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -426,7 +428,7 @@ struct FullScreenSearchView: View {
             // Section 2: Favorites
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text(L10n.tr("places.tab.favorites_short"))
+                    Text(strings.tr("places.tab.favorites_short"))
                         .font(.headline.weight(.semibold))
                         .foregroundStyle(iRelocTheme.onSurface)
 
@@ -449,7 +451,7 @@ struct FullScreenSearchView: View {
                             HStack(spacing: 5) {
                                 Image(systemName: "slider.horizontal.3")
                                     .font(.caption.weight(.semibold))
-                                Text(L10n.tr("search.action.manage_favorites"))
+                                Text(strings.tr("search.action.manage_favorites"))
                                     .font(.caption.weight(.medium))
                             }
                             .foregroundStyle(iRelocTheme.primary)
@@ -465,7 +467,7 @@ struct FullScreenSearchView: View {
                 }
 
                 if viewModel.favorites.isEmpty && (isWaypointSelectionMode || viewModel.savedRoutes.isEmpty) {
-                    Text(L10n.tr("places.favorites.empty"))
+                    Text(strings.tr("places.favorites.empty"))
                         .font(.subheadline)
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         .padding(.vertical, 6)
@@ -535,12 +537,12 @@ struct FullScreenSearchView: View {
             // Section 3: Recent Simulation History
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(L10n.tr("search.section.simulation_history"))
+                    Text(strings.tr("search.section.simulation_history"))
                         .font(.headline.weight(.semibold))
                         .foregroundStyle(iRelocTheme.onSurface)
                     Spacer()
                     if !viewModel.recents.isEmpty {
-                        Button(L10n.tr("common.clear")) {
+                        Button(strings.tr("common.clear")) {
                             iRelocTheme.hapticLight()
                             withAnimation(.easeInOut(duration: 0.18)) {
                                 viewModel.clearRecents()
@@ -561,7 +563,7 @@ struct FullScreenSearchView: View {
                                 historyFilter = filter
                             }
                         } label: {
-                            Text(filter.title)
+                            Text(filter.title(in: strings))
                                 .font(.caption.weight(.medium))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 5)
@@ -582,7 +584,7 @@ struct FullScreenSearchView: View {
                 }
 
                 if filteredRecents.isEmpty {
-                    Text(L10n.tr("places.recents.empty"))
+                    Text(strings.tr("places.recents.empty"))
                         .font(.subheadline)
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -611,11 +613,11 @@ struct FullScreenSearchView: View {
         let badgeInfo: (icon: String, tint: Color, label: String) = {
             switch recent.kind {
             case .fixed:
-                return ("location.fill", iRelocTheme.primary, L10n.tr("search.history.filter.fixed"))
+                return ("location.fill", iRelocTheme.primary, strings.tr("search.history.filter.fixed"))
             case .route:
-                return ("point.topleft.down.curvedto.point.bottomright.up", iRelocTheme.tertiary, L10n.tr("mode.route"))
+                return ("point.topleft.down.curvedto.point.bottomright.up", iRelocTheme.tertiary, strings.tr("mode.route"))
             case .joystick:
-                return ("gamecontroller.fill", iRelocTheme.primary, L10n.tr("mode.joystick"))
+                return ("gamecontroller.fill", iRelocTheme.primary, strings.tr("mode.joystick"))
             }
         }()
 
@@ -681,7 +683,7 @@ struct FullScreenSearchView: View {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "mappin.and.ellipse", color: iRelocTheme.primary, size: 32)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.tr("search.direct_coord.title"))
+                            Text(strings.tr("search.direct_coord.title"))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(iRelocTheme.onSurface)
                             Text(CoordinateTransform.formatHemisphere(latitude: coord.lat, longitude: coord.lon, decimals: 5))
@@ -715,10 +717,10 @@ struct FullScreenSearchView: View {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "link.circle.fill", color: iRelocTheme.tertiary, size: 32)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.tr("search.map_link.title"))
+                            Text(strings.tr("search.map_link.title"))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(iRelocTheme.onSurface)
-                            Text(isResolvingMapLink ? L10n.tr("search.map_link.resolving") : (linkURL.host ?? linkURL.absoluteString))
+                            Text(isResolvingMapLink ? strings.tr("search.map_link.resolving") : (linkURL.host ?? linkURL.absoluteString))
                                 .font(.caption)
                                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                                 .lineLimit(1)
@@ -764,7 +766,7 @@ struct FullScreenSearchView: View {
                             tint: result.isOSMResult ? iRelocTheme.tertiary : iRelocTheme.primary,
                             title: result.name,
                             subtitle: result.address,
-                            badgeText: result.isOSMResult ? L10n.tr("search.source.global") : nil
+                            badgeText: result.isOSMResult ? strings.tr("search.source.global") : nil
                         ) {
                             viewModel.recordSearchQuery(trimmedQuery)
                             applyPlaceResultSelection(result)
@@ -785,7 +787,7 @@ struct FullScreenSearchView: View {
                             tint: suggestion.isOSMResult ? iRelocTheme.tertiary : iRelocTheme.primary,
                             title: suggestion.title,
                             subtitle: suggestion.subtitle,
-                            badgeText: suggestion.isOSMResult ? L10n.tr("search.source.global") : nil
+                            badgeText: suggestion.isOSMResult ? strings.tr("search.source.global") : nil
                         ) {
                             viewModel.recordSearchQuery(trimmedQuery)
                             selectSuggestion(suggestion)
@@ -807,7 +809,7 @@ struct FullScreenSearchView: View {
             } else if isSearching {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text(L10n.tr("search.loading"))
+                    Text(strings.tr("search.loading"))
                         .font(.subheadline)
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                     Spacer()
@@ -881,8 +883,8 @@ struct FullScreenSearchView: View {
                 .frame(height: 0.5)
             iRelocLiquidGlassButton(
                 title: viewModel.isCurrentInspectedFavorite
-                    ? L10n.tr("search.action.favorited_current")
-                    : L10n.tr("search.action.favorite_current"),
+                    ? strings.tr("search.action.favorited_current")
+                    : strings.tr("search.action.favorite_current"),
                 systemImage: viewModel.isCurrentInspectedFavorite ? "star.fill" : "plus.circle"
             ) {
                 viewModel.toggleFavoriteForInspected()
@@ -1061,7 +1063,8 @@ struct FullScreenSearchView: View {
             query: trimmed,
             scope: searchScope,
             appleRegion: searchRegion,
-            wgsRegion: wgsSearchRegion
+            wgsRegion: wgsSearchRegion,
+            language: strings.language
         )
     }
 
@@ -1099,7 +1102,7 @@ struct FullScreenSearchView: View {
                 guard activeSearch === search, searchGeneration == gen else { return }
                 activeSearch = nil
                 let items = response?.mapItems ?? []
-                let mapped = items.enumerated().map { Self.makePlaceSearchResult(from: $1, index: $0) }
+                let mapped = items.enumerated().map { Self.makePlaceSearchResult(from: $1, index: $0, strings: strings) }
                 if let first = mapped.first, mapped.count == 1 || !completion.subtitle.isEmpty {
                     isSearching = false
                     applyPlaceResultSelection(first)
@@ -1170,7 +1173,8 @@ struct FullScreenSearchView: View {
                 scope: scope,
                 appleRegion: appleRegion,
                 wgsRegion: wgsRegion,
-                limit: 12
+                limit: 12,
+                language: strings.language
             )
             guard !Task.isCancelled, searchGeneration == gen else { return }
             if !results.isEmpty {
@@ -1221,7 +1225,7 @@ struct FullScreenSearchView: View {
                     fallbackError: nil
                 )
             case .none:
-                searchStatusMessage = L10n.tr("search.map_link.error")
+                searchStatusMessage = strings.tr("search.map_link.error")
             }
         }
     }
@@ -1241,14 +1245,14 @@ struct FullScreenSearchView: View {
         if let mkError = error as? MKError {
             switch mkError.code {
             case .placemarkNotFound:
-                return L10n.tr("map.search.error.not_found")
+                return strings.tr("map.search.error.not_found")
             case .loadingThrottled:
-                return L10n.tr("map.search.error.throttled")
+                return strings.tr("map.search.error.throttled")
             default:
-                return L10n.tr("map.search.error.network")
+                return strings.tr("map.search.error.network")
             }
         }
-        return error != nil ? L10n.tr("map.search.error.network") : L10n.tr("map.search.error.not_found")
+        return error != nil ? strings.tr("map.search.error.network") : strings.tr("map.search.error.not_found")
     }
 
     static func parseCoordinateInput(_ input: String) -> (lat: Double, lon: Double, alt: Double?)? {
@@ -1293,9 +1297,9 @@ struct FullScreenSearchView: View {
         return String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
     }
 
-    static func makePlaceSearchResult(from item: MKMapItem, index: Int) -> PlaceSearchResult {
+    static func makePlaceSearchResult(from item: MKMapItem, index: Int, strings: L10n.Resources) -> PlaceSearchResult {
         let coord = item.placemark.coordinate
-        let title = item.name ?? L10n.tr("map.unknown_place")
+        let title = item.name ?? strings.tr("map.unknown_place")
         return PlaceSearchResult(
             id: "mk-\(index)-\(title)-\(coord.latitude)-\(coord.longitude)",
             name: title,

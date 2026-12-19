@@ -9,16 +9,17 @@ private enum RouteTypeFilter: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .all: return L10n.tr("logs.category.all")
-        case .planned: return L10n.tr("route.creation.road")
-        case .freehand: return L10n.tr("route.creation.freehand")
+        case .all: return strings.tr("logs.category.all")
+        case .planned: return strings.tr("route.creation.road")
+        case .freehand: return strings.tr("route.creation.freehand")
         }
     }
 }
 
 struct PlacesSheet: View {
+    @Environment(\.appStrings) private var strings
     @ObservedObject var viewModel: iRelocViewModel
     let onSelect: (CLLocationCoordinate2D) -> Void
     let onImportGPX: () -> Void
@@ -75,14 +76,14 @@ struct PlacesSheet: View {
             return imported
         }
         if viewModel.isCurrentRouteFreehand {
-            return "\(L10n.tr("route.creation.freehand")) \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))"
+            return "\(strings.tr("route.creation.freehand")) \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))"
         }
         if let first = viewModel.routeWaypoints.first?.name,
            let last = viewModel.routeWaypoints.last?.name,
            first != last {
             return "\(first) → \(last)"
         }
-        return "\(viewModel.routePreset.title) \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))"
+        return "\(viewModel.routePreset.title(in: strings)) \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters))"
     }
 
     var body: some View {
@@ -127,15 +128,15 @@ struct PlacesSheet: View {
                 selectedGroupFilter = nil
             }
         }
-        .alert(L10n.tr("places.rename.title"), isPresented: Binding(
+        .alert(strings.tr("places.rename.title"), isPresented: Binding(
             get: { renamingRoute != nil },
             set: { if !$0 { renamingRoute = nil } }
         )) {
-            TextField(L10n.tr("places.rename.placeholder"), text: $renameText)
-            Button(L10n.tr("common.cancel"), role: .cancel) {
+            TextField(strings.tr("places.rename.placeholder"), text: $renameText)
+            Button(strings.tr("common.cancel"), role: .cancel) {
                 renamingRoute = nil
             }
-            Button(L10n.tr("common.save")) {
+            Button(strings.tr("common.save")) {
                 if let route = renamingRoute {
                     viewModel.renameSavedRoute(id: route.id, newName: renameText)
                 }
@@ -143,42 +144,42 @@ struct PlacesSheet: View {
             }
         }
         .alert(
-            L10n.tr("places.routes.switch_confirm.title"),
+            strings.tr("places.routes.switch_confirm.title"),
             isPresented: Binding(
                 get: { pendingStopAndLoadRoute != nil },
                 set: { if !$0 { pendingStopAndLoadRoute = nil } }
             ),
             presenting: pendingStopAndLoadRoute
         ) { route in
-            Button(L10n.tr("common.cancel"), role: .cancel) {
+            Button(strings.tr("common.cancel"), role: .cancel) {
                 pendingStopAndLoadRoute = nil
             }
-            Button(L10n.tr("places.routes.switch_confirm.action"), role: .destructive) {
+            Button(strings.tr("places.routes.switch_confirm.action"), role: .destructive) {
                 pendingStopAndLoadRoute = nil
                 viewModel.stopAndRestore()
                 loadRouteImmediately(route)
             }
         } message: { route in
-            Text(L10n.format("places.routes.switch_confirm.message", route.name))
+            Text(strings.format("places.routes.switch_confirm.message", route.name))
         }
     }
 
     // MARK: - Sticky Header
 
     private var stickyHeader: some View {
-        iRelocModalHeader(title: L10n.tr("places.title"), onDismiss: { dismiss() }) {
+        iRelocModalHeader(title: strings.tr("places.title"), onDismiss: { dismiss() }) {
             Menu {
                 Button {
                     dismiss()
                     onExportBackup()
                 } label: {
-                    Label(L10n.tr("backup.action.export"), systemImage: "square.and.arrow.up")
+                    Label(strings.tr("backup.action.export"), systemImage: "square.and.arrow.up")
                 }
                 Button {
                     dismiss()
                     onImportBackup()
                 } label: {
-                    Label(L10n.tr("backup.action.import"), systemImage: "square.and.arrow.down")
+                    Label(strings.tr("backup.action.import"), systemImage: "square.and.arrow.down")
                 }
                 if !viewModel.isRouteSessionActive {
                     Divider()
@@ -186,7 +187,7 @@ struct PlacesSheet: View {
                         dismiss()
                         onImportGPX()
                     } label: {
-                        Label(L10n.tr("gpx.action.import"), systemImage: "map")
+                        Label(strings.tr("gpx.action.import"), systemImage: "map")
                     }
                 }
             } label: {
@@ -207,12 +208,12 @@ struct PlacesSheet: View {
             }
             .buttonStyle(.plain)
             .tint(iRelocTheme.onSurface)
-            .accessibilityLabel(L10n.tr("common.actions"))
+            .accessibilityLabel(strings.tr("common.actions"))
         } bottomContent: {
             // Segmented Tabs: Pins vs Routes
             HStack(spacing: 4) {
-                tabButton(index: 0, title: L10n.tr("places.tab.points_only"), systemImage: "mappin.and.ellipse")
-                tabButton(index: 1, title: L10n.tr("places.tab.routes_only"), systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                tabButton(index: 0, title: strings.tr("places.tab.points_only"), systemImage: "mappin.and.ellipse")
+                tabButton(index: 1, title: strings.tr("places.tab.routes_only"), systemImage: "point.topleft.down.curvedto.point.bottomright.up")
             }
             .padding(4)
             .background(iRelocTheme.cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -258,7 +259,7 @@ struct PlacesSheet: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         groupFilterPill(
-                            title: L10n.tr("places.group.all"),
+                            title: strings.tr("places.group.all"),
                             dotColor: nil,
                             value: nil
                         )
@@ -272,7 +273,7 @@ struct PlacesSheet: View {
                         let ungroupedCount = viewModel.favorites.filter { ($0.group ?? "").isEmpty }.count
                         if ungroupedCount > 0 {
                             groupFilterPill(
-                                title: L10n.tr("places.group.ungrouped"),
+                                title: strings.tr("places.group.ungrouped"),
                                 dotColor: iRelocTheme.onSurfaceVariant,
                                 value: ""
                             )
@@ -280,7 +281,7 @@ struct PlacesSheet: View {
                     }
                 }
 
-                Text(L10n.format("places.count.items", favs.count))
+                Text(strings.format("places.count.items", favs.count))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
                     .fixedSize()
@@ -293,12 +294,12 @@ struct PlacesSheet: View {
 
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(L10n.tr("places.favorites.header"))
+                Text(strings.tr("places.favorites.header"))
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(iRelocTheme.onSurface)
                 Spacer()
                 if groups.isEmpty {
-                    Text(L10n.format("places.count.items", favs.count))
+                    Text(strings.format("places.count.items", favs.count))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 }
@@ -307,7 +308,7 @@ struct PlacesSheet: View {
             if favs.isEmpty {
                 emptyStateCard(
                     icon: "star",
-                    title: L10n.tr("places.favorites.empty")
+                    title: strings.tr("places.favorites.empty")
                 )
             } else {
                 LazyVStack(spacing: 0) {
@@ -369,7 +370,7 @@ struct PlacesSheet: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(editingFavorite != nil ? L10n.tr("places.edit.title") : L10n.tr("places.action.add_favorite"))
+                Text(editingFavorite != nil ? strings.tr("places.edit.title") : strings.tr("places.action.add_favorite"))
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(iRelocTheme.onSurface)
                 Spacer()
@@ -392,7 +393,7 @@ struct PlacesSheet: View {
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
                     .environment(\.layoutDirection, .leftToRight)
 
-                TextField(L10n.tr("places.name.placeholder"), text: $newFavoriteName)
+                TextField(strings.tr("places.name.placeholder"), text: $newFavoriteName)
                     .font(.subheadline)
                     .focused($isFavoriteNameFocused)
                     .submitLabel(.done)
@@ -409,7 +410,7 @@ struct PlacesSheet: View {
 
             HStack {
                 Spacer()
-                Button(L10n.tr("common.cancel")) {
+                Button(strings.tr("common.cancel")) {
                     closeInlineFavoriteEditor()
                 }
                 .font(.caption.weight(.medium))
@@ -420,7 +421,7 @@ struct PlacesSheet: View {
                 .overlay(Capsule().strokeBorder(iRelocTheme.outlineVariant.opacity(0.60), lineWidth: 0.8))
                 .buttonStyle(.plain)
 
-                Button(L10n.tr("common.save")) {
+                Button(strings.tr("common.save")) {
                     saveInlineFavorite(trimmedName: trimmedName)
                 }
                 .font(.caption.weight(.semibold))
@@ -570,7 +571,7 @@ struct PlacesSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(L10n.tr("places.action.edit"))
+                .accessibilityLabel(strings.tr("places.action.edit"))
 
                 Button {
                     iRelocTheme.hapticLight()
@@ -589,30 +590,30 @@ struct PlacesSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(L10n.tr("common.delete"))
+                .accessibilityLabel(strings.tr("common.delete"))
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .contextMenu {
             Button { selectFavorite(fav) } label: {
-                Label(L10n.tr("places.action.locate"), systemImage: "location.fill")
+                Label(strings.tr("places.action.locate"), systemImage: "location.fill")
             }
             Button {
                 beginInlineEditFavorite(fav, scrollProxy: scrollProxy)
             } label: {
-                Label(L10n.tr("places.action.edit"), systemImage: "pencil")
+                Label(strings.tr("places.action.edit"), systemImage: "pencil")
             }
             Button {
                 copyCoordinates(id: fav.id, name: fav.name, lat: fav.latitude, lon: fav.longitude, alt: fav.altitude)
             } label: {
-                Label(L10n.tr("places.action.copy_coords"), systemImage: "doc.on.doc")
+                Label(strings.tr("places.action.copy_coords"), systemImage: "doc.on.doc")
             }
             Button {
                 dismiss()
                 onExportFavoriteGPX(fav)
             } label: {
-                Label(L10n.tr("gpx.action.export"), systemImage: "square.and.arrow.up")
+                Label(strings.tr("gpx.action.export"), systemImage: "square.and.arrow.up")
             }
             Divider()
             Button(role: .destructive) {
@@ -621,7 +622,7 @@ struct PlacesSheet: View {
                 }
                 viewModel.deleteFavorite(id: fav.id)
             } label: {
-                Label(L10n.tr("common.delete"), systemImage: "trash")
+                Label(strings.tr("common.delete"), systemImage: "trash")
             }
         }
     }
@@ -636,10 +637,10 @@ struct PlacesSheet: View {
                 SettingsIconBadge(systemName: "square.and.arrow.down", color: iRelocTheme.primary, size: 40)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.tr("gpx.action.import"))
+                    Text(strings.tr("gpx.action.import"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(iRelocTheme.onSurface)
-                    Text(L10n.tr("places.gpx.import_subtitle"))
+                    Text(strings.tr("places.gpx.import_subtitle"))
                         .font(.caption)
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         .lineLimit(1)
@@ -655,7 +656,7 @@ struct PlacesSheet: View {
                     HStack(spacing: 4) {
                         Image(systemName: "plus")
                             .font(.caption.weight(.bold))
-                        Text(L10n.tr("places.gpx.select_file"))
+                        Text(strings.tr("places.gpx.select_file"))
                             .font(.caption.weight(.medium))
                     }
                     .foregroundStyle(iRelocTheme.primary)
@@ -691,7 +692,7 @@ struct PlacesSheet: View {
                                 routeFilter = filter
                             }
                         } label: {
-                            Text(filter.title)
+                            Text(filter.title(in: strings))
                                 .font(.caption.weight(.medium))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
@@ -712,7 +713,7 @@ struct PlacesSheet: View {
                 }
             }
 
-            Text(L10n.format("places.count.items", routes.count))
+            Text(strings.format("places.count.items", routes.count))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 .fixedSize()
@@ -720,7 +721,7 @@ struct PlacesSheet: View {
 
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(L10n.tr("places.routes.header"))
+                Text(strings.tr("places.routes.header"))
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(iRelocTheme.onSurface)
                 Spacer()
@@ -729,7 +730,7 @@ struct PlacesSheet: View {
             if routes.isEmpty {
                 emptyStateCard(
                     icon: "point.topleft.down.curvedto.point.bottomright.up",
-                    title: L10n.tr("places.routes.empty")
+                    title: strings.tr("places.routes.empty")
                 )
             } else {
                 LazyVStack(spacing: 0) {
@@ -758,11 +759,11 @@ struct PlacesSheet: View {
                 )
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.tr("places.routes.save_current"))
+                    Text(strings.tr("places.routes.save_current"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(iRelocTheme.onSurface)
                         .lineLimit(1)
-                    Text("\(viewModel.routePreset.title) · \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters)) · \(viewModel.routeLoopMode.title)")
+                    Text("\(viewModel.routePreset.title(in: strings)) · \(RouteGeometry.formatDistance(viewModel.plannedRouteDistanceMeters)) · \(viewModel.routeLoopMode.title(in: strings))")
                         .font(.caption)
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         .lineLimit(1)
@@ -783,7 +784,7 @@ struct PlacesSheet: View {
                         }
                     }
                 } label: {
-                    Text(isQuickSaveRouteExpanded ? L10n.tr("common.cancel") : L10n.tr("common.save"))
+                    Text(isQuickSaveRouteExpanded ? strings.tr("common.cancel") : strings.tr("common.save"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(iRelocTheme.primary)
                         .padding(.horizontal, 12)
@@ -796,7 +797,7 @@ struct PlacesSheet: View {
 
             if isQuickSaveRouteExpanded {
                 HStack(spacing: 8) {
-                    TextField(L10n.tr("route.save.placeholder"), text: $newRouteName)
+                    TextField(strings.tr("route.save.placeholder"), text: $newRouteName)
                         .font(.subheadline)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
@@ -804,7 +805,7 @@ struct PlacesSheet: View {
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(iRelocTheme.outlineVariant.opacity(0.60), lineWidth: 0.8))
 
                     let trimmed = newRouteName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    Button(L10n.tr("common.save")) {
+                    Button(strings.tr("common.save")) {
                         viewModel.saveCurrentRoute(name: trimmed)
                         newRouteName = ""
                         withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
@@ -844,7 +845,7 @@ struct PlacesSheet: View {
                         .foregroundStyle(iRelocTheme.onSurface)
                         .lineLimit(1)
 
-                    Text(route.isFreehand ? L10n.tr("route.creation.freehand") : L10n.tr("route.creation.road"))
+                    Text(route.isFreehand ? strings.tr("route.creation.freehand") : strings.tr("route.creation.road"))
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(typeTint)
                         .padding(.horizontal, 6)
@@ -853,7 +854,7 @@ struct PlacesSheet: View {
                         .lineLimit(1)
                 }
 
-                Text("\(RouteGeometry.formatDistance(route.totalDistanceMeters)) · \(routeSpeedOrPaceText(route)) · \(route.loopMode.title)")
+                Text("\(RouteGeometry.formatDistance(route.totalDistanceMeters)) · \(routeSpeedOrPaceText(route)) · \(route.loopMode.title(in: strings))")
                     .font(.caption.monospaced().monospacedDigit())
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
                     .lineLimit(1)
@@ -875,7 +876,7 @@ struct PlacesSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(L10n.tr("places.action.load_route"))
+                .accessibilityLabel(strings.tr("places.action.load_route"))
 
                 Button {
                     iRelocTheme.hapticLight()
@@ -891,7 +892,7 @@ struct PlacesSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(L10n.tr("common.delete"))
+                .accessibilityLabel(strings.tr("common.delete"))
             }
         }
         .padding(.horizontal, 16)
@@ -902,25 +903,25 @@ struct PlacesSheet: View {
         }
         .contextMenu {
             Button { loadRoute(route) } label: {
-                Label(L10n.tr("places.action.load_route"), systemImage: "play.circle")
+                Label(strings.tr("places.action.load_route"), systemImage: "play.circle")
             }
             Button {
                 dismiss()
                 onExportGPX(route)
             } label: {
-                Label(L10n.tr("gpx.action.export"), systemImage: "square.and.arrow.up")
+                Label(strings.tr("gpx.action.export"), systemImage: "square.and.arrow.up")
             }
             Button {
                 renameText = route.name
                 renamingRoute = route
             } label: {
-                Label(L10n.tr("common.rename"), systemImage: "pencil")
+                Label(strings.tr("common.rename"), systemImage: "pencil")
             }
             Divider()
             Button(role: .destructive) {
                 viewModel.deleteSavedRoute(id: route.id)
             } label: {
-                Label(L10n.tr("common.delete"), systemImage: "trash")
+                Label(strings.tr("common.delete"), systemImage: "trash")
             }
         }
     }
@@ -935,7 +936,7 @@ struct PlacesSheet: View {
 
             if tab == 0 {
                 iRelocLiquidGlassButton(
-                    title: L10n.tr("places.action.add_favorite"),
+                    title: strings.tr("places.action.add_favorite"),
                     systemImage: "plus.circle"
                 ) {
                     beginInlineAddFavorite(scrollProxy: scrollProxy)
@@ -945,7 +946,7 @@ struct PlacesSheet: View {
                 .padding(.bottom, 16)
             } else {
                 iRelocLiquidGlassButton(
-                    title: L10n.tr("gpx.action.import"),
+                    title: strings.tr("gpx.action.import"),
                     systemImage: "square.and.arrow.down",
                     disabled: viewModel.isRouteSessionActive
                 ) {

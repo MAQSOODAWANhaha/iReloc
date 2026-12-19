@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct ConfigurationView: View {
+    @Environment(\.appStrings) private var strings
     @ObservedObject var viewModel: iRelocViewModel
     @StateObject private var updateChecker = AppUpdateChecker()
     @Environment(\.openURL) private var openURL
@@ -18,16 +19,16 @@ struct ConfigurationView: View {
 
     private var durationLabel: String {
         switch Int(viewModel.durationSeconds.rounded()) {
-        case 0: return L10n.tr("settings.duration.continuous")
-        case 60: return L10n.format("settings.duration.seconds", 60)
-        case 180: return L10n.format("settings.duration.seconds", 180)
-        case 600: return L10n.format("settings.duration.seconds", 600)
-        case 1800: return L10n.format("settings.duration.seconds", 1800)
-        case 3600: return L10n.format("settings.duration.hours", 1)
-        case 7200: return L10n.format("settings.duration.hours", 2)
-        case 14400: return L10n.format("settings.duration.hours", 4)
-        case 28800: return L10n.format("settings.duration.hours", 8)
-        default: return L10n.format("settings.duration.seconds", Int(viewModel.durationSeconds.rounded()))
+        case 0: return strings.tr("settings.duration.continuous")
+        case 60: return strings.format("settings.duration.seconds", 60)
+        case 180: return strings.format("settings.duration.seconds", 180)
+        case 600: return strings.format("settings.duration.seconds", 600)
+        case 1800: return strings.format("settings.duration.seconds", 1800)
+        case 3600: return strings.format("settings.duration.hours", 1)
+        case 7200: return strings.format("settings.duration.hours", 2)
+        case 14400: return strings.format("settings.duration.hours", 4)
+        case 28800: return strings.format("settings.duration.hours", 8)
+        default: return strings.format("settings.duration.seconds", Int(viewModel.durationSeconds.rounded()))
         }
     }
 
@@ -69,11 +70,11 @@ struct ConfigurationView: View {
         }
         .alert(updateAlertTitle, isPresented: $showUpdateAlert) {
             if showOpenReleasesInAlert {
-                Button(L10n.tr("settings.update.open_releases")) {
+                Button(strings.tr("settings.update.open_releases")) {
                     openURL(AppUpdateChecker.githubReleasesPageURL)
                 }
             }
-            Button(L10n.tr("common.ok"), role: .cancel) {}
+            Button(strings.tr("common.ok"), role: .cancel) {}
         } message: {
             Text(updateAlertMessage)
         }
@@ -82,19 +83,19 @@ struct ConfigurationView: View {
     // MARK: - Sticky Header
 
     private var stickyHeader: some View {
-        iRelocModalHeader(title: L10n.tr("settings.title"), onDismiss: { dismiss() })
+        iRelocModalHeader(title: strings.tr("settings.title"), onDismiss: { dismiss() })
     }
 
     // MARK: - Section 1: Location Options
 
     private var locationSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionTitle(L10n.tr("settings.section.location"))
+            sectionTitle(strings.tr("settings.section.location"))
 
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     SettingsIconBadge(systemName: "timer", color: iRelocTheme.primary)
-                    Text(L10n.format("settings.nmea_interval", viewModel.intervalSeconds))
+                    Text(strings.format("settings.nmea_interval", viewModel.intervalSeconds))
                         .font(.subheadline)
                         .foregroundStyle(iRelocTheme.onSurface)
                         .monospacedDigit()
@@ -113,7 +114,7 @@ struct ConfigurationView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(viewModel.intervalSeconds <= 1.0)
-                        .accessibilityLabel(L10n.tr("accessibility.decrease_interval"))
+                        .accessibilityLabel(strings.tr("accessibility.decrease_interval"))
 
                         Rectangle()
                             .fill(iRelocTheme.outlineVariant.opacity(0.50))
@@ -132,7 +133,7 @@ struct ConfigurationView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(viewModel.intervalSeconds >= 10.0)
-                        .accessibilityLabel(L10n.tr("accessibility.increase_interval"))
+                        .accessibilityLabel(strings.tr("accessibility.increase_interval"))
                     }
                     .background(iRelocTheme.surfaceLowest, in: Capsule())
                     .overlay(Capsule().strokeBorder(iRelocTheme.outlineVariant.opacity(0.60), lineWidth: 0.8))
@@ -144,20 +145,20 @@ struct ConfigurationView: View {
 
                 HStack(spacing: 12) {
                     SettingsIconBadge(systemName: "hourglass", color: iRelocTheme.primary)
-                    Text(L10n.tr("settings.duration"))
+                    Text(strings.tr("settings.duration"))
                         .font(.subheadline)
                         .foregroundStyle(iRelocTheme.onSurface)
                     Spacer(minLength: 4)
                     Menu {
-                        Button(L10n.tr("settings.duration.continuous")) { viewModel.durationSeconds = 0.0 }
-                        Button(L10n.format("settings.duration.seconds", 60)) { viewModel.durationSeconds = 60.0 }
-                        Button(L10n.format("settings.duration.seconds", 180)) { viewModel.durationSeconds = 180.0 }
-                        Button(L10n.format("settings.duration.seconds", 600)) { viewModel.durationSeconds = 600.0 }
-                        Button(L10n.format("settings.duration.seconds", 1800)) { viewModel.durationSeconds = 1800.0 }
-                        Button(L10n.format("settings.duration.hours", 1)) { viewModel.durationSeconds = 3600.0 }
-                        Button(L10n.format("settings.duration.hours", 2)) { viewModel.durationSeconds = 7200.0 }
-                        Button(L10n.format("settings.duration.hours", 4)) { viewModel.durationSeconds = 14400.0 }
-                        Button(L10n.format("settings.duration.hours", 8)) { viewModel.durationSeconds = 28800.0 }
+                        Button(strings.tr("settings.duration.continuous")) { viewModel.durationSeconds = 0.0 }
+                        Button(strings.format("settings.duration.seconds", 60)) { viewModel.durationSeconds = 60.0 }
+                        Button(strings.format("settings.duration.seconds", 180)) { viewModel.durationSeconds = 180.0 }
+                        Button(strings.format("settings.duration.seconds", 600)) { viewModel.durationSeconds = 600.0 }
+                        Button(strings.format("settings.duration.seconds", 1800)) { viewModel.durationSeconds = 1800.0 }
+                        Button(strings.format("settings.duration.hours", 1)) { viewModel.durationSeconds = 3600.0 }
+                        Button(strings.format("settings.duration.hours", 2)) { viewModel.durationSeconds = 7200.0 }
+                        Button(strings.format("settings.duration.hours", 4)) { viewModel.durationSeconds = 14400.0 }
+                        Button(strings.format("settings.duration.hours", 8)) { viewModel.durationSeconds = 28800.0 }
                     } label: {
                         menuPickerLabel(durationLabel)
                     }
@@ -170,7 +171,7 @@ struct ConfigurationView: View {
                 Toggle(isOn: $viewModel.gcj02CorrectionEnabled) {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "globe.asia.australia.fill", color: iRelocTheme.tertiary)
-                        Text(L10n.tr("settings.gcj02"))
+                        Text(strings.tr("settings.gcj02"))
                             .font(.subheadline)
                             .foregroundStyle(iRelocTheme.onSurface)
                     }
@@ -184,7 +185,7 @@ struct ConfigurationView: View {
                 Toggle(isOn: $viewModel.microJitterEnabled) {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "dot.radiowaves.left.and.right", color: iRelocTheme.primary)
-                        Text(L10n.tr("settings.micro_jitter"))
+                        Text(strings.tr("settings.micro_jitter"))
                             .font(.subheadline)
                             .foregroundStyle(iRelocTheme.onSurface)
                     }
@@ -199,15 +200,15 @@ struct ConfigurationView: View {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "iphone.gen3", color: iRelocTheme.primary)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.tr("settings.dynamic_island.title"))
+                            Text(strings.tr("settings.dynamic_island.title"))
                                 .font(.subheadline)
                                 .foregroundStyle(iRelocTheme.onSurface)
                             Text(
                                 viewModel.backgroundLocationIndicatorEnabled
-                                    ? L10n.tr("settings.dynamic_island.on_hint")
+                                    ? strings.tr("settings.dynamic_island.on_hint")
                                     : (viewModel.isAlwaysLocationAuthorized
-                                        ? L10n.tr("settings.dynamic_island.off_ready")
-                                        : L10n.tr("settings.dynamic_island.off_need_always"))
+                                        ? strings.tr("settings.dynamic_island.off_ready")
+                                        : strings.tr("settings.dynamic_island.off_need_always"))
                             )
                             .font(.caption)
                             .foregroundStyle(
@@ -226,7 +227,7 @@ struct ConfigurationView: View {
 
                 HStack(spacing: 12) {
                     SettingsIconBadge(systemName: "clock.arrow.circlepath", color: iRelocTheme.primary)
-                    Text(L10n.tr("settings.refresh_countdown.title"))
+                    Text(strings.tr("settings.refresh_countdown.title"))
                         .font(.subheadline)
                         .foregroundStyle(iRelocTheme.onSurface)
                     Spacer(minLength: 4)
@@ -235,11 +236,11 @@ struct ConfigurationView: View {
                             Button {
                                 viewModel.refreshCountdownPreset = preset
                             } label: {
-                                Label(preset.title, systemImage: viewModel.refreshCountdownPreset == preset ? "checkmark" : "")
+                                Label(preset.title(in: strings), systemImage: viewModel.refreshCountdownPreset == preset ? "checkmark" : "")
                             }
                         }
                     } label: {
-                        menuPickerLabel(viewModel.refreshCountdownPreset.title)
+                        menuPickerLabel(viewModel.refreshCountdownPreset.title(in: strings))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -254,10 +255,10 @@ struct ConfigurationView: View {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "shield.lefthalf.filled", color: iRelocTheme.tertiary)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.tr("settings.proxy_rules.title"))
+                            Text(strings.tr("settings.proxy_rules.title"))
                                 .font(.subheadline)
                                 .foregroundStyle(iRelocTheme.onSurface)
-                            Text(L10n.tr("settings.proxy_rules.subtitle"))
+                            Text(strings.tr("settings.proxy_rules.subtitle"))
                                 .font(.caption)
                                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                                 .lineLimit(1)
@@ -281,20 +282,20 @@ struct ConfigurationView: View {
                         color: viewModel.isAlwaysLocationAuthorized ? iRelocTheme.tertiary : iRelocTheme.amberSolid
                     )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.tr("settings.background_mode.title"))
+                        Text(strings.tr("settings.background_mode.title"))
                             .font(.subheadline)
                             .foregroundStyle(iRelocTheme.onSurface)
                         Text(
                             viewModel.isAlwaysLocationAuthorized
-                                ? L10n.tr("settings.background_mode.always")
-                                : L10n.tr("settings.background_mode.upgrade_hint")
+                                ? strings.tr("settings.background_mode.always")
+                                : strings.tr("settings.background_mode.upgrade_hint")
                         )
                         .font(.caption)
                         .foregroundStyle(viewModel.isAlwaysLocationAuthorized ? iRelocTheme.onSurfaceVariant : iRelocTheme.amber)
                     }
                     Spacer(minLength: 4)
                     if !viewModel.isAlwaysLocationAuthorized {
-                        Button(L10n.tr("settings.background_mode.action")) {
+                        Button(strings.tr("settings.background_mode.action")) {
                             viewModel.openAppSettings()
                         }
                         .font(.caption.weight(.semibold))
@@ -307,7 +308,7 @@ struct ConfigurationView: View {
             }
             .background(iRelocTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-            sectionFooter(L10n.tr("settings.background_mode.footer"))
+            sectionFooter(strings.tr("settings.background_mode.footer"))
         }
     }
 
@@ -315,35 +316,35 @@ struct ConfigurationView: View {
 
     private var shortcutsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionTitle(L10n.tr("settings.section.shortcuts"))
+            sectionTitle(strings.tr("settings.section.shortcuts"))
 
             VStack(spacing: 0) {
                 shortcutInfoRow(
                     icon: "location.north.fill",
                     color: iRelocTheme.primary,
-                    title: L10n.tr("intent.start_favorite.title"),
-                    subtitle: L10n.tr("settings.shortcuts.start_summary")
+                    title: strings.tr("intent.start_favorite.title"),
+                    subtitle: strings.tr("settings.shortcuts.start_summary")
                 )
                 rowDivider
                 shortcutInfoRow(
                     icon: "point.topleft.down.curvedto.point.bottomright.up",
                     color: iRelocTheme.tertiary,
-                    title: L10n.tr("intent.start_route.title"),
-                    subtitle: L10n.tr("settings.shortcuts.route_summary")
+                    title: strings.tr("intent.start_route.title"),
+                    subtitle: strings.tr("settings.shortcuts.route_summary")
                 )
                 rowDivider
                 shortcutInfoRow(
                     icon: "number",
                     color: iRelocTheme.primary,
-                    title: L10n.tr("intent.start_coord.title"),
-                    subtitle: L10n.tr("settings.shortcuts.coord_summary")
+                    title: strings.tr("intent.start_coord.title"),
+                    subtitle: strings.tr("settings.shortcuts.coord_summary")
                 )
                 rowDivider
                 shortcutInfoRow(
                     icon: "stop.circle.fill",
                     color: iRelocTheme.error,
-                    title: L10n.tr("intent.stop.title"),
-                    subtitle: L10n.tr("settings.shortcuts.stop_summary")
+                    title: strings.tr("intent.stop.title"),
+                    subtitle: strings.tr("settings.shortcuts.stop_summary")
                 )
                 rowDivider
 
@@ -354,7 +355,7 @@ struct ConfigurationView: View {
                 } label: {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "square.stack.3d.up.fill", color: iRelocTheme.primary)
-                        Text(L10n.tr("settings.shortcuts.open_app"))
+                        Text(strings.tr("settings.shortcuts.open_app"))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(iRelocTheme.primary)
                         Spacer()
@@ -384,7 +385,7 @@ struct ConfigurationView: View {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "link", color: iRelocTheme.onSurfaceVariant)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(copiedPrefsURL ? L10n.tr("settings.shortcuts.copied") : L10n.tr("settings.shortcuts.copy_prefs_title"))
+                            Text(copiedPrefsURL ? strings.tr("settings.shortcuts.copied") : strings.tr("settings.shortcuts.copy_prefs_title"))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(copiedPrefsURL ? iRelocTheme.tertiary : iRelocTheme.primary)
                             Text("prefs:root=Privacy&path=LOCATION")
@@ -406,7 +407,7 @@ struct ConfigurationView: View {
             }
             .background(iRelocTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-            sectionFooter(L10n.tr("settings.shortcuts.footer"))
+            sectionFooter(strings.tr("settings.shortcuts.footer"))
         }
     }
 
@@ -414,12 +415,12 @@ struct ConfigurationView: View {
 
     private var appearanceSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionTitle(L10n.tr("settings.section.appearance"))
+            sectionTitle(strings.tr("settings.section.appearance"))
 
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     SettingsIconBadge(systemName: "globe", color: iRelocTheme.primary)
-                    Text(L10n.tr("settings.language"))
+                    Text(strings.tr("settings.language"))
                         .font(.subheadline)
                         .foregroundStyle(iRelocTheme.onSurface)
                     Spacer(minLength: 4)
@@ -428,11 +429,11 @@ struct ConfigurationView: View {
                             Button {
                                 viewModel.appLanguage = lang
                             } label: {
-                                Label(lang.title, systemImage: viewModel.appLanguage == lang ? "checkmark" : "")
+                                Label(lang.title(in: strings), systemImage: viewModel.appLanguage == lang ? "checkmark" : "")
                             }
                         }
                     } label: {
-                        menuPickerLabel(viewModel.appLanguage.title)
+                        menuPickerLabel(viewModel.appLanguage.title(in: strings))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -442,7 +443,7 @@ struct ConfigurationView: View {
 
                 HStack(spacing: 12) {
                     SettingsIconBadge(systemName: "circle.lefthalf.filled", color: iRelocTheme.primary)
-                    Text(L10n.tr("settings.appearance"))
+                    Text(strings.tr("settings.appearance"))
                         .font(.subheadline)
                         .foregroundStyle(iRelocTheme.onSurface)
                     Spacer(minLength: 4)
@@ -451,11 +452,11 @@ struct ConfigurationView: View {
                             Button {
                                 viewModel.appearanceMode = m
                             } label: {
-                                Label(m.title, systemImage: viewModel.appearanceMode == m ? "checkmark" : "")
+                                Label(m.title(in: strings), systemImage: viewModel.appearanceMode == m ? "checkmark" : "")
                             }
                         }
                     } label: {
-                        menuPickerLabel(viewModel.appearanceMode.title)
+                        menuPickerLabel(viewModel.appearanceMode.title(in: strings))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -465,7 +466,7 @@ struct ConfigurationView: View {
 
                 HStack(spacing: 12) {
                     SettingsIconBadge(systemName: "map", color: iRelocTheme.primary)
-                    Text(L10n.tr("settings.map_source"))
+                    Text(strings.tr("settings.map_source"))
                         .font(.subheadline)
                         .foregroundStyle(iRelocTheme.onSurface)
                     Spacer(minLength: 4)
@@ -474,11 +475,11 @@ struct ConfigurationView: View {
                             Button {
                                 viewModel.mapSource = src
                             } label: {
-                                Label(src.title, systemImage: viewModel.mapSource == src ? "checkmark" : "")
+                                Label(src.title(in: strings), systemImage: viewModel.mapSource == src ? "checkmark" : "")
                             }
                         }
                     } label: {
-                        menuPickerLabel(viewModel.mapSource.shortTitle)
+                        menuPickerLabel(viewModel.mapSource.shortTitle(in: strings))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -489,7 +490,7 @@ struct ConfigurationView: View {
 
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "square.3.layers.3d", color: iRelocTheme.primary)
-                        Text(L10n.tr("settings.apple_map_style"))
+                        Text(strings.tr("settings.apple_map_style"))
                             .font(.subheadline)
                             .foregroundStyle(iRelocTheme.onSurface)
                         Spacer(minLength: 4)
@@ -498,11 +499,11 @@ struct ConfigurationView: View {
                                 Button {
                                     viewModel.mapStyle = s
                                 } label: {
-                                    Label(s.title, systemImage: viewModel.mapStyle == s ? "checkmark" : "")
+                                    Label(s.title(in: strings), systemImage: viewModel.mapStyle == s ? "checkmark" : "")
                                 }
                             }
                         } label: {
-                            menuPickerLabel(viewModel.mapStyle.title)
+                            menuPickerLabel(viewModel.mapStyle.title(in: strings))
                         }
                     }
                     .padding(.horizontal, 16)
@@ -511,7 +512,7 @@ struct ConfigurationView: View {
             }
             .background(iRelocTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-            sectionFooter(L10n.tr("settings.appearance.footer"))
+            sectionFooter(strings.tr("settings.appearance.footer"))
         }
     }
 
@@ -519,7 +520,7 @@ struct ConfigurationView: View {
 
     private var backupSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionTitle(L10n.tr("settings.section.backup"))
+            sectionTitle(strings.tr("settings.section.backup"))
 
             VStack(spacing: 0) {
                 Button {
@@ -531,10 +532,10 @@ struct ConfigurationView: View {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "square.and.arrow.up", color: iRelocTheme.primary)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.tr("backup.action.export"))
+                            Text(strings.tr("backup.action.export"))
                                 .font(.subheadline)
                                 .foregroundStyle(iRelocTheme.onSurface)
-                            Text(L10n.format("backup.export.summary", viewModel.favorites.count, viewModel.savedRoutes.count))
+                            Text(strings.format("backup.export.summary", viewModel.favorites.count, viewModel.savedRoutes.count))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         }
@@ -564,10 +565,10 @@ struct ConfigurationView: View {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "square.and.arrow.down", color: iRelocTheme.tertiary)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.tr("backup.action.import_any"))
+                            Text(strings.tr("backup.action.import_any"))
                                 .font(.subheadline)
                                 .foregroundStyle(iRelocTheme.onSurface)
-                            Text(L10n.tr("backup.import.subtitle"))
+                            Text(strings.tr("backup.import.subtitle"))
                                 .font(.caption)
                                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                                 .lineLimit(1)
@@ -585,7 +586,7 @@ struct ConfigurationView: View {
             }
             .background(iRelocTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-            sectionFooter(L10n.tr("settings.backup.footer"))
+            sectionFooter(strings.tr("settings.backup.footer"))
         }
     }
 
@@ -595,7 +596,7 @@ struct ConfigurationView: View {
         let websiteURL = RLIntegrityGuard.officialWebsiteURL()
         let websiteDisplay = RLIntegrityGuard.officialWebsiteDisplay()
         return VStack(alignment: .leading, spacing: 8) {
-            sectionTitle(L10n.tr("settings.section.about"))
+            sectionTitle(strings.tr("settings.section.about"))
 
             VStack(spacing: 0) {
                 Button {
@@ -606,7 +607,7 @@ struct ConfigurationView: View {
                 } label: {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "globe", color: iRelocTheme.primary)
-                        Text(L10n.tr("settings.website.title"))
+                        Text(strings.tr("settings.website.title"))
                             .font(.subheadline)
                             .foregroundStyle(iRelocTheme.onSurface)
                         Spacer(minLength: 4)
@@ -631,23 +632,23 @@ struct ConfigurationView: View {
                     guard !updateChecker.isChecking else { return }
                     iRelocTheme.hapticLight()
                     Task {
-                        let result = await updateChecker.checkNow()
+                        let result = await updateChecker.checkNow(strings: strings)
                         switch result {
                         case .updateAvailable(let release):
                             iRelocTheme.hapticSuccess()
                             presentedRelease = release
                         case .upToDate:
-                            updateAlertTitle = L10n.tr("settings.update.up_to_date_title")
-                            updateAlertMessage = L10n.format("settings.update.up_to_date_message", AppUpdateChecker.currentAppVersion)
+                            updateAlertTitle = strings.tr("settings.update.up_to_date_title")
+                            updateAlertMessage = strings.format("settings.update.up_to_date_message", AppUpdateChecker.currentAppVersion)
                             showOpenReleasesInAlert = false
                             showUpdateAlert = true
                         case .noRelease:
-                            updateAlertTitle = L10n.tr("settings.update.error_title")
-                            updateAlertMessage = L10n.tr("settings.update.no_release")
+                            updateAlertTitle = strings.tr("settings.update.error_title")
+                            updateAlertMessage = strings.tr("settings.update.no_release")
                             showOpenReleasesInAlert = true
                             showUpdateAlert = true
                         case .failed(let message):
-                            updateAlertTitle = L10n.tr("settings.update.error_title")
+                            updateAlertTitle = strings.tr("settings.update.error_title")
                             updateAlertMessage = message
                             showOpenReleasesInAlert = true
                             showUpdateAlert = true
@@ -656,7 +657,7 @@ struct ConfigurationView: View {
                 } label: {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "arrow.triangle.2.circlepath", color: iRelocTheme.tertiary)
-                        Text(L10n.tr("settings.update.title"))
+                        Text(strings.tr("settings.update.title"))
                             .font(.subheadline)
                             .foregroundStyle(iRelocTheme.onSurface)
                         Spacer(minLength: 4)
@@ -664,7 +665,7 @@ struct ConfigurationView: View {
                             HStack(spacing: 6) {
                                 ProgressView()
                                     .controlSize(.small)
-                                Text(L10n.tr("settings.update.checking"))
+                                Text(strings.tr("settings.update.checking"))
                                     .font(.caption)
                                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
                             }
