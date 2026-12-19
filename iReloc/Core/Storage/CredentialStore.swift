@@ -1,8 +1,16 @@
 import Foundation
 import os
 
+/// Preferred name for the app's general persistence layer (preferences, locations, saved routes,
+/// and recovery state). Retained as an alias to `CredentialStore` for source compatibility.
 public typealias AppDataStore = CredentialStore
 
+/// App persistence store backing `UserDefaults` preferences, favorites/recents/search history,
+/// interrupted-session and cached real-location records, coalesced async `saved_routes.json`
+/// writes, and read-only access to the embedded `RLMFiSigner`.
+///
+/// Despite the legacy type name, no user credentials or raw MFi keys are stored in `UserDefaults`;
+/// embedded signing material is loaded strictly through `loadBundledMFiSigner()`.
 public final class CredentialStore {
     private static let logger = Logger(subsystem: "com.ireloc.ios", category: "storage")
     private let defaults: UserDefaults
