@@ -35,6 +35,7 @@
 - **全球多源搜索与地图分享链接解析**：新增「全球 / 附近」双作用域与四路并发搜索（Apple `MKLocalSearch` + `CLGeocoder` + Komoot `Photon` + OpenStreetMap `Nominatim`），支持中英混合地址与裸街道地址规范化（如 `85 Westcombe Ave`、`307 Towne Avenue South`）及去门牌街道兜底；支持直接粘贴 Google Maps / `maps.app.goo.gl`、Apple Maps、OpenStreetMap、高德、百度或 `geo:` 分享链接自动解析落点。
 - **手动检查更新** 仅在「设置」中主动检查 GitHub Releases，启动时不会检查或强制更新。
 - **分层重构与自动化测试** 涵盖重组 `iReloc` 分层目录，拆分高频 SwiftUI 状态（`AppChromeState`、`ProtocolLogStore`）与后台 GPX/备份解析（含 XXE 防护），新增 `iRelocTests` 单元测试套件。GitHub Actions 可在没有 Apple 签名证书的情况下验证构建并生成未签名 IPA。
+- **2026-12-18 · v1.0.1**　固定定位用五个主状态说明最近的系统实测结果，把连接、等待第二点等进度单独展示。为区分回调静默和实际偏离，新增[状态流程图与日志示例](docs/location-status.md)。
 
 ---
 
@@ -62,7 +63,7 @@
 | **轨迹模拟** | 支持 **贴路规划**（多途经点沿路规划、长按拖动途经点微调）、**手绘轨迹**（单指描画操场跑道/公园环线，靠近起点自动平滑闭合）与 **GPX 导入/导出**（GPX 1.0/1.1），支持 **中段起跑**（拖动起跑进度条从路线任意位置出发）；内置步行/跑步/骑行/驾车 4 档预设、实时调速与 **配速（min/km）显示**、拟真配速波动与转弯减速、可选 **模拟红绿灯/短暂停顿**；支持单次/折返/闭合循环及 **目标里程 / 目标圈数自动停止** |
 | **虚拟摇杆** | 独立 **360° 悬浮虚拟摇杆** 自由漫游模式，支持实时推杆转向、4 档快捷速度与自由调速，支持 **锁定航向自动巡航** |
 | **多源地图与纠偏** | 默认使用 **Apple 地图（MapKit 原生）** 并内置精确中国大陆多边形 GCJ-02 ↔ WGS-84 双向纠偏（港澳台与海外零偏移）；同时内置免 API Key 的 **全球街道图（Esri） / OpenStreetMap / 全球卫星图** 纯原生 WGS-84 瓦片地图；可选 ±0.6 m 自然微漂移与关闭灵动岛后台提示 |
-| **本机直连与刷新** | 断线后自动尝试重连。可选画中画刷新引导，支持自动 7 秒或 18 秒，也可选 7、15、30 秒。内置代理规则为可选配置 |
+| **本机直连与刷新** | 订阅中断时根据近期实测决定是否重连。可选画中画刷新引导，自动倒计时为 7 秒或 18 秒，也可选 7、15、30 秒。代理规则为可选配置 |
 | **后台定位** | 使用原生后台定位、事件驱动和单调时钟，检测更新中断并尝试恢复。持续运行会消耗电量 |
 | **快捷指令与自动化** | 提供原生 Apple 快捷指令：**开始虚拟定位**、**开始收藏路线**、**指定坐标定位**（支持 WGS-84/GCJ-02）与 **关闭虚拟定位**（均支持开关画中画浮窗）；同时支持 `ireloc://start`、`ireloc://route`、`ireloc://favorite`、`ireloc://stop` URL Scheme |
 | **数据与实测** | 收藏夹支持 **分组标签、关键词搜索与完整编辑（坐标/海拔/备注）**；支持收藏与路线 **JSON 整库备份/迁移与去重合并导入**；内置简中、繁中、英、日、韩、阿 6 语切换（含阿拉伯语 RTL 适配）；设置页支持按需 **手动检查 GitHub Releases 更新**（无强制更新）；内置 `CoreLocation` 实测面板与协议日志 |
@@ -98,12 +99,28 @@
 
 1. 打开 iReloc，在 **「定位」** 页通过地图选点、全球/附近地址搜索（支持中英混合与裸街道地址）、粘贴地图分享链接（如 Google Maps `maps.app.goo.gl` / Apple Maps / 高德 / 百度）或手动输入 WGS-84 坐标（自动匹配地形海拔，也支持手动修改），点击 **开始定位**。
 2. 点击地图左上角的状态栏，打开 **「定位实测与日志」**，查看最近回调的时间、坐标、来源和精度。
-3. **「外设定位已确认」** 表示 iReloc 最近收到符合要求的外设定位。其他应用的结果需单独验证。若提示复核，先查看原因，再决定是否重试或使用画中画刷新引导。
+3. 查看固定定位的主状态和下方说明。**定位已确认 ✓** 表示系统最近返回给 iReloc 的外设位置已满足目标要求。其他应用收到的位置需单独验证。
 4. 结束时点击 **「停止并恢复」**，等待本机返回新的定位结果。
 
 > 地图标记表示当前目标或模拟进度。握手和 ACK 反映通信情况。没有新的定位回调时，当前位置暂时未知。
 >
 > **[远距离防回弹代理规则](#远距离防回弹代理规则)** 为可选配置，无法保证定位持续稳定。
+
+### 固定定位状态怎么读
+
+先看**系统实测距目标多远、多久前更新**。已确认后，超过等待更新的时限仍没有新读数，应用会转入「定位待复核」。只有连续的新读数明确显示位置已离开目标范围，才会显示「已偏离目标」。
+
+| 主状态 | 看到后怎么做 |
+| --- | --- |
+| 等待确认 | 连接、等待订阅或显示「等待第二次定位 · 1/2」时，先等下一步。 |
+| 定位已确认 ✓ | 水平位置已达标。仅有垂直精度告警时无需刷新。 |
+| 定位待复核 | 查看样本时间、来源和误差。订阅中断后若仍有可信的匹配读数，会暂缓自动重启监听和重连。复核超时仍无结论时，可按提示重试或手动刷新。 |
+| 已偏离目标 | 核对连续偏离的读数。只有新的本机读数还持续接近启动前的有效参考点，才会提示疑似回弹。 |
+| 定位服务异常 | 检查定位权限和「精确位置」。权限正常时再检查订阅状态。 |
+
+点击「更新到此位置」后，新目标从头计数。关闭再开启「精确位置」也需要重新确认。点击「停止并恢复」后，应用会先结束会话，再单独验证本机位置。
+
+[查看状态流程图、单点与双点规则、订阅恢复及日志示例](docs/location-status.md)
 
 ---
 
@@ -226,9 +243,9 @@ xcodebuild build \
 - **正式打包与发版（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）**：同样使用 `CODE_SIGNING_ALLOWED=NO` 输出未签名 IPA，**无需 Apple `.p12` 签名证书**；仅需在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中配置以下两项 MFi-v3 凭据 Secret（支持单行 Base64）：
   - `MFI_CERTIFICATE_P7B_B64`：`certificate.p7b` 的 Base64 内容
   - `MFI_IDENTITY_PK8_B64`：`identity.pk8` 的 Base64 内容
-  - **含 MFi 的私有交付** 请在手动运行时填写 `draft_tag`（如 `v1.0.0`）。IPA 和 SHA-256 文件仅附在 Release 草稿中，供有写入权限的用户下载。已有标签保留原提交。若同名草稿或 Release 已存在，工作流会中止。
+  - **含 MFi 的私有交付** 请在手动运行时填写 `draft_tag`（如 `v1.0.1`）。IPA 和 SHA-256 文件仅附在 Release 草稿中，供有写入权限的用户下载。已有标签保留原提交。若同名草稿或 Release 已存在，工作流会中止。
   - **无凭据测试** 仅限手动选择分支、留空 `draft_tag` 并勾选 `allow_without_mfi`。即使已配置完整的 Secrets，也会跳过解码。只配置其中一项会导致构建失败。此测试包无法启动 MFi 定位。
-  - **公开仓库请注意** 分支上留空 `draft_tag` 会上传仓库读者可下载的 Actions 产物。推送 `v*` 标签会公开发布 Release。含 MFi 的 IPA 可被提取出私钥，切勿公开分享。
+  - **公开仓库** 推送 `v*` 标签会跳过 IPA 打包。请在测试通过的提交上单独发布版本说明和源码。手动构建时，留空 `draft_tag` 需勾选 `allow_without_mfi`，生成的 Actions 制品对仓库读者可见。含 MFi 的 IPA 只供授权人员使用，发布草稿前请先移除 IPA 和校验文件。
 
 ---
 
@@ -237,13 +254,13 @@ xcodebuild build \
 <details>
 <summary><strong>1. 开始定位或停止定位后，系统位置没有立刻切换 / 恢复？</strong></summary>
 
-启动后，iReloc 等待符合要求的外设定位。若尚未确认过目标，当前可能仍是本机位置。停止后，`real_location_recovery_started` 表示开始等待新的本机定位，`real_location_restored` 表示应用已收到符合条件的结果。缺少完成记录时，恢复情况待确认。
+启动后，系统可能仍返回本机位置。停止时，`session_stop_requested` 记录停止请求，`session_ended` 记录会话结束。`real_location_recovery_started` 表示开始验证本机位置，`real_location_restored` 表示已收到合格的本机新读数。若看到 `real_location_recovery_ended`，请查看 `recovery_result`。单独的 `location_stopped` 只表示订阅停止。
 </details>
 
 <details>
 <summary><strong>2. 为什么协议日志显示握手 / ACK 成功，但地图位置没有变化？</strong></summary>
 
-iAP2 握手与 ACK 反映本机外设通道的通信情况。点击地图左上角状态栏，查看 `CoreLocation` 最近返回的位置和 `isProducedByAccessory`。即使 ACK 持续增加，仍需核对样本时间和距目标的距离。
+握手和 ACK 反映通信进度。固定定位还需要系统回传合格位置。打开「定位实测与日志」，核对来源、时间、水平精度和距目标距离。若回调在排队期间收到了新的 ACK，`ack_count` 保留接收回调时的计数，`ack_count_at_processing` 记录处理时的计数。`has_ack` 表示处理时当前订阅是否已收到足够的有效 ACK。
 </details>
 
 <details>
@@ -264,7 +281,9 @@ iAP2 握手与 ACK 反映本机外设通道的通信情况。点击地图左上�
 
 画中画倒计时只用于引导操作。自动模式一般为 7 秒，判定为远距时为 18 秒，也可选 7、15、30 秒。同一引导失败后直接再次操作，倒计时可能延至至少 25 秒。重新打开引导会重置重试次数。
 
-倒计时结束后，查看权限、订阅和新回调。目标距离较远或未知时，需要连续两个符合条件的样本才能确认。`awaiting_stability` 表示仍在等待复核。没有固定的刷新周期。
+倒计时结束后仍要等系统新读数。首次确认时，若目标距上次已知本机位置超过 15 km，或距离未知，需要两个合格点。如果同一目标已确认过，只是短暂没有更新或发生软重连，通常一个合格点就能恢复确认。严格复核需要两个新点，近距离也一样。
+
+`awaiting_stability` 表示还在等第二点，`awaiting_dwell` 表示还在等稳定。即使两点相隔 15 秒，只要各自足够新，且第二点在配对期限内到达，仍可完成双点确认。看到 `1/2` 时先等下一次回传。
 </details>
 
 <details>
@@ -272,7 +291,7 @@ iAP2 握手与 ACK 反映本机外设通道的通信情况。点击地图左上�
 
 虚拟外设通道运行在应用进程内。iOS 可能暂停或终止后台应用。仅凭定位回调中断不能断定应用被系统终止。
 
-- 对照同一会话的前后台切换、授权变化、订阅和样本时间，记录当时的低电量模式和锁屏状态。按需检查定位权限及「精确位置」。
+- 按同一会话核对 `app_background` 和 `app_foreground`。比较后台时长、发送、ACK 和定位回调的次数及最长间隔。记录低电量模式与锁屏情况，并检查定位权限及「精确位置」。
 - NMEA 发送间隔和系统返回位置的间隔可能不同。轨迹与摇杆模式还会按运动状态调整发送节奏。自然微漂移会改变输出，省电效果需要实测。
 - 重新打开应用后，如有「恢复」入口，可尝试续接上次会话，并重新核对实测结果。
 </details>
@@ -280,22 +299,17 @@ iAP2 握手与 ACK 反映本机外设通道的通信情况。点击地图左上�
 <details>
 <summary><strong>7. 为什么提示需要复核？如何判断位置是否偏离目标？</strong></summary>
 
-按 `session_id` 和 `target_revision` 查找同一会话、同一目标的记录。在 `refresh_required` 前查阅最近的 `location_sample` 和状态变化，再核对提示后的第一条新样本。
+先按 `session_id` 和 `target_revision` 找到同一目标，再看 `window_revision` 是否改变。默认的「业务事件」保留确认变化、首次持续偏离、疑似回弹等关键记录。「诊断」可查样本和前后台变化。查找 `FFFA` 或 `acknowledged` 时请切到「全部」。搜索限当前分类，复制全部日志仍会导出所有保留的脱敏记录。
 
-- `callback_timeout` 表示未及时收到回调，当前位置未知。`fix_timeout` 表示有回调但没有新的可用样本，可查看 `ignored_*`。对照 `last_callback_s`、`last_accepted_s` 和 `last_match_s`，分别查看距上次回调、上次接纳样本和上次单条样本达标过了多久。
-- `low_accuracy` 表示水平精度不足。`location_quality_degraded` 是状态变化事件。位置几乎不动且垂直误差估计连续增大时，应用可能标记 `is_frozen=true` 并记录 `quality_degraded`。这是根据海拔不确定度和位移作出的推测。
-- `accessory_lock_lost` 表示应用撤销确认，`recovery_timeout` 表示未在复核期内重新确认。两者都不能单独证明已回到本机位置。要判断是否偏离，请先确认这个目标曾经达标，再看后续是否连续收到可靠且远离同一目标的新位置。
+- **还原当时的状态。** `display_state` 说明界面显示的具体原因。`state=degraded` 时可能看到 `confirmed=false` 和 `has_lock=true`，应用暂时保留内部锁，等待新位置。
+- **没有新读数。** `callback_timeout` 表示未及时收到回调。`fix_timeout` 表示有回调但缺少可用新点。结合 `ignored_*`、`last_callback_s`、`last_accepted_s` 和 `last_match_s` 核对。
+- **精度变化。** `low_accuracy` 指水平精度不足。固定定位下，`is_frozen=true` 或 `vertical_risk=true` 只提示垂直精度风险，水平匹配仍可确认。
+- **判断偏离。** 对已经确认的目标，比较 `distance_m` 和 `accuracy_m`，再看 `is_accessory`、`is_simulated` 和连续读数。`accessory_lock_lost`、`recovery_timeout` 或 `refresh_required` 单独出现都不能证明回弹。
+- **判断是否需要操作。** `location_observation_advisory` 建议继续观察。若收到 `refresh_required`，先查看随后是否已有新点达标。候选点到达时提示可暂缓，确认后旧提示会撤销。
 
-**核对样本本身**
+`network` 和 `network_at_processing` 分别记录接收与处理定位时观察到的网络路径。仅凭切网时间或 `other` 无法确认代理规则命中，也无法判定蜂窝网络导致偏离。
 
-- `is_accessory` 和 `is_simulated` 是系统报告的来源标志。缺失时相应来源信息未知。
-- `accuracy_m` 和 `vert_acc_m` 是水平和垂直误差估计值。`fix_age_s` 是从样本时间戳到应用处理该样本时经过的秒数。`distance_m` 是实测位置与当前目标的距离。
-- `target_range` 按目标与本机上次已知位置之间的距离分档。超过 **15 km** 时记为 `far`。这是 iReloc 的确认策略，不能据此推断 iOS 的筛查阈值。
-- `authorization_changed` 记录应用定位权限的变化。`location_batch_device_observed` 表示同批较早的样本里有新鲜的本机定位，末条未能体现。单凭这条摘要无法确认系统已切换来源。
-
-`network` 仅描述应用可用的网络路径。`other` 无法证明代理是否启用或某条规则是否命中。即使切网和定位变化同时发生，也无法据此确定具体网络服务或 iOS 内部原因。
-
-后续版本的日志可能还会显示 `position_status`、`quality_status`、`callback_status` 和 `initial_reason`。`awaiting_second_fix` 与 `since_confirmed_callback_s` 可帮助区分单次达标和已确认的回调。停止后还可查 `real_location_recovery_ended`。1.0.0 Build 10 不含这些字段和事件。
+[详细字段与示例](docs/location-status.md#怎样从日志还原一次变化)以当前源码为准。旧构建可能缺少部分字段，请结合 `session_started` 中的 `build` 判断。
 </details>
 
 <details>

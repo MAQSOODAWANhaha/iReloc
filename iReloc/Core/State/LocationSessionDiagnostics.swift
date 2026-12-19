@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 /// The path available to the app. This does not identify a Wi-Fi network or the user's radio settings.
-enum DiagnosticNetwork: String {
+enum DiagnosticNetwork: String, Sendable {
     case unknown, offline, wifi, cellular, wired, other
     case requiresConnection = "requires_connection"
     case wifiCellular = "wifi_cellular"
@@ -91,6 +91,7 @@ struct LocationSessionDiagnostics {
     private var stoppedAt: TimeInterval?
     private var lastSubscriptionGap: TimeInterval?
     private var lastSample: TimeInterval?
+    private var awaitingForegroundFixSince: TimeInterval?
     private var lastReason: LocationFixAssessment.Reason?
     private var lastAccessory: Bool?
     private var lastSimulated: Bool?
@@ -109,7 +110,7 @@ struct LocationSessionDiagnostics {
     private var lastVerticalRisk = false
     private var referenceExpiresAt: TimeInterval?
 
-    mutating func start(_ id: UUID, now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+    mutating func start(_ id: UUID, now: TimeInterval = LocationDiagnosticClock.now,
                         fixed: Bool = false, reference: LiveLocationTelemetry? = nil, at date: Date = Date()) {
         let currentNetwork = network
         self = Self()
@@ -179,9 +180,14 @@ struct LocationSessionDiagnostics {
         resetWindow(changingTarget: true)
     }
 
+    /// Keep the first evaluated fix after resuming, even during the minute heartbeat.
+    mutating func enteredForeground(at time: TimeInterval) {
+        awaitingForegroundFixSince = time
+    }
+
     mutating func resetWindow(discardReference: Bool = false,
                               changingTarget: Bool = false,
-                              now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+                              now: TimeInterval = LocationDiagnosticClock.now) {
         guard sessionID != nil else { return }
         // A reconnect to the same target can retain an unused restart, never
         // a past fix, elapsed outage or an outcome from the old subscription.
@@ -218,12 +224,15 @@ struct LocationSessionDiagnostics {
 
     // A subscription interruption can also be caused by reconnecting. It doesn't prove
     // that the system's Location Services switch was off.
-    mutating func subscriptionStopped(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    @discardableResult
+    mutating func subscriptionStopped(now: TimeInterval = LocationDiagnosticClock.now) -> Bool {
+        guard stoppedAt == nil else { return false }
         lastSubscriptionGap = nil
-        if stoppedAt == nil { stoppedAt = now }
+        stoppedAt = now
+        return true
     }
 
-    mutating func subscriptionResumed(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval? {
+    mutating func subscriptionResumed(now: TimeInterval = LocationDiagnosticClock.now) -> TimeInterval? {
         guard let stoppedAt else { return nil }
         self.stoppedAt = nil
         lastSample = nil
@@ -246,7 +255,7 @@ struct LocationSessionDiagnostics {
 
     mutating func recordIgnoredSample(
         _ reason: LocationObservationWindow.Rejection, delivery: LocationDelivery? = nil,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+        now: TimeInterval = LocationDiagnosticClock.now
     ) {
         guard sessionID != nil else { return }
         recordCallback(delivery, now: now)
@@ -273,7 +282,7 @@ struct LocationSessionDiagnostics {
         }
     }
 
-    func timeoutReason(silenceLimit: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> String {
+    func timeoutReason(silenceLimit: TimeInterval, now: TimeInterval = LocationDiagnosticClock.now) -> String {
         // A delayed recovery candidate can expire before its arrival gap reaches
         // the silence limit. Only callbacks after that match can explain the loss.
         let matchExpired = lastMatch.map { now - $0.processedAt + lastMatchAge >= silenceLimit } ?? false
@@ -285,7 +294,7 @@ struct LocationSessionDiagnostics {
         return "quality_timeout"
     }
 
-    func context(now: TimeInterval = ProcessInfo.processInfo.systemUptime, incomingBatch: Bool = false) -> [String: Any] {
+    func context(now: TimeInterval = LocationDiagnosticClock.now, incomingBatch: Bool = false) -> [String: Any] {
         var fields: [String: Any] = ["network": network.rawValue]
         guard sessionID != nil else { return fields }
         fields["elapsed_s"] = (max(0, now - startedAt) * 1000).rounded() / 1000
@@ -331,7 +340,7 @@ struct LocationSessionDiagnostics {
         foreground: Bool,
         currentSubscription: Bool,
         stallThreshold: TimeInterval = LocationConfirmationFilter.stallTimeout,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+        now: TimeInterval = LocationDiagnosticClock.now
     ) -> Bool {
         guard fixed, foreground, currentSubscription, case let .armed(since) = stallWatch,
               now - (lastAccepted?.processedAt ?? since) >= stallThreshold else { return false }
@@ -341,7 +350,7 @@ struct LocationSessionDiagnostics {
 
     mutating func expireStallRecovery(
         stallThreshold: TimeInterval = LocationConfirmationFilter.stallTimeout,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+        now: TimeInterval = LocationDiagnosticClock.now
     ) -> Bool {
         guard case let .requested(at) = stallWatch,
               now - at >= stallThreshold else { return false }
@@ -351,7 +360,7 @@ struct LocationSessionDiagnostics {
 
     mutating func clearHistory() { history = LocationSampleHistory() }
 
-    mutating func captureHistory(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [ProtocolEvent] {
+    mutating func captureHistory(now: TimeInterval = LocationDiagnosticClock.now) -> [ProtocolEvent] {
         guard let sessionID else { return [] }
         return history.capture(at: now, sessionID: sessionID)
     }
@@ -365,7 +374,7 @@ struct LocationSessionDiagnostics {
     /// An old or rejected reading can leave the last accepted sample expired
     /// while calls are still arriving. Recheck both boundaries without polling.
     func nextEvidenceExpiry(silenceLimit: TimeInterval,
-                            now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval? {
+                            now: TimeInterval = LocationDiagnosticClock.now) -> TimeInterval? {
         guard fixed, let lastCallback else { return nil }
         let silence = silenceLimit - (now - lastCallback)
         guard silence > 0 else { return nil }
@@ -384,7 +393,7 @@ struct LocationSessionDiagnostics {
         return "recent"
     }
 
-    func notice(silenceLimit: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+    func notice(silenceLimit: TimeInterval, now: TimeInterval = LocationDiagnosticClock.now,
                 decision: ConfirmationDecision? = nil) -> LocationNotice? {
         guard fixed else { return nil }
         if decision?.awaitingRecoveryDwell == true { return nil }
@@ -396,7 +405,7 @@ struct LocationSessionDiagnostics {
         }
     }
 
-    func evidenceFields(silenceLimit: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+    func evidenceFields(silenceLimit: TimeInterval, now: TimeInterval = LocationDiagnosticClock.now,
                         decision: ConfirmationDecision? = nil) -> [String: Any] {
         let status = callbackStatus(silenceLimit, now)
         let current = status == "recent"
@@ -442,12 +451,18 @@ struct LocationSessionDiagnostics {
             fields["last_fix_age_s"] = ((max(0, now - lastAccepted.processedAt) + fix.age) * 1000).rounded() / 1000
             if fix.distance.isFinite { fields["last_fix_distance_m"] = (fix.distance * 100).rounded() / 100 }
             if fix.horizontal.isFinite { fields["last_fix_accuracy_m"] = (fix.horizontal * 100).rounded() / 100 }
+            if fix.vertical.isFinite, fix.vertical >= 0 {
+                fields["last_fix_vert_acc_m"] = (fix.vertical * 100).rounded() / 100
+            }
             if current {
                 fields["movement_band"] = movement
                 if fixed {
                     fields["baseline_relation"] = evidence.baselineRelation
                     fields["device_streak"] = evidence.deviceStreak
                     fields["outside_streak"] = evidence.outsideStreak
+                    if evidence.farNonAccessoryStreak > 0 {
+                        fields["far_non_accessory_streak"] = evidence.farNonAccessoryStreak
+                    }
                 }
             }
         }
@@ -457,8 +472,18 @@ struct LocationSessionDiagnostics {
         return fields
     }
 
-    /// Unified 9-state user-facing status resolver for fixed targets.
-    func fixedDisplayState(
+    /// A fresh system reading can justify waiting for a subscription to return.
+    /// It never satisfies the subscription or ACK prerequisites for confirmation.
+    func matchingWhileUnsubscribed(silenceLimit: TimeInterval, now: TimeInterval) -> Bool {
+        guard fixed, hasHistoricalConfirmation, let fix = lastFix,
+              !fix.subscribed, fix.fresh, fix.accessory == true, fix.simulated == false,
+              !fix.lowAccuracy, fix.distance.isFinite, fix.distance >= 0, fix.distance < fix.tolerance else {
+            return false
+        }
+        return callbackStatus(silenceLimit, now) == "recent"
+    }
+
+    func fixedPresentation(
         decision: ConfirmationDecision,
         permissionBlocked: Bool,
         reducedAccuracy: Bool,
@@ -466,33 +491,52 @@ struct LocationSessionDiagnostics {
         subscribed: Bool,
         reconnecting: Bool,
         silenceLimit: TimeInterval,
-        subscriptionTimedOut: Bool = false,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime
-    ) -> FixedLocationDisplayState {
-        if permissionBlocked || reducedAccuracy || (!subscribed && subscriptionTimedOut) {
-            return .serviceFault
-        }
-        let waiting: FixedLocationDisplayState = (hasHistoricalConfirmation || decision.hasConfirmedTarget)
+        refreshRequested: Bool = false,
+        guideActive: Bool = false,
+        now: TimeInterval = LocationDiagnosticClock.now
+    ) -> FixedLocationPresentation {
+        typealias Presentation = FixedLocationPresentation
+        guard !permissionBlocked, !reducedAccuracy else { return Presentation(detail: .serviceFault) }
+        let waiting: FixedLocationDetail = hasHistoricalConfirmation || decision.hasConfirmedTarget
             ? .awaitingUpdate : .waitingInitialConfirmation
-        guard authenticated, subscribed, !reconnecting else { return waiting }
-        let status = callbackStatus(silenceLimit, now)
-        if decision.awaitingSecondFix || decision.awaitingRecoveryDwell { return waiting }
-        if status == "silent" || status == "waiting" { return waiting }
-        guard status == "recent" else { return .qualityInsufficient }
-        if evidence.notice == .nearBaseline { return .suspectedSnapback }
-        if evidence.position == "outside_target" { return .sustainedDeviation }
-        if evidence.notice == .checkingDeviation {
-            return .reviewingDeviation
+        if reconnecting { return Presentation(detail: waiting, progress: .reconnecting) }
+        guard authenticated else { return Presentation(detail: waiting, progress: .connecting) }
+
+        func result(_ detail: FixedLocationDetail, _ action: Presentation.Action,
+                    notice: LocationNotice? = nil) -> Presentation {
+            Presentation(detail: detail, notice: notice, action: guideActive ? .none : action)
         }
-        if decision.state == .confirmed {
-            return decision.verticalRiskActive ? .horizontalMatchVerticalRisk : .confirmed
+        guard subscribed else {
+            if matchingWhileUnsubscribed(silenceLimit: silenceLimit, now: now) {
+                return result(.awaitingUpdate, .optionalRecovery)
+            }
+            if refreshRequested { return result(.serviceFault, .recommendRecovery) }
+            return Presentation(detail: waiting, progress: .waitingSubscription)
         }
-        if let currentNotice = evidence.notice,
-           currentNotice == .lowAccuracy || currentNotice == .unknownSource
-            || currentNotice == .deviceSource || currentNotice == .unusable {
-            return .qualityInsufficient
+        if decision.awaitingRecoveryDwell { return Presentation(detail: waiting, progress: .awaitingDwell) }
+        if decision.awaitingSecondFix { return Presentation(detail: waiting, progress: .waitingForSecond) }
+
+        switch callbackStatus(silenceLimit, now) {
+        case "recent":
+            if evidence.notice == .nearBaseline { return result(.suspectedSnapback, .recommendRecovery) }
+            if evidence.position == "outside_target" { return result(.sustainedDeviation, .recommendRecovery) }
+            if evidence.notice == .checkingDeviation {
+                return result(.reviewingDeviation, refreshRequested ? .recommendRecovery : .none)
+            }
+            if decision.state == .confirmed {
+                return Presentation(detail: decision.verticalRiskActive ? .horizontalMatchVerticalRisk : .confirmed)
+            }
+            if let notice = evidence.notice, [.lowAccuracy, .unknownSource, .deviceSource, .unusable].contains(notice) {
+                return result(.qualityInsufficient, refreshRequested ? .recommendRecovery : .manualRefresh, notice: notice)
+            }
+        case "unusable":
+            return result(.qualityInsufficient, refreshRequested ? .recommendRecovery : .manualRefresh, notice: .unusable)
+        default: break
         }
-        return waiting
+        if waiting == .waitingInitialConfirmation {
+            return result(waiting, refreshRequested ? .recommendRecovery : .manualRefresh)
+        }
+        return result(waiting, refreshRequested ? .optionalRecovery : .none)
     }
 
     func measuredSummary(decision: ConfirmationDecision) -> FixedMeasuredSummary? {
@@ -534,6 +578,13 @@ struct LocationSessionDiagnostics {
         return next
     }
 
+    /// Compare before observe replaces the previous evidence. Unlinked readings
+    /// can require a new pair but cannot establish a deviation on the timeline.
+    func beginsDeviation(_ next: LocationEvidence?) -> Bool {
+        guard let next, next.position == "outside_target" else { return false }
+        return evidence.position != "outside_target" || (next.notice == .nearBaseline && evidence.notice != .nearBaseline)
+    }
+
     /// Source transitions are evidence even while the confirmation state stays unchanged.
     /// Limit fluctuating reasons to once per two seconds and healthy heartbeats to once per minute.
     mutating func observe(
@@ -542,8 +593,9 @@ struct LocationSessionDiagnostics {
         silenceLimit: TimeInterval = 10,
         location: LiveLocationTelemetry? = nil,
         delivery: LocationDelivery? = nil,
+        ackCountAtProcessing: Int? = nil,
         movementBand: String = "unknown",
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        now: TimeInterval = LocationDiagnosticClock.now,
         decision: ConfirmationDecision? = nil,
         positionEvidence: LocationEvidence? = nil
     ) -> [String: Any]? {
@@ -552,6 +604,11 @@ struct LocationSessionDiagnostics {
         let arrival = min(now, delivery?.receivedAt ?? now)
         let gap = lastCallback.map { max(0, arrival - $0) }
         let acceptedGap = lastAccepted.map { max(0, now - $0.processedAt) }
+        let previousFix = lastFix
+        let previousTiming = lastAccepted
+        let firstForegroundFix = delivery?.activity?.isBackground != true
+            && awaitingForegroundFixSince.map { arrival >= $0 } == true
+        if firstForegroundFix { awaitingForegroundFixSince = nil }
         let nextEvidence = positionEvidence ?? (fixed ? location.map {
             self.positionEvidence(fix, location: $0, delivery: delivery, now: now)
         } : nil)
@@ -567,6 +624,7 @@ struct LocationSessionDiagnostics {
         movement = movementBand
         let awaitingSecond = decision?.awaitingSecondFix ?? (!fixed && fix.reason == .matched && state != .confirmed)
         let previousPosition = evidence.position
+        let previouslySustained = evidence.sustainedDeviation
         let previousBaseline = evidence.baselineRelation
         let wasNearBaseline = evidence.notice == .nearBaseline
         if let nextEvidence {
@@ -595,11 +653,19 @@ struct LocationSessionDiagnostics {
         let interval: TimeInterval = history.isDetailed(at: now) ? 1 : (changed ? 2 : (fix.reason == .matched && !fix.lowAccuracy ? 60 : 15))
         let departure = previousPosition != evidence.position
             && (previousPosition == "outside_target" || evidence.position == "outside_target")
+        let repeatedUnlinkedDeparture = (!fix.subscribed || !fix.hasAcknowledgement)
+            && (evidence.farNonAccessoryStreak == 2 || (!previouslySustained && evidence.sustainedDeviation))
         let baselineChanged = previousBaseline != evidence.baselineRelation || wasNearBaseline != (evidence.notice == .nearBaseline)
-        let report = afterStallRequest != nil || sourceChanged || verticalRiskChanged || departure || baselineChanged || lastSample == nil
+        let report = firstForegroundFix || afterStallRequest != nil || sourceChanged || verticalRiskChanged
+            || departure || repeatedUnlinkedDeparture || baselineChanged || lastSample == nil
             || now - (lastSample ?? now) >= interval || (acceptedGap ?? 0) >= silenceLimit
         guard report || history.canBuffer(at: now) else { return nil }
         var fields = fix.fields
+        delivery?.addDiagnosticFields(to: &fields, includeTiming: true)
+        // has_ack is evaluated at processing time. Preserve the receipt count even for backfilled rows.
+        if let receipt = delivery?.activity, let ackCountAtProcessing, receipt.ackCount != ackCountAtProcessing {
+            fields["ack_count_at_processing"] = ackCountAtProcessing
+        }
         fields["reason"] = decision?.awaitingRecoveryDwell == true ? "awaiting_dwell"
             : (awaitingSecond ? "awaiting_stability" : fix.reason.rawValue)
         fields["confirmed"] = state == .confirmed
@@ -614,6 +680,17 @@ struct LocationSessionDiagnostics {
         }
         if let gap { fields["callback_gap_s"] = (gap * 1000).rounded() / 1000 }
         if let acceptedGap { fields["accepted_gap_s"] = (acceptedGap * 1000).rounded() / 1000 }
+        // The preceding accepted fix can be older than the ten-second history buffer.
+        if let previousFix, let previousTiming, previousFix.sourceLabel != fix.sourceLabel {
+            let arrivalGap = max(0, arrival - previousTiming.receivedAt)
+            fields["previous_fix_source"] = previousFix.sourceLabel
+            fields["source_change_gap_s"] = (arrivalGap * 1000).rounded() / 1000
+            for (key, value) in [("previous_fix_distance_m", previousFix.distance),
+                                 ("previous_fix_accuracy_m", previousFix.horizontal),
+                                 ("previous_fix_vert_acc_m", previousFix.vertical)] where value.isFinite && value >= 0 {
+                fields[key] = (value * 100).rounded() / 100
+            }
+        }
         if let afterStallRequest { fields["after_stall_request_s"] = (afterStallRequest * 1000).rounded() / 1000 }
         if !report {
             fields.merge(context(now: now)) { current, _ in current }
@@ -634,7 +711,7 @@ struct LocationSessionDiagnostics {
 /// Keep only suppressed samples. A transition flushes up to ten seconds of
 /// context into the existing log and enables a short, bounded 1 Hz follow-up.
 private struct LocationSampleHistory {
-    private var recent: [(time: TimeInterval, fields: [String: Any])] = []
+    private var recent: [(time: TimeInterval, timestamp: Date, fields: [String: Any])] = []
     private var started: TimeInterval?
     private var until: TimeInterval?
 
@@ -646,7 +723,8 @@ private struct LocationSampleHistory {
 
     mutating func buffer(_ fields: [String: Any], at time: TimeInterval) {
         if recent.count == 10 { recent.removeFirst() }
-        recent.append((time, fields))
+        // Keep the original log time. Uptime alone cannot reconstruct it across sleep.
+        recent.append((time, Date(), fields))
     }
 
     mutating func capture(at now: TimeInterval, sessionID: UUID) -> [ProtocolEvent] {
@@ -660,13 +738,13 @@ private struct LocationSampleHistory {
         let date = Date()
         return recent.compactMap { entry in
             let age = now - entry.time
-            guard age >= 0, age <= 10 else { return nil }
+            guard age >= 0, age <= 10, (0...10).contains(date.timeIntervalSince(entry.timestamp)) else { return nil }
             var fields = entry.fields
             fields["event"] = "location_sample"
             fields["backfilled"] = true
             guard JSONSerialization.isValidJSONObject(fields),
                   let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) else { return nil }
-            var event = ProtocolEvent(timestamp: date.addingTimeInterval(-age), name: "location_sample",
+            var event = ProtocolEvent(timestamp: entry.timestamp, name: "location_sample",
                                       detail: String(decoding: data, as: UTF8.self))
             event.sessionID = sessionID
             return event

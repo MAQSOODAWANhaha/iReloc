@@ -409,6 +409,32 @@ final class ProtocolLogExportTests: XCTestCase {
     }
 
     @MainActor
+    func testBusinessTimelineKeepsAllSamplesInRedactedExport() async throws {
+        let store = ProtocolLogStore()
+        let important = ["session_started", "target_changed", "accessory_location_confirmed",
+                         "location_quality_degraded", "location_update_silent", "accessory_lock_lost",
+                         "refresh_required", "manual_retry", "session_stop_requested", "session_ended",
+                         "real_location_recovery_started", "real_location_restored"]
+        let details = ["location_sample", "keepalive_location_nudged", "message", "location_link_acknowledged"]
+        for name in important + details {
+            store.append(ProtocolEvent(name: name, detail: #"{"lat":1,"lon":2,"text":"PRIVATE"}"#))
+        }
+        var transition = ProtocolEvent(name: "location_sample", detail: #"{"display_state":"sustained_deviation"}"#)
+        transition.isDeviationTransition = true
+        store.append(transition)
+        let visible = store.events.filter { ProtocolLogStore.isBusinessEvent($0) }
+        XCTAssertEqual(visible.map(\.name), important + ["location_sample"])
+        XCTAssertEqual(visible.last?.id, transition.id)
+        XCTAssertTrue(ProtocolLogStore.diagnosticEventNames.isSuperset(of: ProtocolLogStore.businessEventNames))
+        let exported = store.export()
+        XCTAssertEqual(exported.split(separator: "\n").count, important.count + details.count + 1)
+        XCTAssertEqual(exported.components(separatedBy: "sustained_deviation").count, 2)
+        XCTAssertTrue(exported.contains("location_link_acknowledged"))
+        XCTAssertFalse(exported.contains("PRIVATE"))
+        XCTAssertFalse(exported.contains("\"lat\""))
+    }
+
+    @MainActor
     func testDualChannelLogStoreRetainsDiagnosticsAcrossTransportStorms() async {
         let store = ProtocolLogStore()
         for i in 0..<20 {
@@ -547,6 +573,62 @@ final class ProtocolLogExportTests: XCTestCase {
         XCTAssertEqual(result[0]["forced_restart"] as? Bool, false)
         XCTAssertEqual(result[1]["listener_active"] as? Bool, true)
         for row in result.suffix(2) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
+    }
+
+    func testProcessingPathOnlyAllowsKnownNetworksOnLocationSamplesAndBatches() throws {
+        let result = try rows([
+            ProtocolEvent(name: "location_sample", detail: #"{"network":"wifi","network_at_processing":"cellular"}"#),
+            ProtocolEvent(name: "location_batch_source_changed", detail: #"{"network_at_processing":"wifi_cellular"}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"network_at_processing":"PRIVATE"}"#),
+            ProtocolEvent(name: "message", detail: #"{"network_at_processing":"wifi"}"#)
+        ])
+        XCTAssertEqual(result[0]["network"] as? String, "wifi")
+        XCTAssertEqual(result[0]["network_at_processing"] as? String, "cellular")
+        XCTAssertEqual(result[1]["network_at_processing"] as? String, "wifi_cellular")
+        for row in result.suffix(2) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
+    }
+
+    func testActivityAndSourceEvidenceSurvivesExportOnlyOnExpectedEvents() throws {
+        let activity = LocationActivityDiagnostics()
+        _ = activity.fields(for: "app_background", now: 1)
+        for signal in LocationActivityDiagnostics.Signal.allCases {
+            activity.record(signal, at: 2)
+            activity.record(signal, at: 4)
+        }
+        var summary = activity.fields(for: "app_foreground", now: 6)
+        summary["listener_active"] = true
+        summary["last_fix_vert_acc_m"] = 167.89
+        let json = try JSONSerialization.data(withJSONObject: summary)
+        let result = try rows([
+            ProtocolEvent(name: "app_foreground", detail: String(decoding: json, as: UTF8.self)),
+            ProtocolEvent(name: "location_sample", detail: #"{"previous_fix_source":"accessory","previous_fix_distance_m":0.05,"previous_fix_accuracy_m":37.86,"previous_fix_vert_acc_m":167.89,"source_change_gap_s":11.286,"since_foreground_s":5.519,"far_non_accessory_streak":1}"#),
+            ProtocolEvent(name: "message", detail: String(decoding: json, as: UTF8.self)),
+            ProtocolEvent(name: "location_sample", detail: #"{"previous_fix_source":"PRIVATE","previous_fix_lat":1,"previous_fix_lon":2,"previous_fix_accuracy_m":true,"source_change_gap_s":-1,"far_non_accessory_streak":"PRIVATE"}"#),
+            ProtocolEvent(name: "app_foreground", detail: #"{"previous_fix_source":"accessory","background_duration_s":false,"background_ack_count":-1,"listener_active":1,"last_send_s":"PRIVATE"}"#)
+        ])
+        XCTAssertNil(result[0]["redacted"])
+        XCTAssertEqual(result[0]["background_max_send_gap_s"] as? Double, 2)
+        XCTAssertEqual(result[0]["background_callback_count"] as? Int, 2)
+        XCTAssertNil(result[1]["redacted"])
+        XCTAssertEqual(result[1]["previous_fix_source"] as? String, "accessory")
+        XCTAssertEqual(result[1]["far_non_accessory_streak"] as? Int, 1)
+        for row in result.suffix(3) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
+    }
+
+    func testProcessingAckCountOnlyExportsNonnegativeIntegersForSamplesAndBatches() throws {
+        let events = ["location_sample", "location_batch_source_changed", "location_batch_device_observed", "app_foreground"]
+        let valid = try rows(events.map { ProtocolEvent(name: $0, detail: #"{"ack_count":1,"ack_count_at_processing":2}"#) })
+        for row in valid.prefix(3) {
+            XCTAssertEqual(row["ack_count"] as? Int, 1)
+            XCTAssertEqual(row["ack_count_at_processing"] as? Int, 2)
+            XCTAssertNil(row["redacted"])
+        }
+        XCTAssertNil(valid.last?["ack_count_at_processing"])
+        for value in ["true", "-1", "1.1", "\"PRIVATE\""] {
+            let event = ProtocolEvent(name: "location_sample", detail: "{\"ack_count_at_processing\":\(value)}")
+            let row = try XCTUnwrap(rows([event]).first)
+            XCTAssertEqual(Set(row.keys), ["event", "redacted"])
+        }
     }
 
     func testNewDecisionAndRetryFieldsAreAllowlistedWithStrictTypes() throws {

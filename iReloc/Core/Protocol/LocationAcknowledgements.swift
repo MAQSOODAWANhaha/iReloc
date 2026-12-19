@@ -68,8 +68,13 @@ final class LocationAcknowledgements: @unchecked Sendable {
     }
 
     func hasAcknowledgements(for id: UUID?) -> Bool {
+        status(for: id).ready
+    }
+
+    /// Count and eligibility must describe the same instant even under concurrent ACKs.
+    func status(for id: UUID?) -> (total: Int, ready: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        return id != nil && id == subscriptionID && generationCount >= 2
+        return (runCount, id != nil && id == subscriptionID && generationCount >= 2)
     }
 }

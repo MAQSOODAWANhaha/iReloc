@@ -5,27 +5,17 @@ extension LocationNotice {
     var detail: String { L10n.tr("map.notice.\(rawValue).detail") }
 }
 
-extension FixedLocationDisplayState {
+extension FixedLocationStatus {
     var title: String { L10n.tr("map.fixed.\(rawValue).title") }
 }
 
 extension FixedLocationProgress {
-    var title: String {
-        switch self {
-        case .connecting: return L10n.tr("map.status.connecting")
-        case .reconnecting: return L10n.tr("map.fixed.reconnecting.title")
-        case .waitingSubscription: return L10n.tr("map.status.auth_waking")
-        case .waitingForSecond: return LocationNotice.waitingForSecond.title
-        case .awaitingDwell: return L10n.tr("map.fixed.awaiting_dwell.title")
-        }
-    }
-
     var detail: String {
         switch self {
         case .connecting: return L10n.tr("map.live.connecting")
         case .reconnecting: return L10n.tr("map.fixed.reconnecting.detail")
         case .waitingSubscription: return L10n.tr("map.live.waking_sub")
-        case .waitingForSecond: return LocationNotice.waitingForSecond.detail
+        case .waitingForSecond: return LocationNotice.waitingForSecond.title
         case .awaitingDwell: return L10n.tr("map.fixed.awaiting_dwell.detail")
         }
     }
@@ -161,11 +151,11 @@ struct MapSessionStatusPill: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                         .environment(\.layoutDirection, .leftToRight)
-                    if let fixedState = telemetry.fixedDisplayState,
+                    if let fixedState = telemetry.fixedPresentation?.detail,
                        let measured = telemetry.measuredSummary {
                         Text(fixedMeasuredLine(state: fixedState, summary: measured))
                             .font(.caption2.monospacedDigit().weight(.medium))
-                            .foregroundStyle(fixedState.isDeviationAlert && !measured.isHistorical && telemetry.fixedProgress == nil
+                            .foregroundStyle(fixedState.status == .deviated && !measured.isHistorical
                                 ? iRelocTheme.crimson : iRelocTheme.onSurfaceVariant)
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
@@ -175,11 +165,11 @@ struct MapSessionStatusPill: View {
         }
     }
 
-    private func fixedMeasuredLine(state: FixedLocationDisplayState, summary: FixedMeasuredSummary) -> String {
+    private func fixedMeasuredLine(state: FixedLocationDetail, summary: FixedMeasuredSummary) -> String {
         if summary.isHistorical {
             return L10n.format("map.fixed.measured.historical_compact", summary.formattedDistance)
         }
-        if state.isDeviationAlert && telemetry.fixedProgress == nil {
+        if state.status == .deviated {
             return L10n.format("map.fixed.measured.deviation_compact", summary.formattedDistance, summary.deviationStreak)
         }
         guard state != .awaitingUpdate, state != .serviceFault, let accuracy = summary.roundedAccuracy else {
@@ -189,21 +179,15 @@ struct MapSessionStatusPill: View {
     }
 
     private var statusDotColor: Color {
-        if viewModel.locationPermissionTitle != nil { return iRelocTheme.amber }
-        if telemetry.fixedProgress != nil { return iRelocTheme.accent }
-        if let fixedState = telemetry.fixedDisplayState {
-            switch fixedState {
-            case .confirmed, .horizontalMatchVerticalRisk:
-                return iRelocTheme.emerald
-            case .waitingInitialConfirmation, .awaitingUpdate:
-                return iRelocTheme.accent
-            case .qualityInsufficient, .reviewingDeviation:
-                return iRelocTheme.amber
-            case .sustainedDeviation, .suspectedSnapback, .serviceFault:
-                return iRelocTheme.crimson
+        if let status = telemetry.fixedPresentation?.detail.status {
+            switch status {
+            case .confirmed: return iRelocTheme.emerald
+            case .waiting: return iRelocTheme.accent
+            case .review: return iRelocTheme.amber
+            case .deviated, .serviceFault: return iRelocTheme.crimson
             }
         }
-        if telemetry.displayedLocationNotice != nil { return iRelocTheme.amber }
+        if viewModel.locationPermissionTitle != nil { return iRelocTheme.amber }
         switch telemetry.injectionPhase {
         case .activeConfirmed:
             return iRelocTheme.emerald
@@ -228,10 +212,8 @@ extension iRelocViewModel {
 
     /// The map and the telemetry panel describe the same session.
     var locationStatusTitle: String {
+        if let presentation = telemetryStore.fixedPresentation { return presentation.detail.status.title }
         if let permission = locationPermissionTitle { return permission }
-        if let progress = telemetryStore.fixedProgress { return progress.title }
-        if let fixedState = telemetryStore.fixedDisplayState { return fixedState.title }
-        if let title = telemetryStore.displayedLocationNotice?.title { return title }
         switch injectionPhase {
         case .activeConfirmed:
             return L10n.tr("map.status.confirmed")

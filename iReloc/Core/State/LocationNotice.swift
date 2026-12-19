@@ -16,8 +16,16 @@ enum LocationNotice: String, Equatable, Sendable, CaseIterable {
     var isQualityWarning: Bool { self == .lowAccuracy || self == .verticalTrend }
 }
 
-/// Unified 9-state user-facing status model for fixed-target mode.
-enum FixedLocationDisplayState: String, Equatable, Sendable, CaseIterable {
+enum FixedLocationStatus: String, CaseIterable, Sendable {
+    case waiting = "waiting_initial_confirmation"
+    case confirmed
+    case review
+    case deviated = "sustained_deviation"
+    case serviceFault = "service_fault"
+}
+
+/// Keep the detailed display_state codes stable for existing diagnostic exports.
+enum FixedLocationDetail: String, Sendable, CaseIterable {
     case confirmed = "confirmed"
     case horizontalMatchVerticalRisk = "horizontal_match_vertical_risk"
     case waitingInitialConfirmation = "waiting_initial_confirmation"
@@ -28,16 +36,14 @@ enum FixedLocationDisplayState: String, Equatable, Sendable, CaseIterable {
     case suspectedSnapback = "suspected_snapback"
     case serviceFault = "service_fault"
 
-    var isConfirmedHorizontally: Bool {
-        self == .confirmed || self == .horizontalMatchVerticalRisk
-    }
-
-    var isDeviationAlert: Bool {
-        self == .sustainedDeviation || self == .suspectedSnapback
-    }
-
-    var isActionableProblem: Bool {
-        self == .sustainedDeviation || self == .suspectedSnapback || self == .serviceFault
+    var status: FixedLocationStatus {
+        switch self {
+        case .waitingInitialConfirmation: return .waiting
+        case .confirmed, .horizontalMatchVerticalRisk: return .confirmed
+        case .awaitingUpdate, .qualityInsufficient, .reviewingDeviation: return .review
+        case .sustainedDeviation, .suspectedSnapback: return .deviated
+        case .serviceFault: return .serviceFault
+        }
     }
 }
 
@@ -45,6 +51,18 @@ enum FixedLocationDisplayState: String, Equatable, Sendable, CaseIterable {
 /// While it is in flight the map shows progress without offering another retry.
 enum FixedLocationProgress: String, Sendable {
     case connecting, reconnecting, waitingSubscription, waitingForSecond, awaitingDwell
+}
+
+/// Publish controls together. A measurement alone must not redraw the map.
+struct FixedLocationPresentation: Equatable, Sendable {
+    enum Action: Equatable, Sendable {
+        case none, manualRefresh, optionalRecovery, recommendRecovery
+    }
+
+    let detail: FixedLocationDetail
+    var progress: FixedLocationProgress? = nil
+    var notice: LocationNotice? = nil
+    var action: Action = .none
 }
 
 /// Snapshot of system-reported measurement vs target for fixed-target UI.

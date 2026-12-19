@@ -299,6 +299,7 @@
 
 /* Protocol Logs & Telemetry */
 "logs.title" = "Telemetry & Logs";
+"logs.category.business" = "Key events";
 "logs.category.all" = "All";
 "logs.category.diagnostics" = "Diagnostics";
 "logs.category.nmea" = "NMEA";
@@ -309,9 +310,13 @@
 "logs.events_count" = "%d events";
 "logs.dropped_channels" = "%d diagnostic · %d transport";
 "logs.dropped" = "Older events removed · %d";
-"logs.empty.title" = "No Protocol Events";
-"logs.empty.subtitle" = "Start a location session to inspect live iAP2 handshakes and NMEA streams.";
-"logs.search.prompt" = "Filter events (e.g. FFFA / acknowledged)";
+"logs.empty.title" = "No logs yet";
+"logs.empty.subtitle" = "Start a location session to see events here.";
+"logs.empty.category.title" = "No events in this category";
+"logs.empty.category.subtitle" = "Select All to see other events.";
+"logs.empty.search.title" = "No matching events";
+"logs.empty.search.subtitle" = "Try another search term or switch categories.";
+"logs.search.prompt" = "Search in %@";
 "logs.telemetry.title" = "Live CoreLocation Telemetry";
 "logs.telemetry.age" = "Latest sample · %.0f s ago";
 "logs.telemetry.stale_age" = "Stale sample · %.0f s ago";
@@ -592,11 +597,12 @@
 "accessibility.save_route" = "Save route";
 "map.fixed.confirmed.title" = "Location Confirmed ✓";
 "map.fixed.horizontal_match_vertical_risk.title" = "Horizontal Position Matched ✓";
-"map.fixed.waiting_initial_confirmation.title" = "Awaiting Initial Confirmation…";
+"map.fixed.waiting_initial_confirmation.title" = "Awaiting confirmation";
+"map.fixed.review.title" = "Rechecking location";
 "map.fixed.awaiting_update.title" = "Awaiting Location Update";
 "map.fixed.quality_insufficient.title" = "Insufficient Quality";
 "map.fixed.reviewing_deviation.title" = "Reviewing Deviation…";
-"map.fixed.sustained_deviation.title" = "Sustained Target Deviation";
+"map.fixed.sustained_deviation.title" = "Off target";
 "map.fixed.suspected_snapback.title" = "Suspected Snapback";
 "map.fixed.service_fault.title" = "Location Service Issue";
 "map.fixed.reconnecting.title" = "Reconnecting…";
@@ -614,6 +620,7 @@
 "map.fixed.measured.vertical_risk_note" = "Horizontal fix matches target (%@ · ±%.0fm). Vertical uncertainty is elevated.";
 "map.fixed.waiting_initial.detail" = "Sending target coordinates and verifying initial system confirmation…";
 "map.fixed.awaiting_update.detail" = "The last reading was %@ from the target, %d s ago. Waiting for an update.";
+"map.fixed.awaiting_update.unsubscribed_detail" = "Last reading %@ from the target, %d s ago. Waiting for the location subscription to resume.";
 "map.fixed.awaiting_update.no_age" = "Previously confirmed at target. Waiting for next system update…";
 "map.fixed.quality_insufficient.detail" = "Horizontal accuracy, source, or timing cannot confirm the target yet.";
 "map.fixed.reviewing_deviation.detail" = "Latest system report is away from target. Checking for sustained deviation…";

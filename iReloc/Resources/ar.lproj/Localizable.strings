@@ -299,6 +299,7 @@
 
 /* Protocol Logs & Telemetry */
 "logs.title" = "البيانات والسجلات";
+"logs.category.business" = "الأحداث الرئيسية";
 "logs.category.all" = "الكل";
 "logs.category.diagnostics" = "التشخيص";
 "logs.category.nmea" = "NMEA";
@@ -309,9 +310,13 @@
 "logs.events_count" = "%d حدث";
 "logs.dropped_channels" = "التشخيص %d · الاتصال %d";
 "logs.dropped" = "عدد السجلات القديمة المحذوفة %d";
-"logs.empty.title" = "لا توجد أحداث بروتوكول";
-"logs.empty.subtitle" = "ابدأ جلسة موقع لفحص مصافحات iAP2 المباشرة وتدفقات NMEA.";
-"logs.search.prompt" = "تصفية الأحداث (مثل FFFA / acknowledged)";
+"logs.empty.title" = "لا توجد سجلات بعد";
+"logs.empty.subtitle" = "ابدأ جلسة موقع لعرض الأحداث هنا.";
+"logs.empty.category.title" = "لا توجد أحداث في هذه الفئة";
+"logs.empty.category.subtitle" = "اختر «الكل» لعرض الأحداث الأخرى.";
+"logs.empty.search.title" = "لا توجد أحداث مطابقة";
+"logs.empty.search.subtitle" = "جرّب كلمة أخرى أو غيّر الفئة.";
+"logs.search.prompt" = "البحث في «%@»";
 "logs.telemetry.title" = "بيانات CoreLocation المباشرة";
 "logs.telemetry.age" = "آخر قراءة قبل %.0f ث";
 "logs.telemetry.stale_age" = "قراءة قديمة قبل %.0f ث";
@@ -592,11 +597,12 @@
 "accessibility.save_route" = "حفظ المسار";
 "map.fixed.confirmed.title" = "تم تأكيد الموقع ✓";
 "map.fixed.horizontal_match_vertical_risk.title" = "الموقع الأفقي مطابق ✓";
-"map.fixed.waiting_initial_confirmation.title" = "بانتظار التأكيد الأولي…";
+"map.fixed.waiting_initial_confirmation.title" = "بانتظار التأكيد";
+"map.fixed.review.title" = "جارٍ التحقق من الموقع";
 "map.fixed.awaiting_update.title" = "بانتظار تحديث الموقع";
 "map.fixed.quality_insufficient.title" = "جودة الموقع غير كافية";
 "map.fixed.reviewing_deviation.title" = "جارٍ مراجعة الانحراف…";
-"map.fixed.sustained_deviation.title" = "انحراف مستمر عن الهدف";
+"map.fixed.sustained_deviation.title" = "بعيد عن الهدف";
 "map.fixed.suspected_snapback.title" = "اشتباه في الرجوع للموقع الأصلي";
 "map.fixed.service_fault.title" = "مشكلة في خدمة الموقع";
 "map.fixed.reconnecting.title" = "جارٍ إعادة الاتصال…";
@@ -614,6 +620,7 @@
 "map.fixed.measured.vertical_risk_note" = "الموقع الأفقي مطابق للهدف (%@ · ±%.0fm). عدم دقة الارتفاع قيد المراقبة.";
 "map.fixed.waiting_initial.detail" = "جارٍ إرسال إحداثيات الهدف والتحقق من التأكيد الأولي للنظام…";
 "map.fixed.awaiting_update.detail" = "كانت آخر قراءة على بُعد %@ من الهدف قبل %d ثانية. بانتظار تحديث الموقع.";
+"map.fixed.awaiting_update.unsubscribed_detail" = "كانت آخر قراءة على بُعد %@ من الهدف قبل %d ثانية. بانتظار استئناف اشتراك الموقع.";
 "map.fixed.awaiting_update.no_age" = "تم تأكيد الهدف سابقًا. بانتظار تحديث النظام التالي…";
 "map.fixed.quality_insufficient.detail" = "الدقة الأفقية أو المصدر أو الحداثة لا تكفي لتأكيد الهدف حاليًا.";
 "map.fixed.reviewing_deviation.detail" = "وصلت قراءة بعيدة عن الهدف. جارٍ التحقق من استمرار الانحراف…";

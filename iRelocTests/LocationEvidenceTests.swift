@@ -3,6 +3,224 @@ import XCTest
 @testable import iReloc
 
 final class LocationEvidenceTests: XCTestCase {
+    func testMissingSubscriptionCanWaitForRecentMatchingFixButCannotRestoreLock() {
+        var log = LocationSessionDiagnostics()
+        var filter = LocationConfirmationFilter(fixed: true)
+        var review = LocationRefreshReview()
+        log.start(UUID(), now: 0, fixed: true)
+        func step(_ t: Double, _ sample: LocationFixAssessment) {
+            filter.evaluate(sample, at: time(t))
+            _ = log.observe(sample, state: filter.state, location: reading(t), now: t)
+        }
+        func matching(_ t: Double) -> Bool {
+            log.matchingWhileUnsubscribed(silenceLimit: filter.silenceLimit, now: t)
+        }
+        func display(_ t: Double) -> FixedLocationDetail {
+            log.fixedPresentation(decision: filter.decision(at: time(t)), permissionBlocked: false,
+                                  reducedAccuracy: false, authenticated: true, subscribed: false,
+                                  reconnecting: false, silenceLimit: filter.silenceLimit,
+                                  refreshRequested: true, now: t).detail
+        }
+        let noSubscription = fix(distance: 0.04, age: 0, ack: false, subscribed: false)
+        step(0, noSubscription)
+        XCTAssertFalse(matching(0))
+        XCTAssertEqual(display(0), .serviceFault)
+        step(1, fix())
+        step(2, fix())
+        XCTAssertEqual(filter.state, .confirmed)
+        filter.interrupt(kind: .softReconnect)
+        log.resetWindow(now: 3)
+        step(4, noSubscription)
+        XCTAssertTrue(matching(5))
+        XCTAssertEqual(display(5), .awaitingUpdate)
+        review.request("subscription_timeout")
+        XCTAssertEqual(review.takeIfReady(filter.decision(at: time(5)), promptVisible: false,
+                                         observingQuality: matching(5)), "subscription_timeout")
+        XCTAssertTrue(review.observingSubscription)
+        func presentation(_ t: Double, guide: Bool = false) -> FixedLocationPresentation {
+            log.fixedPresentation(decision: filter.decision(at: time(t)), permissionBlocked: false,
+                                  reducedAccuracy: false, authenticated: true, subscribed: false,
+                                  reconnecting: false, silenceLimit: filter.silenceLimit, refreshRequested: true,
+                                  guideActive: guide, now: t)
+        }
+        XCTAssertEqual(presentation(5).action, .optionalRecovery)
+        XCTAssertEqual(presentation(5, guide: true).action, .none)
+        for t in [19.0, 34, 49, 64, 79] {
+            step(t, noSubscription)
+            XCTAssertTrue(matching(t))
+            XCTAssertFalse(filter.state.hasLock)
+            XCTAssertEqual(display(t), .awaitingUpdate)
+            review.request("subscription_timeout")
+            XCTAssertNil(review.takeIfReady(filter.decision(at: time(t)), promptVisible: false,
+                                            observingQuality: matching(t)))
+        }
+        XCTAssertFalse(matching(99))
+        XCTAssertEqual(display(99), .serviceFault)
+        XCTAssertEqual(presentation(99).action, .recommendRecovery)
+        XCTAssertEqual(review.takeIfReady(filter.decision(at: time(99)), promptVisible: false,
+                                         observingQuality: matching(99)), "subscription_timeout")
+        XCTAssertFalse(review.observingSubscription)
+        let invalid = [fix(distance: 90, subscribed: false), fix(accuracy: 200, subscribed: false),
+                       fix(accessory: false, subscribed: false), fix(simulated: true, subscribed: false)]
+        for (index, sample) in invalid.enumerated() {
+            let t = 100 + Double(index)
+            step(t, sample)
+            XCTAssertFalse(matching(t))
+        }
+        log.targetChanged()
+        step(104, noSubscription)
+        XCTAssertFalse(matching(104))
+    }
+
+    func testCoarseDistantDeviceReadingsShowDepartureWithoutClaimingSnapback() {
+        var log = LocationSessionDiagnostics()
+        var filter = LocationConfirmationFilter(fixed: true)
+        log.start(UUID(), now: 0, fixed: true, reference: reading(-1, device: true), at: time(0))
+
+        func observe(_ sample: LocationFixAssessment, at t: Double) -> Int? {
+            let location = reading(t, device: sample.accessory == false)
+            let evidence = log.positionEvidence(sample, location: location, now: t)
+            filter.evaluate(sample, at: time(t), sustainedDeviation: evidence.position == "outside_target")
+            _ = log.observe(sample, state: filter.state, location: location, now: t, positionEvidence: evidence)
+            return log.evidenceFields(silenceLimit: 20, now: t)["far_non_accessory_streak"] as? Int
+        }
+        _ = observe(fix(), at: 0)
+        _ = observe(fix(), at: 1)
+        XCTAssertEqual(filter.state, .confirmed)
+        let coarse = fix(distance: 10_940_071, accuracy: 3_664, accessory: false)
+        XCTAssertEqual(observe(coarse, at: 11), 1)
+        XCTAssertEqual(filter.state, .degraded)
+        XCTAssertEqual(log.notice(silenceLimit: 20, now: 11), .checkingDeviation)
+        XCTAssertEqual(observe(fix(distance: 10_938_831, accuracy: 29_793, accessory: false), at: 16), 2)
+        let fields = log.evidenceFields(silenceLimit: 20, now: 16)
+        XCTAssertEqual(fields["quality_status"] as? String, "low_accuracy")
+        XCTAssertEqual(fields["position_status"] as? String, "outside_target")
+        XCTAssertEqual(fields["outside_streak"] as? Int, 2)
+        XCTAssertEqual(fields["device_streak"] as? Int, 2)
+        XCTAssertEqual(fields["baseline_relation"] as? String, "unknown")
+        XCTAssertEqual(log.notice(silenceLimit: 20, now: 16), .outsideTarget)
+        let decision = filter.decision(at: time(16))
+        XCTAssertEqual(decision.state, .recovering)
+        XCTAssertFalse(decision.protocolLock)
+        XCTAssertEqual(log.fixedPresentation(decision: decision, permissionBlocked: false, reducedAccuracy: false,
+                                             authenticated: true, subscribed: true, reconnecting: false,
+                                             silenceLimit: 20, now: 16).detail, .sustainedDeviation)
+        XCTAssertEqual(log.measuredSummary(decision: decision)?.deviationStreak, 2)
+        XCTAssertEqual(observe(coarse, at: 80), 1)
+        XCTAssertNil(observe(fix(distance: 200, accuracy: 150, accessory: false), at: 81))
+        XCTAssertNil(observe(fix(distance: 50_000, accuracy: -1, accessory: false), at: 82))
+        XCTAssertNil(observe(fix(distance: 50_000, accessory: false, simulated: true), at: 83))
+        XCTAssertEqual(observe(coarse, at: 84), 1)
+        log.resetWindow(now: 85)
+        XCTAssertEqual(observe(coarse, at: 86), 1)
+        log.targetChanged()
+        XCTAssertNil(observe(coarse, at: 87))
+    }
+
+    func testCoarseDepartureRequiresIndependentDeviceEvidenceAndNonOverlappingAccuracy() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        _ = log.observe(fix(), state: .confirmed, location: reading(0), now: 0)
+        for invalid in [fix(distance: 1080, accuracy: 1000, accessory: false),
+                        fix(distance: 5000, accuracy: 1000), fix(distance: 5000, accuracy: 1000, accessory: nil),
+                        fix(distance: 5000, accuracy: 1000, accessory: false, ack: false),
+                        fix(distance: 5000, accuracy: 1000, accessory: false, subscribed: false),
+                        fix(distance: 5000, accuracy: 1000, accessory: false, age: 10)] {
+            let evidence = log.positionEvidence(invalid, location: reading(1, device: true), now: 1)
+            XCTAssertEqual(evidence.outsideStreak, 0)
+        }
+        let coarse = fix(distance: 5000, accuracy: 1000, accessory: false)
+        _ = log.observe(coarse, state: .degraded, location: reading(1, device: true), now: 1)
+        _ = log.observe(coarse, state: .recovering, location: reading(1.2, device: true), now: 1.2)
+        XCTAssertEqual(log.notice(silenceLimit: 20, now: 1.2), .checkingDeviation)
+        _ = log.observe(fix(), state: .confirmed, location: reading(2), now: 2)
+        XCTAssertNil(log.evidenceFields(silenceLimit: 20, now: 2)["far_non_accessory_streak"])
+    }
+
+    func testDistantSystemReadingsRemainObservableWithoutSubscriptionOrAcknowledgement() throws {
+        for subscribed in [false, true] {
+            var log = LocationSessionDiagnostics()
+            log.start(UUID(), now: 0, fixed: true)
+            let away = fix(distance: 10_940_071, accuracy: 3664, accessory: false, ack: false, subscribed: subscribed)
+            func observe(_ sample: LocationFixAssessment, _ t: Double) -> [String: Any] {
+                _ = log.observe(sample, state: .recovering, location: reading(t, device: true), now: t)
+                return log.evidenceFields(silenceLimit: 20, now: t)
+            }
+            XCTAssertNil(observe(away, 1)["far_non_accessory_streak"])
+            _ = log.observe(fix(), state: .confirmed, location: reading(2), now: 2)
+            log.resetWindow(now: 3)
+            XCTAssertEqual(observe(away, 4)["far_non_accessory_streak"] as? Int, 1)
+            log.recordIgnoredSample(.duplicate, now: 5)
+            let second = try XCTUnwrap(log.observe(away, state: .recovering, location: reading(8, device: true), now: 8))
+            XCTAssertEqual(second["reason"] as? String, subscribed ? "awaiting_ack" : "no_subscription")
+            let fields = log.evidenceFields(silenceLimit: 20, now: 8)
+            XCTAssertEqual(fields["far_non_accessory_streak"] as? Int, 2)
+            XCTAssertEqual(fields["outside_streak"] as? Int, 0)
+            XCTAssertEqual(fields["device_streak"] as? Int, 0)
+            XCTAssertEqual(fields["baseline_relation"] as? String, "unknown")
+            XCTAssertNil(log.notice(silenceLimit: 20, now: 8))
+            XCTAssertEqual(observe(away, 68)["far_non_accessory_streak"] as? Int, 1)
+            XCTAssertNil(observe(fix(distance: 1080, accuracy: 1000, accessory: false, ack: false), 69)["far_non_accessory_streak"])
+            XCTAssertEqual(observe(away, 70)["far_non_accessory_streak"] as? Int, 1)
+            log.targetChanged()
+            XCTAssertNil(observe(away, 71)["far_non_accessory_streak"])
+        }
+    }
+
+    func testUnlinkedDeviceDepartureRequiresNewPairWithoutDeclaringSnapback() {
+        for subscribed in [false, true] {
+            var log = LocationSessionDiagnostics()
+            var filter = LocationConfirmationFilter(fixed: true)
+            log.start(UUID(), now: 0, fixed: true)
+            func step(_ sample: LocationFixAssessment, at t: Double) {
+                let point = reading(t, device: sample.accessory == false)
+                let evidence = log.positionEvidence(sample, location: point, now: t)
+                filter.evaluate(sample, at: time(t), sustainedDeviation: evidence.sustainedDeviation)
+                _ = log.observe(sample, state: filter.state, location: point, now: t,
+                                decision: filter.decision(at: time(t)), positionEvidence: evidence)
+            }
+            step(fix(), at: 0)
+            step(fix(), at: 1)
+            filter.interrupt(kind: .softReconnect)
+            log.resetWindow(now: 2)
+            let away = fix(distance: 10_940_000, accuracy: 3_664, accessory: false, ack: false, subscribed: subscribed)
+            step(away, at: 3)
+            step(away, at: 3.4)
+            XCTAssertFalse(filter.requiresStrictReconfirmation)
+            step(away, at: 5)
+            XCTAssertTrue(filter.requiresStrictReconfirmation)
+            XCTAssertNil(log.notice(silenceLimit: 20, now: 5))
+            XCTAssertEqual(log.evidenceFields(silenceLimit: 20, now: 5)["outside_streak"] as? Int, 0)
+            filter.interrupt(kind: .softReconnect)
+            log.resetWindow(now: 6)
+            step(fix(), at: 7)
+            XCTAssertTrue(filter.decision(at: time(7)).awaitingSecondFix)
+            XCTAssertFalse(filter.state.hasLock)
+            step(fix(), at: 8)
+            XCTAssertEqual(filter.state, .confirmed)
+            XCTAssertFalse(filter.requiresStrictReconfirmation)
+        }
+    }
+
+    func testStopNotificationDoesNotDiscardMatchAfterEmptySnapshot() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        _ = log.observe(fix(), state: .confirmed, location: reading(1), now: 1)
+        func stop(_ t: Double) {
+            if log.subscriptionStopped(now: t) { log.resetWindow(now: t) }
+        }
+        stop(2)
+        let gap = fix(ack: false, subscribed: false)
+        _ = log.observe(gap, state: .recovering, location: reading(2.1), now: 2.1)
+        stop(2.2)
+        XCTAssertTrue(log.matchingWhileUnsubscribed(silenceLimit: 20, now: 10))
+        XCTAssertEqual(log.context(now: 10)["window_revision"] as? Int, 1)
+        XCTAssertEqual(log.subscriptionResumed(now: 11), 9)
+        stop(12)
+        XCTAssertFalse(log.matchingWhileUnsubscribed(silenceLimit: 20, now: 12))
+        XCTAssertEqual(log.context(now: 12)["window_revision"] as? Int, 2)
+    }
+
     func testDuplicateCallbacksNeitherCountNorEraseIndependentDepartures() throws {
         var log = LocationSessionDiagnostics()
         var filter = LocationConfirmationFilter()
@@ -778,9 +996,9 @@ final class LocationEvidenceTests: XCTestCase {
         XCTAssertEqual(appeared?["vertical_risk"] as? Bool, true)
         XCTAssertEqual(filter.state, .confirmed)
         XCTAssertEqual(
-            log.fixedDisplayState(decision: filter.decision(at: time(5)), permissionBlocked: false,
+            log.fixedPresentation(decision: filter.decision(at: time(5)), permissionBlocked: false,
                                   reducedAccuracy: false, authenticated: true, subscribed: true,
-                                  reconnecting: false, silenceLimit: filter.silenceLimit, now: 5),
+                                  reconnecting: false, silenceLimit: filter.silenceLimit, now: 5).detail,
             .horizontalMatchVerticalRisk
         )
 
@@ -816,9 +1034,9 @@ final class LocationEvidenceTests: XCTestCase {
         XCTAssertTrue(filter.hasConfirmedTarget)
         XCTAssertTrue(log.hasHistoricalConfirmation)
         XCTAssertEqual(
-            log.fixedDisplayState(decision: filter.decision(at: time(5)), permissionBlocked: false,
+            log.fixedPresentation(decision: filter.decision(at: time(5)), permissionBlocked: false,
                                   reducedAccuracy: false, authenticated: true, subscribed: false,
-                                  reconnecting: true, silenceLimit: filter.silenceLimit, now: 5),
+                                  reconnecting: true, silenceLimit: filter.silenceLimit, now: 5).detail,
             .awaitingUpdate
         )
 
@@ -859,10 +1077,10 @@ final class LocationEvidenceTests: XCTestCase {
             XCTAssertEqual(log.evidenceFields(silenceLimit: filter.silenceLimit, now: 1 + 2 * cadence)["outside_streak"] as? Int, 2)
             XCTAssertEqual(log.notice(silenceLimit: filter.silenceLimit, now: 1 + 2 * cadence), .nearBaseline)
             XCTAssertEqual(
-                log.fixedDisplayState(decision: filter.decision(at: time(1 + 2 * cadence)),
+                log.fixedPresentation(decision: filter.decision(at: time(1 + 2 * cadence)),
                                       permissionBlocked: false, reducedAccuracy: false,
                                       authenticated: true, subscribed: true, reconnecting: false,
-                                      silenceLimit: filter.silenceLimit, now: 1 + 2 * cadence),
+                                      silenceLimit: filter.silenceLimit, now: 1 + 2 * cadence).detail,
                 .suspectedSnapback
             )
 

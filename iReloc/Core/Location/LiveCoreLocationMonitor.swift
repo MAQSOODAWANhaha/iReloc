@@ -6,6 +6,57 @@ import Foundation
 public struct LocationDelivery: Sendable {
     let receivedAt: TimeInterval
     let batchCount: Int
+    var activity: LocationActivityDiagnostics.Snapshot? = nil
+    var networkAtReceipt: DiagnosticNetwork? = nil
+    var networkAtProcessing: DiagnosticNetwork? = nil
+
+    func addDiagnosticFields(to fields: inout [String: Any], includeTiming: Bool) {
+        if let networkAtReceipt { fields["network"] = networkAtReceipt.rawValue }
+        if let networkAtProcessing { fields["network_at_processing"] = networkAtProcessing.rawValue }
+        guard let activity else { return }
+        if includeTiming {
+            fields.merge(activity.fields) { current, _ in current }
+        } else {
+            fields["is_background"] = activity.isBackground
+            fields["ack_count"] = activity.ackCount
+        }
+    }
+}
+
+/// The path monitor and the location delegates can run before their main-actor handlers.
+/// Snapshot the last observed path and session at receipt, before either can change.
+final class LocationDeliveryContext: @unchecked Sendable {
+    private let lock = NSLock()
+    private var network: DiagnosticNetwork = .unknown
+    private var activity: LocationActivityDiagnostics?
+
+    func updateNetwork(_ next: DiagnosticNetwork) {
+        lock.lock()
+        defer { lock.unlock() }
+        network = next
+    }
+
+    func bind(_ recorder: LocationActivityDiagnostics?) {
+        lock.lock()
+        defer { lock.unlock() }
+        activity = recorder
+    }
+
+    func capture(batchCount: Int, keepalive: Bool) -> LocationDelivery {
+        lock.lock()
+        defer { lock.unlock() }
+        let snapshot = keepalive ? activity?.recordCallback() : nil
+        return LocationDelivery(receivedAt: snapshot?.time ?? LocationDiagnosticClock.now,
+                                batchCount: batchCount, activity: snapshot, networkAtReceipt: network)
+    }
+
+    func processing(_ delivery: LocationDelivery) -> LocationDelivery {
+        lock.lock()
+        defer { lock.unlock() }
+        var result = delivery
+        result.networkAtProcessing = network
+        return result
+    }
 }
 
 enum LocationDiagnosticSource: String {
@@ -16,7 +67,7 @@ enum LocationDiagnosticSource: String {
                      to emit: ((String, [String: Any]) -> Void)?) {
         guard locations.count > 1, let emit else { return }
         // The session still holds the previous delivery until the final fix is forwarded.
-        let delay = max(0, (processedAt ?? ProcessInfo.processInfo.systemUptime) - delivery.receivedAt)
+        let delay = max(0, (processedAt ?? LocationDiagnosticClock.now) - delivery.receivedAt)
         let now = Date()
         var firstAccessory: Bool?
         var lastAccessory: Bool?
@@ -38,12 +89,14 @@ enum LocationDiagnosticSource: String {
         guard changes > 0 || (freshDeviceCount > 0 && !lastIsFreshDevice),
               let firstAccessory, let lastAccessory else { return }
         let event = changes > 0 ? "location_batch_source_changed" : "location_batch_device_observed"
-        emit(event, [
+        var fields: [String: Any] = [
             "source": rawValue, "batch_count": locations.count, "delivery_delay_ms": (delay * 1000).rounded(),
             "source_changes": changes,
             "first_known_accessory": firstAccessory, "last_known_accessory": lastAccessory,
             "non_accessory_count": nonAccessoryCount, "fresh_device_count": freshDeviceCount
-        ])
+        ]
+        delivery.addDiagnosticFields(to: &fields, includeTiming: false)
+        emit(event, fields)
     }
 }
 
@@ -121,11 +174,20 @@ public struct LiveLocationTelemetry: Equatable, Sendable {
 /// maintains a single `CLLocationManager` consumer.
 @MainActor
 public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
+    nonisolated let deliveryContext = LocationDeliveryContext()
     @Published public private(set) var latest: LiveLocationTelemetry?
     @Published public private(set) var isMonitoring = false
     @Published public private(set) var isRequestingOneShot = false
     @Published public private(set) var authorizationStatus: CLAuthorizationStatus = .notDetermined
-    @Published public private(set) var accuracyAuthorization: CLAccuracyAuthorization = .fullAccuracy
+    @Published public private(set) var accuracyAuthorization: CLAccuracyAuthorization = .fullAccuracy {
+        didSet {
+            guard oldValue != accuracyAuthorization,
+                  authorizationStatus == .authorizedAlways || authorizationStatus == .authorizedWhenInUse else { return }
+            // Deliver each change after the new value is visible, even within one run-loop turn.
+            onAccuracyChange?(isReducedAccuracy)
+        }
+    }
+    var onAccuracyChange: ((Bool) -> Void)?
 
     /// Always holds the most recent telemetry even while UI publishing is throttled in the background.
     public private(set) var latestRaw: LiveLocationTelemetry?
@@ -167,7 +229,7 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     /// (zero duplicate GPS consumer during active sessions) and running our own standalone manager.
     public func setExternalFeedActive(_ active: Bool) {
         guard externalFeedActive != active else { return }
-        standaloneWindowStart = ProcessInfo.processInfo.systemUptime
+        standaloneWindowStart = LocationDiagnosticClock.now
         lockGeneration &+= 1
         errorDiagnostics.reset()
         externalFeedActive = active
@@ -286,7 +348,7 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     }
 
     public func stop() {
-        standaloneWindowStart = ProcessInfo.processInfo.systemUptime
+        standaloneWindowStart = LocationDiagnosticClock.now
         lockGeneration &+= 1
         errorDiagnostics.reset()
         pendingOneShot = false
@@ -356,10 +418,11 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
-        let delivery = LocationDelivery(receivedAt: ProcessInfo.processInfo.systemUptime, batchCount: locations.count)
+        let receipt = deliveryContext.capture(batchCount: locations.count, keepalive: false)
         let snap = Self.makeTelemetry(from: loc)
         runOnMainActor { [weak self] in
-            guard let self, !self.externalFeedActive, delivery.receivedAt >= self.standaloneWindowStart else { return }
+            guard let self, !self.externalFeedActive, receipt.receivedAt >= self.standaloneWindowStart else { return }
+            let delivery = self.deliveryContext.processing(receipt)
             LocationDiagnosticSource.standalone.reportBatch(locations, delivery: delivery, to: self.onDiagnostic)
             if snap.horizontalAccuracy >= 0 { self.errorDiagnostics.reset() }
             self.pendingOneShot = false
@@ -372,7 +435,7 @@ public final class LiveCoreLocationMonitor: NSObject, ObservableObject, CLLocati
     }
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        let receivedAt = ProcessInfo.processInfo.systemUptime
+        let receivedAt = LocationDiagnosticClock.now
         let failure = LocationErrorDiagnostics.Failure(error)
         runOnMainActor { [weak self] in
             guard let self, !self.externalFeedActive, receivedAt >= self.standaloneWindowStart else { return }

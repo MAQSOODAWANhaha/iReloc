@@ -45,21 +45,30 @@ public final class AppChromeState: ObservableObject {
 
 @MainActor
 public final class ProtocolLogStore: ObservableObject {
+    // The default timeline is a view only. Retention and full export are independent.
+    static let businessEventNames: Set<String> = [
+        "session_started", "session_stop_requested", "session_ended", "target_changed",
+        "accessory_location_confirmed", "location_quality_degraded", "location_quality_recovered",
+        "accessory_lock_lost", "location_update_silent", "location_observation_advisory",
+        "authorization_changed", "reduced_accuracy_detected", "refresh_required", "refresh_started",
+        "manual_retry", "manual_retry_blocked", "real_location_recovery_started",
+        "real_location_restored", "real_location_recovery_ended",
+        "trajectory_lock_released", "joystick_lock_released", "trajectory_held_for_relock", "joystick_held_for_relock",
+        "error"
+    ]
+
+    static func isBusinessEvent(_ event: ProtocolEvent) -> Bool {
+        businessEventNames.contains(event.name) || (event.name == "location_sample" && event.isDeviationTransition)
+    }
+
     // Reserve space for decisions, measurements and user actions. Repeated transport
     // errors and reconnect handshakes use the transport budget even in the Diagnostics tab.
-    private static let retainedDiagnosticNames: Set<String> = [
-        "session_started", "session_stop_requested", "session_ended", "target_changed", "app_background", "app_foreground",
+    private static let retainedDiagnosticNames = businessEventNames.union([
+        "app_background", "app_foreground",
         "network_changed", "network_offline_lock_boost", "location_sample", "location_error",
-        "location_batch_source_changed", "location_batch_device_observed", "authorization_changed",
-        "location_quality_degraded", "location_quality_recovered",
-        "reduced_accuracy_detected", "accessory_location_confirmed", "accessory_lock_lost",
-        "accessory_screening_blocked", "real_location_recovery_started", "real_location_restored", "real_location_recovery_ended",
-        "refresh_required", "refresh_started", "refresh_countdown_started",
-        "location_update_silent", "location_observation_advisory", "location_stall_recovery",
-        "settings_url_opened", "manual_retry", "manual_retry_blocked",
-        "trajectory_lock_released", "joystick_lock_released", "trajectory_held_for_relock", "joystick_held_for_relock",
-        "finished", "stopped", "error"
-    ]
+        "location_batch_source_changed", "location_batch_device_observed", "accessory_screening_blocked",
+        "refresh_countdown_started", "location_stall_recovery", "settings_url_opened", "finished", "stopped"
+    ])
 
     public static let diagnosticEventNames = retainedDiagnosticNames.union([
         "subscription_resumed", "keepalive_prepared", "keepalive_location_activated",
@@ -134,7 +143,7 @@ public final class iRelocViewModel: ObservableObject {
     public let chromeState: AppChromeState
     public let logStore = ProtocolLogStore()
     public let telemetryStore = LiveSessionTelemetryStore()
-    private let keepAlive = BackgroundKeepAlive()
+    private let keepAlive: BackgroundKeepAlive
     private let geocoder = CLGeocoder()
     private var cancellables = Set<AnyCancellable>()
 
@@ -441,8 +450,14 @@ public final class iRelocViewModel: ObservableObject {
 
     var locationSilenceLimit: TimeInterval { confirmationFilter.silenceLimit }
     var locationAwaitingUpdateThreshold: TimeInterval { confirmationFilter.awaitingUpdateThreshold }
+    private var preciseLocationUnavailable: Bool {
+        diagnostics.fixed && (isLocationReducedAccuracy || coreLocation.isReducedAccuracy)
+    }
+
     private var isStrictlyConfirmed: Bool {
-        diagnostics.fixed ? confirmationFilter.state == .confirmed : isAccessoryLocationConfirmed
+        guard diagnostics.fixed else { return isAccessoryLocationConfirmed }
+        return !locationPermissionBlocked && !preciseLocationUnavailable && snapshot.authenticated
+            && !snapshot.activeSentences.isEmpty && !isReconnectingLink && confirmationFilter.state == .confirmed
     }
     private var lockedFixedTargetRange: LocationTargetRange?
     private var rangeReferenceSource: String {
@@ -540,6 +555,7 @@ public final class iRelocViewModel: ObservableObject {
     }
 
     public init() {
+        self.keepAlive = BackgroundKeepAlive(deliveryContext: coreLocation.deliveryContext)
         let initialLanguage = store.appLanguage
         let initialAppearance = store.appearanceMode
         self.chromeState = AppChromeState(appLanguage: initialLanguage, appearanceMode: initialAppearance)
@@ -590,9 +606,10 @@ public final class iRelocViewModel: ObservableObject {
 
         // Detect offline / Airplane Mode transitions so unconfirmed distant sessions immediately
         // boost NMEA acquisition and nudge CoreLocation without requiring manual retry.
-        networkPathMonitor.pathUpdateHandler = { [weak self] path in
+        networkPathMonitor.pathUpdateHandler = { [weak self, context = coreLocation.deliveryContext] path in
             let satisfied = (path.status == .satisfied)
             let network = DiagnosticNetwork(path)
+            context.updateNetwork(network)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let wasSatisfied = self.lastNetworkSatisfied
@@ -603,6 +620,7 @@ public final class iRelocViewModel: ObservableObject {
                 if wasSatisfied == true && !satisfied,
                    self.snapshot.isRunning,
                    !self.isAccessoryLocationConfirmed,
+                   !self.preciseLocationUnavailable, !self.shouldObserveMissingSubscription(),
                    !self.isLocationRefreshGuideActive {
                     self.appendEvent(ProtocolEvent(
                         name: "network_offline_lock_boost",
@@ -671,15 +689,9 @@ public final class iRelocViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        self.coreLocation.$accuracyAuthorization
-            .removeDuplicates()
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let self else { return }
-                self.isLocationReducedAccuracy = self.coreLocation.isReducedAccuracy
-                if self.snapshot.isRunning { self.syncConfirmationUI() }
-            }
-            .store(in: &cancellables)
+        self.coreLocation.onAccuracyChange = { [weak self] reduced in
+            self?.handleAccuracyChange(reduced: reduced)
+        }
 
         reverseGeocode(wgsLocation: targetLocation)
     }
@@ -696,32 +708,58 @@ public final class iRelocViewModel: ObservableObject {
         logStore.append(event)
     }
 
-    private func recordDiagnostic(_ name: String, _ fields: [String: Any] = [:], isError: Bool = false) {
-        let now = ProcessInfo.processInfo.systemUptime
+    private func recordDiagnostic(_ name: String, _ fields: [String: Any] = [:], isError: Bool = false,
+                                  isDeviationTransition: Bool = false) {
+        let now = LocationDiagnosticClock.now
         switch name {
-        case "network_changed", "location_quality_degraded", "accessory_lock_lost", "refresh_required",
+        case "network_changed", "location_quality_degraded", "accessory_lock_lost", "refresh_required", "session_stop_requested",
              "location_quality_recovered", "manual_retry", "location_update_silent", "location_observation_advisory":
             logStore.insertHistory(diagnostics.captureHistory(now: now))
         default: break
         }
-        var payload = diagnostics.context(now: now, incomingBatch: name.hasPrefix("location_batch_"))
+        let incomingBatch = name.hasPrefix("location_batch_")
+        var payload = diagnostics.context(now: now, incomingBatch: incomingBatch)
         if diagnostics.sessionID != nil {
+            let withEvidence = ProtocolLogExport.evidenceEvents.contains(name)
+            // A batch and its final sample share a single delegate-entry snapshot.
+            if let session, incomingBatch, let received = fields["ack_count"] as? Int {
+                let processed = session.acknowledgedPacketCount
+                if processed != received { payload["ack_count_at_processing"] = processed }
+            } else if let session, name != "location_sample" || fields["is_background"] == nil {
+                payload.merge(session.activityDiagnostics.fields(for: name, includeTiming: withEvidence)) { _, new in new }
+            }
             payload["is_background"] = LocationSessionDiagnostics.isBackground(
-                appState: fields["app_state"] as? String, fallback: !isAppInForeground
+                appState: fields["app_state"] as? String, fallback: payload["is_background"] as? Bool ?? !isAppInForeground
             )
-            payload["state"] = confirmationFilter.state.rawValue
-            payload["confirmed"] = confirmationFilter.state == .confirmed
-            payload["has_lock"] = confirmationFilter.state.hasLock
-            if ProtocolLogExport.evidenceEvents.contains(name) {
-                let decision = confirmationFilter.decision()
+            if payload["ack_count"] == nil && fields["ack_count"] == nil {
+                payload["ack_count"] = isStoppingSession ? snapshot.packetsAcknowledged : 0
+            }
+            // The lifecycle notification can precede the UI's foreground check.
+            // Project that check without consuming the real transition or its watchdog.
+            var logFilter = confirmationFilter
+            if diagnostics.fixed && logFilter.state.hasLock && (locationPermissionBlocked || preciseLocationUnavailable) {
+                logFilter.interrupt(kind: .authorizationOrClock)
+            } else if name == "app_foreground", diagnostics.fixed {
+                _ = logFilter.checkFreshness(at: Date())
+            }
+            payload["state"] = logFilter.state.rawValue
+            payload["confirmed"] = logFilter.state == .confirmed
+            payload["has_lock"] = logFilter.state.hasLock
+            if withEvidence {
+                if name == "app_foreground" { diagnostics.enteredForeground(at: now) }
+                if name == "app_background" || name == "app_foreground" {
+                    payload["listener_active"] = keepAlive.isActivelyListening
+                    payload["is_subscribed"] = !snapshot.activeSentences.isEmpty
+                    payload["has_ack"] = session?.hasCurrentLocationAcknowledgements(for: snapshot) == true
+                }
+                let decision = logFilter.decision()
                 payload.merge(diagnostics.evidenceFields(silenceLimit: locationSilenceLimit, now: now,
                                                          decision: decision)) { _, new in new }
-                if let displayState = currentFixedDisplayState(decision: decision, uptime: now) {
-                    payload["display_state"] = displayState.rawValue
+                if let presentation = currentFixedPresentation(decision: decision, evidenceTime: now) {
+                    payload["display_state"] = presentation.detail.rawValue
                 }
             }
             payload["is_guide_active"] = isLocationRefreshGuideActive
-            payload["ack_count"] = session?.acknowledgedPacketCount ?? (isStoppingSession ? snapshot.packetsAcknowledged : 0)
         }
         payload.merge(fields) { _, updated in updated }
         payload["event"] = name
@@ -730,7 +768,9 @@ public final class iRelocViewModel: ObservableObject {
             appendEvent(ProtocolEvent(name: name, detail: "{}", isError: isError))
             return
         }
-        appendEvent(ProtocolEvent(name: name, detail: String(decoding: data, as: UTF8.self), isError: isError))
+        var event = ProtocolEvent(name: name, detail: String(decoding: data, as: UTF8.self), isError: isError)
+        event.isDeviationTransition = isDeviationTransition
+        appendEvent(event)
     }
 
     private var diagnosticTargetRange: String {
@@ -746,19 +786,19 @@ public final class iRelocViewModel: ObservableObject {
     }
 
     private func requireLocationRefresh(reason: String) {
-        guard snapshot.isRunning, !isStoppingSession, !locationPermissionBlocked, !isStrictlyConfirmed else { return }
+        guard snapshot.isRunning, !isStoppingSession, !locationPermissionBlocked,
+              !preciseLocationUnavailable, !isStrictlyConfirmed else { return }
         guard !needsLocationServiceRefresh || reason == "post_refresh_timeout" else { return }
         if diagnostics.fixed {
             refreshReview.request(reason)
             syncConfirmationUI()
         } else {
-            presentLocationReview(reason: reason)
+            presentLocationReview(reason: reason, observe: false)
         }
     }
 
-    private func presentLocationReview(reason: String) {
+    private func presentLocationReview(reason: String, observe: Bool) {
         diagnostics.startIncident(reason)
-        let observe = telemetryStore.locationNotice?.isQualityWarning == true
         needsLocationServiceRefresh = !observe
         recordDiagnostic(observe ? "location_observation_advisory" : "refresh_required",
                          ["reason": reason, "advice": observe ? "observe" : "check"])
@@ -1856,12 +1896,13 @@ public final class iRelocViewModel: ObservableObject {
                             || self.snapshot.minimumUpdateInterval != snap.minimumUpdateInterval
                             || self.snapshot.lastError != snap.lastError
 
+                        let lostSubscription = self.diagnostics.fixed && snap.isRunning
+                            && !self.snapshot.activeSentences.isEmpty && snap.activeSentences.isEmpty
                         if self.snapshot.activeSentences.isEmpty && !snap.activeSentences.isEmpty {
                             self.observationWindow = LocationObservationWindow()
                             self.verticalTrend = LocationVerticalTrend()
                             self.confirmationFilter.noteCadenceBreak()
                             self.diagnostics.resetWindow()
-                            self.telemetryStore.locationNotice = nil
                             self.isReconnectingLink = false
                             self.needsLocationServiceRefresh = false
                             self.refreshReview = LocationRefreshReview()
@@ -1869,8 +1910,12 @@ public final class iRelocViewModel: ObservableObject {
                         if self.isAppInForeground || stateChanged || !self.isAccessoryLocationConfirmed {
                             self.pendingBackgroundSnapshot = nil
                             self.snapshot = snap
-                            self.updateInjectionPhase()
-                            if stateChanged { self.syncConfirmationUI() }
+                            if lostSubscription {
+                                self.beginSubscriptionGap()
+                            } else {
+                                self.updateInjectionPhase()
+                                if stateChanged { self.syncConfirmationUI() }
+                            }
                         } else {
                             self.pendingBackgroundSnapshot = snap
                         }
@@ -2013,6 +2058,11 @@ public final class iRelocViewModel: ObservableObject {
             }
         )
         newSession.setFallbackRealLocation(lastKnownRealLocation)
+        // A session started by a shortcut may never receive a background transition.
+        if UIApplication.shared.applicationState == .background {
+            newSession.activityDiagnostics.beginBackground()
+        }
+        keepAlive.deliveryContext.bind(newSession.activityDiagnostics)
         self.session = newSession
         var starting = SessionSnapshot()
         starting.isRunning = true
@@ -2189,13 +2239,36 @@ public final class iRelocViewModel: ObservableObject {
         }
     }
 
+    /// A precision-only change does not necessarily change CLAuthorizationStatus.
+    /// Never let a candidate or confirmation span a reduced-accuracy interval.
+    private func handleAccuracyChange(reduced: Bool) {
+        guard isLocationReducedAccuracy != reduced else { return }
+        isLocationReducedAccuracy = reduced
+        guard snapshot.isRunning, diagnostics.fixed, !locationPermissionBlocked else { return }
+        cancelSubscriptionWait()
+        postRefreshRecoveryTask?.cancel()
+        postRefreshRecoveryTask = nil
+        if !reduced { session?.resetLocationAcknowledgements() }
+        interruptLocationObservation(reason: reduced ? "accuracy_reduced" : "accuracy_restored")
+        guard !reduced else { return }
+        if isLocationRefreshGuideActive && locationRefreshSawDisabled {
+            schedulePostRefreshRecoveryWatchdog()
+        } else {
+            resumeSessionObservation()
+        }
+    }
+
     private func handleLocationAuthorizationChange(_ status: CLAuthorizationStatus) {
         let previous = locationAuthorizationStatus
         guard status != previous else { return }
         let regainedAccess = (locationPermissionBlocked || previous == .notDetermined)
             && (status == .authorizedAlways || status == .authorizedWhenInUse)
         locationAuthorizationStatus = status
-        isLocationReducedAccuracy = coreLocation.isReducedAccuracy
+        if locationPermissionBlocked || regainedAccess {
+            isLocationReducedAccuracy = coreLocation.isReducedAccuracy
+        } else {
+            handleAccuracyChange(reduced: coreLocation.isReducedAccuracy)
+        }
         // A subscription can end before permission changes, including before the first lock.
         recordDiagnostic("authorization_changed", [
             "previous_auth": previous.diagnosticName, "auth": status.diagnosticName
@@ -2350,7 +2423,7 @@ public final class iRelocViewModel: ObservableObject {
     /// An authenticated link can still be waiting for the first location request.
     private func resumeSessionObservation() {
         guard snapshot.isRunning, snapshot.authenticated, !isStrictlyConfirmed,
-              !locationPermissionBlocked, !isLocationRefreshGuideActive else { return }
+              !locationPermissionBlocked, !preciseLocationUnavailable, !isLocationRefreshGuideActive else { return }
         if snapshot.activeSentences.isEmpty {
             handleSessionAuthenticated(forceRestartLocation: false)
         } else {
@@ -2373,9 +2446,14 @@ public final class iRelocViewModel: ObservableObject {
         isReconnectingLink = false
         updateInjectionPhase()
         syncConfirmationUI()
-        guard !locationPermissionBlocked, !isLocationRefreshGuideActive else { return }
+        guard !locationPermissionBlocked, !preciseLocationUnavailable, !isLocationRefreshGuideActive else { return }
 
         coordinateSubscriptionWake()
+    }
+
+    private func shouldObserveMissingSubscription(at now: TimeInterval = LocationDiagnosticClock.now) -> Bool {
+        snapshot.activeSentences.isEmpty && !preciseLocationUnavailable
+            && diagnostics.matchingWhileUnsubscribed(silenceLimit: locationSilenceLimit, now: now)
     }
 
     /// Serialized subscription wake-up escalation if `locationd` doesn't dispatch 0xFFFA promptly.
@@ -2394,7 +2472,9 @@ public final class iRelocViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: delayNs)
                 guard !Task.isCancelled, let self, self.snapshot.isRunning,
                       self.subscriptionWakeGeneration == wakeGeneration else { return }
-                if !self.snapshot.activeSentences.isEmpty { return }
+                if !self.snapshot.activeSentences.isEmpty || self.preciseLocationUnavailable { return }
+                // Preserve the listener while the system is still delivering matching fixes.
+                if attempt == 3 && self.shouldObserveMissingSubscription() { continue }
                 self.appendEvent(ProtocolEvent(
                     name: "auto_subscription_pulse",
                     detail: "{\"event\":\"auto_subscription_pulse\",\"attempt\":\(attempt),\"mode\":\"\(attempt < 3 ? "nudge" : "pulse")\"}"
@@ -2409,9 +2489,9 @@ public final class iRelocViewModel: ObservableObject {
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard !Task.isCancelled, let self, self.snapshot.isRunning,
                   self.subscriptionWakeGeneration == wakeGeneration else { return }
-            if !self.snapshot.activeSentences.isEmpty { return }
+            if !self.snapshot.activeSentences.isEmpty || self.preciseLocationUnavailable { return }
 
-            if self.canTriggerAutoReconnect() {
+            if self.canTriggerAutoReconnect() && !self.shouldObserveMissingSubscription() {
                 self.lastAutoReconnectAt = ProcessInfo.processInfo.systemUptime
                 self.isReconnectingLink = true
                 self.syncConfirmationUI()
@@ -2471,9 +2551,16 @@ public final class iRelocViewModel: ObservableObject {
         scheduleLockWatchdog()
     }
 
+    // Start the new window at the empty snapshot. A later stop notification
+    // must not erase a measurement already received during the same gap.
+    private func beginSubscriptionGap(explicitStop: Bool = true) {
+        guard diagnostics.subscriptionStopped() || !diagnostics.fixed else { return }
+        let reason = explicitStop ? "subscription_stopped" : "subscription_withdrawn"
+        interruptLocationObservation(reason: diagnostics.fixed ? "no_subscription" : reason)
+    }
+
     private func handleLocationStoppedBySystem(explicitStop: Bool = true) {
-        diagnostics.subscriptionStopped()
-        interruptLocationObservation(reason: explicitStop ? "subscription_stopped" : "subscription_withdrawn")
+        beginSubscriptionGap(explicitStop: explicitStop)
 
         // Debounce 0xFFFC by 0.9s during PiP refresh so transient app-switch hiccups never falsely
         // start the countdown before the user actually toggles Location Services off.
@@ -2557,7 +2644,8 @@ public final class iRelocViewModel: ObservableObject {
     }
 
     private func scheduleLockWatchdog() {
-        guard snapshot.isRunning, !locationPermissionBlocked, !snapshot.activeSentences.isEmpty, !isStrictlyConfirmed,
+        guard snapshot.isRunning, !locationPermissionBlocked, !preciseLocationUnavailable,
+              !snapshot.activeSentences.isEmpty, !isStrictlyConfirmed,
               !isLocationRefreshGuideActive, lockWatchdogTask == nil else { return }
         lockWatchdogTask = Task { @MainActor [weak self] in
             // Stage 1 (2.0s): boost valid NMEA stream to 5 Hz + non-destructive CoreLocation nudge.
@@ -2593,9 +2681,9 @@ public final class iRelocViewModel: ObservableObject {
 
     private static func interruptionKind(for reason: String?) -> LocationConfirmationFilter.InterruptionKind {
         switch reason {
-        case "reconnecting", "subscription_stopped", "subscription_withdrawn":
+        case "reconnecting", "subscription_stopped", "subscription_withdrawn", "no_subscription":
             return .softReconnect
-        case "authorization_lost", "authorization_regained", "clock_changed":
+        case "authorization_lost", "authorization_regained", "clock_changed", "accuracy_reduced", "accuracy_restored":
             return .authorizationOrClock
         default:
             return .motionInterrupt
@@ -2624,9 +2712,7 @@ public final class iRelocViewModel: ObservableObject {
             confirmationFilter.interrupt(kind: Self.interruptionKind(for: interruptionReason))
             if hadLock, let interruptionReason {
                 // Stamp the window that lost confirmation before clearing its last fix.
-                diagnostics.startIncident(interruptionReason)
-                diagnostics.recordLoss()
-                recordDiagnostic("accessory_lock_lost", ["reason": interruptionReason])
+                recordLockLoss(reason: interruptionReason)
             }
         } else {
             let effectiveFixed = fixedMode ?? diagnostics.fixed
@@ -2640,13 +2726,10 @@ public final class iRelocViewModel: ObservableObject {
         }
         if let lockedFixedTargetRange { confirmationFilter.setTargetRange(lockedFixedTargetRange) }
         verticalTrend = LocationVerticalTrend()
-        telemetryStore.locationNotice = nil
         if snapshot.isRunning {
             if changingTarget { diagnostics.targetChanged() }
             else {
-                diagnostics.resetWindow(discardReference: interruptionReason == "clock_changed"
-                                        || interruptionReason == "authorization_lost"
-                                        || interruptionReason == "authorization_regained")
+                diagnostics.resetWindow(discardReference: Self.interruptionKind(for: interruptionReason) == .authorizationOrClock)
             }
         }
         let targetLock = interrupted ? confirmationFilter.state.hasLock : false
@@ -2674,79 +2757,63 @@ public final class iRelocViewModel: ObservableObject {
         restoreStartedAt = checkingRestore && !isStoppingSession ? now : nil
         if snapshot.isRunning {
             interruptLocationObservation(reason: "clock_changed", now: now)
-            scheduleLockWatchdog()
+            // A deferred subscription wake has already finished. Re-arm the missing
+            // subscription path instead of waiting for a fix watchdog that requires it.
+            if diagnostics.fixed && snapshot.activeSentences.isEmpty && !isReconnectingLink {
+                resumeSessionObservation()
+            } else {
+                scheduleLockWatchdog()
+            }
         } else {
             observationWindow = LocationObservationWindow(start: now)
         }
     }
 
-    private func currentFixedDisplayState(decision: ConfirmationDecision, uptime: TimeInterval) -> FixedLocationDisplayState? {
-        guard snapshot.isRunning, !isStoppingSession, diagnostics.fixed, snapshot.mode == .send else {
-            return nil
-        }
-        return diagnostics.fixedDisplayState(
+    private func currentFixedPresentation(decision: ConfirmationDecision, evidenceTime: TimeInterval) -> FixedLocationPresentation? {
+        guard snapshot.isRunning, !isStoppingSession, diagnostics.fixed, snapshot.mode == .send else { return nil }
+        return diagnostics.fixedPresentation(
             decision: decision,
             permissionBlocked: locationPermissionBlocked,
-            reducedAccuracy: isLocationReducedAccuracy,
+            reducedAccuracy: preciseLocationUnavailable,
             authenticated: snapshot.authenticated,
             subscribed: !snapshot.activeSentences.isEmpty,
             reconnecting: isReconnectingLink,
             silenceLimit: locationSilenceLimit,
-            subscriptionTimedOut: needsLocationServiceRefresh,
-            now: uptime
+            refreshRequested: needsLocationServiceRefresh,
+            guideActive: isLocationRefreshGuideActive,
+            now: evidenceTime
         )
     }
 
-    private func fixedProgress(for decision: ConfirmationDecision) -> FixedLocationProgress? {
-        guard !locationPermissionBlocked, !isLocationReducedAccuracy else { return nil }
-        if isReconnectingLink { return .reconnecting }
-        if !snapshot.authenticated { return .connecting }
-        if snapshot.activeSentences.isEmpty { return needsLocationServiceRefresh ? nil : .waitingSubscription }
-        if decision.awaitingRecoveryDwell { return .awaitingDwell }
-        if decision.awaitingSecondFix { return .waitingForSecond }
-        return nil
-    }
-
-    private func syncConfirmationUI(now: Date = Date(), uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard snapshot.isRunning, !isStoppingSession else {
-            telemetryStore.fixedProgress = nil
-            if telemetryStore.fixedDisplayState != nil { telemetryStore.fixedDisplayState = nil }
-            if telemetryStore.measuredSummary != nil { telemetryStore.measuredSummary = nil }
-            if telemetryStore.locationNotice != nil { telemetryStore.locationNotice = nil }
+    private func syncConfirmationUI(now: Date = Date(), evidenceTime: TimeInterval = LocationDiagnosticClock.now) {
+        guard snapshot.isRunning, !isStoppingSession, diagnostics.fixed else {
+            telemetryStore.fixedPresentation = nil
+            telemetryStore.measuredSummary = nil
             return
         }
         let decision = confirmationFilter.decision(at: now)
-        let notice = !locationPermissionBlocked && !isLocationReducedAccuracy
-            ? diagnostics.notice(silenceLimit: locationSilenceLimit, now: uptime, decision: decision) : nil
-        if telemetryStore.locationNotice != notice { telemetryStore.locationNotice = notice }
-
-        if diagnostics.fixed, !locationPermissionBlocked {
+        if !locationPermissionBlocked && !preciseLocationUnavailable {
+            let stillMatching = !isLocationRefreshGuideActive && shouldObserveMissingSubscription(at: evidenceTime)
+            let notice = diagnostics.notice(silenceLimit: locationSilenceLimit, now: evidenceTime, decision: decision)
+            // A late match can supersede a visible timeout. The existing evidence expiry
+            // or a contradictory reading will re-evaluate the deferred recovery once.
+            if stillMatching && needsLocationServiceRefresh { refreshReview.request("subscription_timeout") }
+            let observe = stillMatching || notice?.isQualityWarning == true
+            let deferred = refreshReview.observingSubscription
             let reason = refreshReview.takeIfReady(decision, promptVisible: needsLocationServiceRefresh,
-                                                    observingQuality: notice?.isQualityWarning == true)
+                                                   observingQuality: observe)
             if decision.state == .confirmed || decision.isWaitingForEvidence {
                 if needsLocationServiceRefresh { needsLocationServiceRefresh = false }
             } else if let reason {
-                presentLocationReview(reason: reason)
+                presentLocationReview(reason: reason, observe: observe)
+                if deferred && !observe && snapshot.authenticated && snapshot.activeSentences.isEmpty
+                    && !isLocationRefreshGuideActive && !isReconnectingLink && canTriggerAutoReconnect() {
+                    coordinateSubscriptionWake()
+                }
             }
         }
-
-        if let fixedState = currentFixedDisplayState(decision: decision, uptime: uptime) {
-            telemetryStore.fixedProgress = fixedProgress(for: decision)
-            if telemetryStore.fixedDisplayState != fixedState {
-                telemetryStore.fixedDisplayState = fixedState
-            }
-            let summary = diagnostics.measuredSummary(decision: decision)
-            if telemetryStore.measuredSummary != summary {
-                telemetryStore.measuredSummary = summary
-            }
-        } else {
-            telemetryStore.fixedProgress = nil
-            if telemetryStore.fixedDisplayState != nil { telemetryStore.fixedDisplayState = nil }
-            if telemetryStore.measuredSummary != nil { telemetryStore.measuredSummary = nil }
-            if notice?.isQualityWarning == true, needsLocationServiceRefresh {
-                needsLocationServiceRefresh = false
-            }
-        }
+        telemetryStore.fixedPresentation = currentFixedPresentation(decision: decision, evidenceTime: evidenceTime)
+        telemetryStore.measuredSummary = diagnostics.measuredSummary(decision: decision)
     }
 
     /// A confirmed fix can expire even if link ACKs continue. One task sleeps until
@@ -2796,20 +2863,29 @@ public final class iRelocViewModel: ObservableObject {
         guard let telemetry else { return }
         let now = Date()
         let delivery = coreLocation.lastDelivery
-        let uptime = ProcessInfo.processInfo.systemUptime
+        let evidenceTime = LocationDiagnosticClock.now
         if isAccessoryLocationConfirmed { checkFixFreshness(at: now) }
         else { rebaseLocationTimeIfNeeded(at: now) }
         // Do not let an old target's queued device fix change the range used to
         // confirm the new target, even indirectly via the last-known cache.
         if snapshot.isRunning {
+            if coreLocation.isReducedAccuracy && !loggedReducedAccuracyForSession {
+                loggedReducedAccuracyForSession = true
+                appendEvent(ProtocolEvent(
+                    name: "reduced_accuracy_detected",
+                    detail: "{\"event\":\"reduced_accuracy_detected\"}",
+                    isError: true
+                ))
+            }
             let valid = telemetry.latitude.isFinite && telemetry.longitude.isFinite
                 && CLLocationCoordinate2DIsValid(telemetry.coordinate)
             let rejection = valid
-                ? observationWindow.ingest(timestamp: telemetry.timestamp, now: now, authorized: !locationPermissionBlocked)
+                ? observationWindow.ingest(timestamp: telemetry.timestamp, now: now, authorized: !locationPermissionBlocked,
+                                           reducedAccuracy: preciseLocationUnavailable)
                 : .invalidCoordinate
             if let rejection {
-                diagnostics.recordIgnoredSample(rejection, delivery: delivery, now: uptime)
-                syncConfirmationUI(now: now, uptime: uptime)
+                diagnostics.recordIgnoredSample(rejection, delivery: delivery, now: evidenceTime)
+                syncConfirmationUI(now: now, evidenceTime: evidenceTime)
                 scheduleEvidenceExpiry()
                 return
             }
@@ -2882,14 +2958,6 @@ public final class iRelocViewModel: ObservableObject {
         }
 
         guard snapshot.isRunning else { return }
-        if coreLocation.isReducedAccuracy && !loggedReducedAccuracyForSession {
-            loggedReducedAccuracyForSession = true
-            appendEvent(ProtocolEvent(
-                name: "reduced_accuracy_detected",
-                detail: "{\"event\":\"reduced_accuracy_detected\"}",
-                isError: true
-            ))
-        }
         let expectedLoc = diagnostics.fixed ? targetLocation : (session?.currentComparisonLocation() ?? targetLocation)
         let targetCL = CLLocation(latitude: expectedLoc.latitude, longitude: expectedLoc.longitude)
         let reportedCL = CLLocation(latitude: telemetry.latitude, longitude: telemetry.longitude)
@@ -2899,7 +2967,7 @@ public final class iRelocViewModel: ObservableObject {
             telemetry,
             fixed: diagnostics.fixed,
             silenceLimit: diagnostics.fixed ? confirmationFilter.candidatePairingWindow : locationSilenceLimit,
-            receivedAt: delivery?.receivedAt ?? uptime
+            receivedAt: delivery?.receivedAt ?? evidenceTime
         )
 
         // Tight distance thresholds prevent stale dead-reckoned pins from falsely confirming a route.
@@ -2930,31 +2998,34 @@ public final class iRelocViewModel: ObservableObject {
             maxDistanceMeters = 80.0
         }
 
-        let hasFreshSessionPackets = session?.hasCurrentLocationAcknowledgements(for: snapshot) == true
+        let ackStatus = session?.locationAcknowledgementStatus(for: snapshot)
         let sample = LocationFixAssessment(
             range: targetRange(for: expectedLoc),
             accessory: telemetry.isProducedByAccessory, simulated: telemetry.isSimulatedBySoftware,
             horizontal: telemetry.horizontalAccuracy, vertical: telemetry.verticalAccuracy,
             age: fixAge, distance: distance, tolerance: maxDistanceMeters,
             increases: verticalTrend.increases, subscribed: !snapshot.activeSentences.isEmpty,
-            hasAcknowledgement: hasFreshSessionPackets, frozen: verticalTrend.frozen, fixed: diagnostics.fixed
+            hasAcknowledgement: ackStatus?.ready == true, frozen: verticalTrend.frozen, fixed: diagnostics.fixed
         )
         let previous = confirmationFilter.state
         let previousLock = previous.hasLock
         let evidence = diagnostics.fixed
-            ? diagnostics.positionEvidence(sample, location: telemetry, delivery: delivery, now: uptime) : nil
-        confirmationFilter.evaluate(sample, at: telemetry.timestamp, sustainedDeviation: evidence?.position == "outside_target")
+            ? diagnostics.positionEvidence(sample, location: telemetry, delivery: delivery, now: evidenceTime) : nil
+        confirmationFilter.evaluate(sample, at: telemetry.timestamp, sustainedDeviation: evidence?.sustainedDeviation == true)
         let decision = confirmationFilter.decision(at: now)
+        // A change in lock state already produces a business event with this evidence.
+        let highlightDeviation = previous == decision.state && diagnostics.beginsDeviation(evidence)
         if let fields = diagnostics.observe(
             sample, state: confirmationFilter.state, silenceLimit: locationSilenceLimit,
             location: telemetry,
-            delivery: delivery, movementBand: verticalTrend.movementBand, now: uptime,
+            delivery: delivery, ackCountAtProcessing: ackStatus?.total,
+            movementBand: verticalTrend.movementBand, now: evidenceTime,
             decision: decision, positionEvidence: evidence
         ) {
-            recordDiagnostic("location_sample", fields)
+            recordDiagnostic("location_sample", fields, isDeviationTransition: highlightDeviation)
         }
 
-        syncConfirmationUI(now: now, uptime: uptime)
+        syncConfirmationUI(now: now, evidenceTime: evidenceTime)
         // Learning a faster cadence can shorten an existing deadline even when
         // the new sample leaves the state unchanged.
         let freshFor = diagnostics.fixed && decision.state == .confirmed
@@ -2973,6 +3044,15 @@ public final class iRelocViewModel: ObservableObject {
             fields: sample.fields,
             decision: decision
         )
+    }
+
+    private func recordLockLoss(reason: String, fields: [String: Any] = [:]) {
+        var detail = fields
+        detail["reason"] = reason
+        diagnostics.startIncident(reason)
+        diagnostics.recordLoss()
+        let isError = Self.interruptionKind(for: reason) == .motionInterrupt
+        recordDiagnostic("accessory_lock_lost", detail, isError: isError)
     }
 
     private func handleQualityTransition(
@@ -3016,14 +3096,13 @@ public final class iRelocViewModel: ObservableObject {
         case .recovering:
             fixExpiryTask?.cancel()
             fixExpiryTask = nil
-            diagnostics.startIncident(reason)
-            var detail = fields
-            detail["reason"] = reason
             if diagnostics.fixed && (reason == "callback_timeout" || reason == "fix_timeout") {
+                diagnostics.startIncident(reason)
+                var detail = fields
+                detail["reason"] = reason
                 recordDiagnostic("location_update_silent", detail)
             } else {
-                diagnostics.recordLoss()
-                recordDiagnostic("accessory_lock_lost", detail, isError: true)
+                recordLockLoss(reason: reason, fields: fields)
             }
             scheduleEvidenceExpiry()
             // Withdraw confirmation immediately. Allow a bounded recovery window
@@ -3098,6 +3177,7 @@ public final class iRelocViewModel: ObservableObject {
         // Location Services OFF window without playing any silent audio.
         keepAlive.beginTransientBackgroundBridge(reason: "iReloc.LocationRefresh")
         isLocationRefreshGuideActive = true
+        syncConfirmationUI()
         locationRefreshSawDisabled = false
         locationRefreshRetryCount = 0
         recordDiagnostic("refresh_started", ["countdown_s": countdown, "target_range": diagnosticTargetRange])
@@ -3149,6 +3229,7 @@ public final class iRelocViewModel: ObservableObject {
         if wasInjectionGuide && snapshot.isRunning {
             keepAlive.endTransientBackgroundBridge()
             resumeSessionObservation()
+            syncConfirmationUI()
         }
         if wasRestoreGuide && !snapshot.isRunning {
             // Continue an interrupted check, or fall back to one normal check
@@ -3167,13 +3248,13 @@ public final class iRelocViewModel: ObservableObject {
     /// an immediate in-place longer retry if distant cache still resisted the first toggle.
     private func schedulePostRefreshRecoveryWatchdog() {
         // Authorization and repeated subscription callbacks can describe the same reopening.
-        guard postRefreshRecoveryTask == nil, !locationPermissionBlocked else { return }
+        guard postRefreshRecoveryTask == nil, !locationPermissionBlocked, !preciseLocationUnavailable else { return }
         postRefreshRecoveryTask = Task { @MainActor [weak self] in
             // 2.5s: if 0xFFFA hasn't returned yet after a long Location Services OFF window, wake it.
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard !Task.isCancelled, let self, self.snapshot.isRunning, self.isLocationRefreshGuideActive else { return }
             if self.isStrictlyConfirmed { return }
-            if self.snapshot.activeSentences.isEmpty {
+            if self.snapshot.activeSentences.isEmpty && !self.shouldObserveMissingSubscription() {
                 self.appendEvent(ProtocolEvent(
                     name: "post_refresh_wake_subscription",
                     detail: "{\"event\":\"post_refresh_wake_subscription\"}"
@@ -3193,7 +3274,7 @@ public final class iRelocViewModel: ObservableObject {
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard !Task.isCancelled, self.snapshot.isRunning, self.isLocationRefreshGuideActive else { return }
             if self.isStrictlyConfirmed { return }
-            if self.snapshot.activeSentences.isEmpty {
+            if self.snapshot.activeSentences.isEmpty && !self.shouldObserveMissingSubscription() {
                 self.appendEvent(ProtocolEvent(
                     name: "post_refresh_soft_reconnect",
                     detail: "{\"event\":\"post_refresh_soft_reconnect\"}"
@@ -3216,7 +3297,7 @@ public final class iRelocViewModel: ObservableObject {
     /// Manually triggers a zero-click iAP2 soft-reconnect + fast NMEA burst without leaving iReloc,
     /// guarded against already-confirmed locks, active reconnects, pending pairs, and rapid taps.
     public func retryAutoLock(force: Bool = false) {
-        guard snapshot.isRunning, !isStoppingSession, !locationPermissionBlocked else { return }
+        guard snapshot.isRunning, !isStoppingSession, !locationPermissionBlocked, !preciseLocationUnavailable else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
         let coolingDown = lastManualRetryAt > 0 && uptime - lastManualRetryAt < manualRetryCooldownSeconds
         if let reason = confirmationFilter.decision().retryBlockedReason(
@@ -3243,7 +3324,7 @@ public final class iRelocViewModel: ObservableObject {
             keepAlive.nudgeLocationSubscription()
             scheduleLockWatchdog()
         }
-        syncConfirmationUI(uptime: uptime)
+        syncConfirmationUI()
     }
 
     private func startLocationRefreshCountdown() {

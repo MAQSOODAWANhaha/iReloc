@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       draft_tag:
-        description: "Draft Release version (e.g. v1.0.0). Blank on a branch uploads a reader-visible Actions artifact."
+        description: "Draft version (e.g. v1.0.1). In public repos, blank requires allow_without_mfi."
         required: false
         type: string
       allow_without_mfi:
@@ -34,6 +34,11 @@ concurrency:
 jobs:
   build-and-release:
     name: Build Unsigned iOS IPA
+    # Public tags are source-only. Never put an MFi build in a reader-visible artifact.
+    if: >-
+      github.event.repository.private ||
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
+       (inputs.draft_tag != '' || inputs.allow_without_mfi))
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     env:
       IRELOC_ALLOW_MISSING_MFI: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !inputs.draft_tag && inputs.allow_without_mfi && 'YES' || 'NO' }}
@@ -68,7 +73,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [[ ! "$DRAFT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Use a draft version such as v1.0.0."
+            echo "::error::Use a draft version such as v1.0.1."
             exit 1
           fi
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')

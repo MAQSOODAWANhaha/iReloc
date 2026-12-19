@@ -39,6 +39,10 @@ struct LocationRefreshReview {
     private var pendingReason: String?
     private var advisorySent = false
 
+    var observingSubscription: Bool {
+        pendingReason == "subscription_timeout" && advisorySent
+    }
+
     mutating func request(_ reason: String) {
         if reason != pendingReason { advisorySent = false }
         pendingReason = reason

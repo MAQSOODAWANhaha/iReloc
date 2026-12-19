@@ -23,18 +23,9 @@ public final class LiveSessionTelemetryStore: ObservableObject {
             if injectionPhase != newValue { onControlsWillChange?() }
         }
     }
-    var fixedDisplayState: FixedLocationDisplayState? {
+    var fixedPresentation: FixedLocationPresentation? {
         willSet {
-            if fixedDisplayState != newValue {
-                objectWillChange.send()
-                onControlsWillChange?()
-            }
-        }
-    }
-
-    var fixedProgress: FixedLocationProgress? {
-        willSet {
-            if fixedProgress != newValue {
+            if fixedPresentation != newValue {
                 objectWillChange.send()
                 onControlsWillChange?()
             }
@@ -46,28 +37,6 @@ public final class LiveSessionTelemetryStore: ObservableObject {
             if measuredSummary != newValue {
                 objectWillChange.send()
             }
-        }
-    }
-
-    /// A new explanation can arrive without a phase transition. Suppress repeated
-    /// reports of the same condition, including for views observing this store.
-    var locationNotice: LocationNotice? {
-        willSet {
-            if locationNotice != newValue {
-                objectWillChange.send()
-                onControlsWillChange?()
-            }
-        }
-    }
-
-    var displayedLocationNotice: LocationNotice? {
-        guard snapshot.isRunning, snapshot.mode == .send, snapshot.authenticated,
-              !snapshot.activeSentences.isEmpty, !isStoppingSession else { return nil }
-        switch injectionPhase {
-        case .injectingPendingLock, .qualityDegraded, .recovering:
-            return locationNotice
-        case .idle, .connecting, .waitingSubscription, .activeConfirmed:
-            return nil
         }
     }
 

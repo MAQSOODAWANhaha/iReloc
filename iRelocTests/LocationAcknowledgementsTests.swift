@@ -39,9 +39,14 @@ final class LocationAcknowledgementsTests: XCTestCase {
         XCTAssertEqual(acknowledgements.total, 30)
         let next = acknowledgements.generationForPacket()
         acknowledgements.acknowledge(next)
-        XCTAssertFalse(acknowledgements.hasAcknowledgements(for: snapshot.locationSubscriptionID))
+        let pending = acknowledgements.status(for: snapshot.locationSubscriptionID)
         acknowledgements.acknowledge(next)
-        XCTAssertTrue(acknowledgements.hasAcknowledgements(for: snapshot.locationSubscriptionID))
+        let ready = acknowledgements.status(for: snapshot.locationSubscriptionID)
+        XCTAssertEqual(pending.total, 31)
+        XCTAssertFalse(pending.ready)
+        XCTAssertEqual(ready.total, 32)
+        XCTAssertTrue(ready.ready)
+        XCTAssertFalse(acknowledgements.status(for: nil).ready)
     }
 
     func testAuthorizationRecoveryWorksOnEitherSideOfASubscriptionCallback() {

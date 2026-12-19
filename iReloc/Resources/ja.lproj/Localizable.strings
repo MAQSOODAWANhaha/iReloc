@@ -299,6 +299,7 @@
 
 /* Protocol Logs & Telemetry */
 "logs.title" = "テレメトリとログ";
+"logs.category.business" = "主なイベント";
 "logs.category.all" = "すべて";
 "logs.category.diagnostics" = "診断";
 "logs.category.nmea" = "NMEA";
@@ -309,9 +310,13 @@
 "logs.events_count" = "%d件のイベント";
 "logs.dropped_channels" = "診断 %d 件、通信 %d 件";
 "logs.dropped" = "古いログを %d 件削除済み";
-"logs.empty.title" = "プロトコルイベントはありません";
-"logs.empty.subtitle" = "位置情報セッションを開始すると、iAP2ハンドシェイクとNMEAストリームをリアルタイムで確認できます。";
-"logs.search.prompt" = "イベントを検索（例：FFFA / acknowledged）";
+"logs.empty.title" = "ログはありません";
+"logs.empty.subtitle" = "位置情報セッションを開始すると、ここにイベントが表示されます。";
+"logs.empty.category.title" = "このカテゴリにはイベントがありません";
+"logs.empty.category.subtitle" = "「すべて」で他のイベントを確認できます。";
+"logs.empty.search.title" = "一致するイベントがありません";
+"logs.empty.search.subtitle" = "検索語またはカテゴリを変更してください。";
+"logs.search.prompt" = "「%@」内を検索";
 "logs.telemetry.title" = "CoreLocation リアルタイム計測";
 "logs.telemetry.age" = "最新の測位 · %.0f 秒前";
 "logs.telemetry.stale_age" = "期限切れの測位 · %.0f 秒前";
@@ -592,11 +597,12 @@
 "accessibility.save_route" = "ルートを保存";
 "map.fixed.confirmed.title" = "位置を確認済み ✓";
 "map.fixed.horizontal_match_vertical_risk.title" = "水平位置が一致 ✓";
-"map.fixed.waiting_initial_confirmation.title" = "初回確認を待機中…";
+"map.fixed.waiting_initial_confirmation.title" = "確認待ち";
+"map.fixed.review.title" = "位置を再確認中";
 "map.fixed.awaiting_update.title" = "位置更新を待機中";
 "map.fixed.quality_insufficient.title" = "位置品質が不足";
 "map.fixed.reviewing_deviation.title" = "ずれを確認中…";
-"map.fixed.sustained_deviation.title" = "目標から継続的に逸脱";
+"map.fixed.sustained_deviation.title" = "目標から逸脱";
 "map.fixed.suspected_snapback.title" = "現在地への戻りの疑い";
 "map.fixed.service_fault.title" = "位置情報サービス異常";
 "map.fixed.reconnecting.title" = "再接続中…";
@@ -614,6 +620,7 @@
 "map.fixed.measured.vertical_risk_note" = "水平位置は目標に一致（%@ · ±%.0fm）。垂直精度の低下を監視中。";
 "map.fixed.waiting_initial.detail" = "目標座標を送信し、システムの初回確認を検証しています…";
 "map.fixed.awaiting_update.detail" = "前回の測位は目標から %@（%d秒前）。現在の位置を再確認中です。";
+"map.fixed.awaiting_update.unsubscribed_detail" = "前回の測位は目標から %@（%d秒前）。位置情報の購読再開を待っています。";
 "map.fixed.awaiting_update.no_age" = "以前に確認済みです。次の位置更新を待っています…";
 "map.fixed.quality_insufficient.detail" = "水平精度、ソース、または鮮度が確認基準を満たしていません。";
 "map.fixed.reviewing_deviation.detail" = "目標から離れた座標を受信しました。継続的な逸脱か確認中です…";

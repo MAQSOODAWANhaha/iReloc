@@ -9,19 +9,21 @@ struct ProtocolLogsView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var filterText = ""
-    @State private var categoryFilter: LogCategory = .all
+    @State private var categoryFilter: LogCategory = .business
     @State private var copiedBanner = false
     @State private var copiedBannerTask: Task<Void, Never>?
     @State private var scrollTask: Task<Void, Never>?
 
     enum LogCategory: String, CaseIterable, Identifiable {
-        case all
+        case business
         case diagnostics
+        case all
         case nmea
         case errors
         var id: String { rawValue }
         var title: String {
             switch self {
+            case .business: return L10n.tr("logs.category.business")
             case .all: return L10n.tr("logs.category.all")
             case .diagnostics: return L10n.tr("logs.category.diagnostics")
             case .nmea: return L10n.tr("logs.category.nmea")
@@ -42,9 +44,12 @@ struct ProtocolLogsView: View {
         return f
     }()
 
-    private var filteredEvents: [ProtocolEvent] {
+    private var filteredEvents: (events: [ProtocolEvent], emptyKey: String) {
+        guard !logStore.events.isEmpty else { return ([], "logs.empty") }
         let base: [ProtocolEvent]
         switch categoryFilter {
+        case .business:
+            base = logStore.events.filter { ProtocolLogStore.isBusinessEvent($0) }
         case .all:
             base = logStore.events
         case .diagnostics:
@@ -62,16 +67,17 @@ struct ProtocolLogsView: View {
         }
 
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return base }
-        return base.filter {
+        guard !base.isEmpty, !q.isEmpty else { return (base, "logs.empty.category") }
+        let matches = base.filter {
             $0.name.lowercased().contains(q) || $0.detail.lowercased().contains(q)
         }
+        return (matches, "logs.empty.search")
     }
 
     private static let bottomAnchorID = "ireloc-logs-bottom-anchor"
 
     var body: some View {
-        let events = filteredEvents
+        let (events, emptyKey) = filteredEvents
         let compact = verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize
 
         ZStack {
@@ -86,9 +92,9 @@ struct ProtocolLogsView: View {
                         logControls(eventCount: events.count)
                     }
                     if events.isEmpty && !compact {
-                        emptyLogState
+                        emptyLogState(key: emptyKey)
                     } else {
-                        scrollableLogs(events, compact: compact)
+                        scrollableLogs(events, compact: compact, emptyKey: emptyKey)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -157,15 +163,15 @@ struct ProtocolLogsView: View {
         }
     }
 
-    private var emptyLogState: some View {
+    private func emptyLogState(key: String) -> some View {
         VStack(spacing: 10) {
             Image(systemName: "doc.text.magnifyingglass")
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(iRelocTheme.onSurfaceVariant.opacity(0.75))
-            Text(L10n.tr("logs.empty.title"))
+            Text(L10n.tr("\(key).title"))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(iRelocTheme.onSurface)
-            Text(L10n.tr("logs.empty.subtitle"))
+            Text(L10n.tr("\(key).subtitle"))
                 .font(.caption)
                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 .multilineTextAlignment(.center)
@@ -174,7 +180,7 @@ struct ProtocolLogsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func scrollableLogs(_ events: [ProtocolEvent], compact: Bool) -> some View {
+    private func scrollableLogs(_ events: [ProtocolEvent], compact: Bool, emptyKey: String) -> some View {
         // In landscape, allow the dashboard to scroll away. Incoming packets must
         // not pull the controls off screen while the user is selecting a filter.
         let latestEventID = compact ? nil : events.last?.id
@@ -185,7 +191,7 @@ struct ProtocolLogsView: View {
                         logControls(eventCount: events.count)
                     }
                     if events.isEmpty {
-                        emptyLogState.padding(.vertical, 16)
+                        emptyLogState(key: emptyKey).padding(.vertical, 16)
                     } else {
                         logRows(events)
                     }
@@ -281,7 +287,7 @@ struct ProtocolLogsView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(iRelocTheme.primary)
 
-                TextField(L10n.tr("logs.search.prompt"), text: $filterText)
+                TextField(L10n.format("logs.search.prompt", categoryFilter.title), text: $filterText)
                     .font(.subheadline)
                     .foregroundStyle(iRelocTheme.onSurface)
                     .textInputAutocapitalization(.never)

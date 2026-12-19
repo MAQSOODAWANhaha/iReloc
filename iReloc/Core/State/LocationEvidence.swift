@@ -50,9 +50,20 @@ struct LocationEvidence {
     private var firstNearReference: Date?
     private(set) var outsideStreak = 0
     private(set) var deviceStreak = 0
+    private var firstFarDevice: Date?
+    private var previousFarDevice: Date?
+    private(set) var farNonAccessoryStreak = 0
     private(set) var baselineRelation = "unknown"
     private(set) var position = "unknown"
     private(set) var notice: LocationNotice?
+
+    // An independent device streak can require a fresh pair even with no link.
+    // Only linked readings can establish an off-target position or a snapback.
+    var sustainedDeviation: Bool {
+        if position == "outside_target" { return true }
+        guard outsideStreak == 0, let firstFarDevice, let previousFarDevice else { return false }
+        return previousFarDevice.timeIntervalSince(firstFarDevice) >= 1
+    }
 
     mutating func start(reference: LiveLocationTelemetry?, at now: Date) {
         self = Self()
@@ -81,6 +92,13 @@ struct LocationEvidence {
     }
 
     mutating func breakStreak() {
+        firstFarDevice = nil
+        previousFarDevice = nil
+        farNonAccessoryStreak = 0
+        breakLinkedStreak()
+    }
+
+    private mutating func breakLinkedStreak() {
         if position == "outside_target" || position == "checking_deviation" {
             position = "unknown"
             notice = nil
@@ -110,8 +128,31 @@ struct LocationEvidence {
         baselineRelation = "unknown"
         notice = nil
         if confirmed { confirmedTarget = true }
-        guard fix.fixed, fix.subscribed, fix.hasAcknowledgement, fix.fresh else {
+        guard fix.fixed, fix.fresh else {
             breakStreak()
+            return
+        }
+        // Count system observations even when the link is down. This counter
+        // never grants a lock or decides whether the device returned to its baseline.
+        let time = location.timestamp
+        let clearlyOutside = fix.horizontal.isFinite && fix.horizontal >= 0
+            && fix.distance > fix.tolerance + fix.horizontal
+        let distantDevice = confirmedTarget && fix.accessory == false && fix.simulated == false && clearlyOutside
+        if distantDevice {
+            let gap = previousFarDevice.map { time.timeIntervalSince($0) } ?? 0
+            if gap <= 0 || gap >= Self.deviationContinuityLimit {
+                firstFarDevice = time
+                farNonAccessoryStreak = 0
+            }
+            farNonAccessoryStreak += 1
+            previousFarDevice = time
+        } else {
+            firstFarDevice = nil
+            previousFarDevice = nil
+            farNonAccessoryStreak = 0
+        }
+        guard fix.subscribed, fix.hasAcknowledgement else {
+            breakLinkedStreak()
             return
         }
         guard let accessory = fix.accessory, fix.simulated != true else {
@@ -119,7 +160,9 @@ struct LocationEvidence {
             notice = .unknownSource
             return
         }
-        guard !fix.lowAccuracy else {
+        // A coarse device fix may still exclude the entire target area. It cannot
+        // confirm the target or establish that the device returned to its baseline.
+        guard !fix.lowAccuracy || distantDevice else {
             breakStreak()
             notice = .lowAccuracy
             return
@@ -130,17 +173,16 @@ struct LocationEvidence {
             else if fix.frozen { notice = .verticalTrend }
             return
         }
-        guard confirmedTarget, fix.distance > fix.tolerance + fix.horizontal else {
+        guard confirmedTarget, clearlyOutside else {
             breakStreak()
             notice = accessory || confirmedTarget ? .checkingDeviation : .deviceSource
             return
         }
 
-        let time = location.timestamp
         let deviationGapLimit = fix.fixed ? max(Self.deviationContinuityLimit, silenceLimit) : silenceLimit
         if let previousOutside {
             let gap = time.timeIntervalSince(previousOutside)
-            if gap <= 0 || gap >= deviationGapLimit || outsideAccessory != accessory { breakStreak() }
+            if gap <= 0 || gap >= deviationGapLimit || outsideAccessory != accessory { breakLinkedStreak() }
         }
         previousOutside = time
         outsideAccessory = accessory
@@ -156,6 +198,10 @@ struct LocationEvidence {
             return
         }
         deviceStreak += 1
+        guard !fix.lowAccuracy else {
+            firstNearReference = nil
+            return
+        }
         guard let reference, reference.isUsableDeviceFix(at: now, maximumAge: Self.referenceLifetime) else {
             if self.reference != nil { referenceStatus = "expired" }
             self.reference = nil

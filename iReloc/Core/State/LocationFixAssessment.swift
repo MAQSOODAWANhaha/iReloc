@@ -65,6 +65,7 @@ struct LocationFixAssessment {
 struct LocationObservationWindow {
     enum Rejection: String, CaseIterable {
         case unauthorized = "ignored_unauthorized"
+        case reducedAccuracy = "ignored_reduced_accuracy"
         case beforeWindow = "ignored_before_window"
         case future = "ignored_future"
         case stale = "ignored_stale"
@@ -85,8 +86,9 @@ struct LocationObservationWindow {
     }
 
     /// Only an accepted sample advances the window. Count a rejected callback once.
-    mutating func ingest(timestamp: Date, now: Date, authorized: Bool = true) -> Rejection? {
+    mutating func ingest(timestamp: Date, now: Date, authorized: Bool = true, reducedAccuracy: Bool = false) -> Rejection? {
         guard authorized else { return .unauthorized }
+        guard !reducedAccuracy else { return .reducedAccuracy }
         guard timestamp >= start else { return .beforeWindow }
         guard timestamp <= now else { return .future }
         guard now.timeIntervalSince(timestamp) < LocationFixAssessment.maximumAge else { return .stale }
@@ -466,7 +468,7 @@ struct LocationConfirmationFilter {
                 || (fix.reason == .outsideTarget && fix.distance.isFinite && fix.distance > fix.tolerance + fix.horizontal))
             if fix.fixed {
                 verticalRiskActive = fix.frozen
-                if departure { requiresStrictReconfirmation = true }
+                if departure || sustainedDeviation { requiresStrictReconfirmation = true }
             }
             // The timer may already be waiting past stallTimeout for this candidate.
             // Recheck at receipt time as soon as the follow-up disqualifies it.

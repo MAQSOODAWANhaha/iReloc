@@ -52,6 +52,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private nonisolated(unsafe) var backgroundTaskBox: TaskIDBox?
     private nonisolated(unsafe) var watchdogTimer: DispatchSourceTimer?
+    nonisolated let deliveryContext: LocationDeliveryContext
     private var subscriptionGeneration: UInt64 = 0
     private var isActive = false
     private var locationSubscriptionActive = false
@@ -88,7 +89,12 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         locationManager.accuracyAuthorization
     }
 
-    public override init() {
+    public override convenience init() {
+        self.init(deliveryContext: LocationDeliveryContext())
+    }
+
+    init(deliveryContext: LocationDeliveryContext) {
+        self.deliveryContext = deliveryContext
         super.init()
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
@@ -122,7 +128,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     /// Arms a short-lived OS background task before iAP2 auth completes so we don't wake internal GPS
     /// early and poison `locationd`'s fusion cache, while still surviving an immediate app switch.
     public func prepareForSession() {
-        sessionStartedAt = Self.monotonicNow
+        sessionStartedAt = LocationDiagnosticClock.now
         subscriptionGeneration &+= 1
         errorDiagnostics.reset()
         isActive = true
@@ -230,6 +236,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     public func stop() {
+        deliveryContext.bind(nil)
         subscriptionGeneration &+= 1
         isActive = false
         locationSubscriptionActive = false
@@ -494,6 +501,8 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
 
     @objc private func handleWillEnterForeground() {
         guard isActive else { return }
+        // Settings may have changed before the authorization delegate is delivered.
+        onAuthorizationChange?(locationManager.authorizationStatus, locationManager.accuracyAuthorization)
         if locationSubscriptionActive {
             startBackgroundLocation(forceRestart: false)
             if !keepTransientTaskActive {
@@ -548,9 +557,10 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
-        let delivery = LocationDelivery(receivedAt: ProcessInfo.processInfo.systemUptime, batchCount: locations.count)
+        let receipt = deliveryContext.capture(batchCount: locations.count, keepalive: true)
         runOnMainActor { [weak self] in
-            guard let self, self.isActive, delivery.receivedAt >= self.sessionStartedAt else { return }
+            guard let self, self.isActive, receipt.receivedAt >= self.sessionStartedAt else { return }
+            let delivery = self.deliveryContext.processing(receipt)
             LocationDiagnosticSource.keepalive.reportBatch(locations, delivery: delivery, to: self.onDiagnostic)
             if loc.horizontalAccuracy >= 0 { self.errorDiagnostics.reset() }
             self.lastLocationCallbackAt = Self.monotonicNow
@@ -565,7 +575,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     public nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        let receivedAt = ProcessInfo.processInfo.systemUptime
+        let receivedAt = LocationDiagnosticClock.now
         let failure = LocationErrorDiagnostics.Failure(error)
         runOnMainActor { [weak self] in
             guard let self, self.isActive, receivedAt >= self.sessionStartedAt,

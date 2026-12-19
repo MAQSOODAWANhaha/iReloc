@@ -62,10 +62,7 @@ public struct PlaceSearchResult: Identifiable, Sendable {
 }
 
 enum SearchHTTPConfig {
-    static let userAgent: String = {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1"
-        return "iReloc/\(ver) (+https://ireloc.com)"
-    }()
+    static let userAgent = "iReloc/\(AppUpdateChecker.currentAppVersion) (+https://ireloc.com)"
 }
 
 /// Normalizes mixed-script international addresses (e.g. `"85 Westcombe Ave, Croydon CR0 3DF英国"`)

@@ -299,6 +299,7 @@
 
 /* 實測與日誌 */
 "logs.title" = "定位實測與日誌";
+"logs.category.business" = "主要事件";
 "logs.category.all" = "全部";
 "logs.category.diagnostics" = "診斷";
 "logs.category.nmea" = "NMEA";
@@ -309,9 +310,13 @@
 "logs.events_count" = "%d 筆事件";
 "logs.dropped_channels" = "診斷 %d 筆，通訊 %d 筆";
 "logs.dropped" = "已移除較早的 %d 筆紀錄";
-"logs.empty.title" = "尚無協定事件";
-"logs.empty.subtitle" = "開始定位後，這裡會即時顯示連線交握與 NMEA 資料流。";
-"logs.search.prompt" = "篩選事件（如 FFFA / acknowledged）";
+"logs.empty.title" = "尚無記錄";
+"logs.empty.subtitle" = "開始定位後，這裡會顯示工作階段事件。";
+"logs.empty.category.title" = "目前分類尚無事件";
+"logs.empty.category.subtitle" = "切換至「全部」查看其他記錄。";
+"logs.empty.search.title" = "找不到相符的事件";
+"logs.empty.search.subtitle" = "請嘗試其他關鍵字或切換分類。";
+"logs.search.prompt" = "在「%@」中搜尋";
 "logs.telemetry.title" = "CoreLocation 即時實測";
 "logs.telemetry.age" = "最近樣本 · %.0f 秒前";
 "logs.telemetry.stale_age" = "歷史樣本 · %.0f 秒前（已過期）";
@@ -592,11 +597,12 @@
 "accessibility.save_route" = "儲存路線";
 "map.fixed.confirmed.title" = "定位已確認 ✓";
 "map.fixed.horizontal_match_vertical_risk.title" = "水平位置符合 ✓";
-"map.fixed.waiting_initial_confirmation.title" = "等待首次確認…";
+"map.fixed.waiting_initial_confirmation.title" = "等待確認";
+"map.fixed.review.title" = "定位待複核";
 "map.fixed.awaiting_update.title" = "等待定位更新";
 "map.fixed.quality_insufficient.title" = "定位品質不足";
 "map.fixed.reviewing_deviation.title" = "正在複核偏離…";
-"map.fixed.sustained_deviation.title" = "已持續偏離目標";
+"map.fixed.sustained_deviation.title" = "已偏離目標";
 "map.fixed.suspected_snapback.title" = "疑似回彈至本機";
 "map.fixed.service_fault.title" = "定位服務異常";
 "map.fixed.reconnecting.title" = "正在重新連線…";
@@ -614,6 +620,7 @@
 "map.fixed.measured.vertical_risk_note" = "水平座標正常命中目標（%@ · ±%.0fm），僅垂直誤差偏高。";
 "map.fixed.waiting_initial.detail" = "正在發送目標位置並驗證系統首次確認…";
 "map.fixed.awaiting_update.detail" = "上次系統回傳距目標 %@，距今 %d 秒。目前定位待確認。";
+"map.fixed.awaiting_update.unsubscribed_detail" = "上次系統回報距目標 %@，距今 %d 秒。定位訂閱中斷，正在等待恢復。";
 "map.fixed.awaiting_update.no_age" = "目標曾確認成功，等待系統下一次定位更新…";
 "map.fixed.quality_insufficient.detail" = "目前水平精度、來源或資料時效尚不足以確認目標。";
 "map.fixed.reviewing_deviation.detail" = "收到偏離目標的系統定位，正在複核是否持續偏離…";

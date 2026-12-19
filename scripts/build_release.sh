@@ -101,7 +101,9 @@ from pathlib import Path
 text = Path(sys.argv[1]).read_text(encoding="utf-8")
 m_ver = re.search(r'^\s*MARKETING_VERSION:\s*"?([^"\n]+)"?\s*$', text, re.M)
 m_bld = re.search(r'^\s*CURRENT_PROJECT_VERSION:\s*"?([^"\n]+)"?\s*$', text, re.M)
-print(m_ver.group(1).strip() if m_ver else "1.0.0", m_bld.group(1).strip() if m_bld else "1")
+if not m_ver or not m_bld:
+    raise SystemExit("Missing MARKETING_VERSION or CURRENT_PROJECT_VERSION in project.yml")
+print(m_ver.group(1).strip(), m_bld.group(1).strip())
 PY
 )
 

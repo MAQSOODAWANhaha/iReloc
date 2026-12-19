@@ -544,6 +544,188 @@ final class LocationSessionDiagnosticsTests: XCTestCase {
         XCTAssertTrue(LocationSessionDiagnostics.isBackground(appState: nil, fallback: true))
     }
 
+    func testBackgroundActivityIncludesQuietEdgesAndDistinguishesSendsFromAcks() {
+        let activity = LocationActivityDiagnostics()
+        activity.record(.send, at: 1)
+        _ = activity.fields(for: "app_background", now: 10)
+        activity.record(.callback, at: 9.5) // Delivered to the main actor after the transition.
+        for i in 1...9 { activity.record(.loop, at: 10 + Double(i)) }
+        activity.record(.send, at: 12)
+        activity.record(.ack, at: 12.25)
+        activity.record(.send, at: 13)
+        activity.record(.callback, at: 16)
+        activity.record(.send, at: 18)
+        activity.record(.ack, at: 18.5)
+        let summary = activity.fields(for: "app_foreground", now: 20)
+        XCTAssertEqual(summary["background_duration_s"] as? Double, 10)
+        XCTAssertEqual(summary["background_max_loop_gap_s"] as? Double, 1)
+        XCTAssertEqual(summary["background_send_count"] as? Int, 3)
+        XCTAssertEqual(summary["background_max_send_gap_s"] as? Double, 5)
+        XCTAssertEqual(summary["background_ack_count"] as? Int, 2)
+        XCTAssertEqual(summary["background_max_ack_gap_s"] as? Double, 6.25)
+        XCTAssertEqual(summary["background_callback_count"] as? Int, 1)
+        XCTAssertEqual(summary["background_max_callback_gap_s"] as? Double, 6)
+        XCTAssertEqual(summary["last_ack_s"] as? Double, 1.5)
+
+        let sample = activity.fields(for: "location_sample", now: 25.519)
+        XCTAssertNil(sample["background_duration_s"])
+        XCTAssertEqual(sample["since_foreground_s"] as? Double, 5.519)
+        activity.beginBackground(at: 30)
+        _ = activity.fields(for: "app_background", now: 31) // A duplicate notification must not shorten the stay.
+        let stop = activity.fields(for: "session_stop_requested", now: 36)
+        XCTAssertEqual(stop["background_ack_count"] as? Int, 0)
+        XCTAssertEqual(stop["background_max_ack_gap_s"] as? Double, 6)
+        XCTAssertEqual(stop["background_max_callback_gap_s"] as? Double, 6)
+        XCTAssertNil(stop["since_foreground_s"])
+    }
+
+    func testFirstFixAfterForegroundAndSourceChangeRetainTheUnloggedPreviousFix() throws {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        _ = log.observe(fix(), state: .confirmed, now: 0)
+        XCTAssertNil(log.observe(fix(37.86, vertical: 167.89), state: .confirmed, now: 1))
+        let last = log.evidenceFields(silenceLimit: 20, now: 6.768)
+        XCTAssertEqual(last["last_fix_age_s"] as? Double, 5.768)
+        XCTAssertEqual(last["last_fix_vert_acc_m"] as? Double, 167.89)
+        log.enteredForeground(at: 6.768)
+        let device = fix(3_663.79, vertical: 30, accessory: false, distance: 10_940_071.2)
+        let change = try XCTUnwrap(log.observe(device, state: .degraded, silenceLimit: 20,
+                                               delivery: .init(receivedAt: 12.286, batchCount: 1), now: 12.5))
+        XCTAssertEqual(change["previous_fix_source"] as? String, "accessory")
+        XCTAssertEqual(change["previous_fix_accuracy_m"] as? Double, 37.86)
+        XCTAssertEqual(change["previous_fix_vert_acc_m"] as? Double, 167.89)
+        XCTAssertEqual(change["source_change_gap_s"] as? Double, 11.286)
+        XCTAssertEqual(change["accepted_gap_s"] as? Double, 11.5)
+        XCTAssertEqual(change["reason"] as? String, "non_accessory")
+        XCTAssertTrue(log.captureHistory(now: 12.5).isEmpty)
+
+        log.targetChanged()
+        let first = try XCTUnwrap(log.observe(fix(), state: .pending, now: 13))
+        XCTAssertNil(first["previous_fix_source"])
+        log.enteredForeground(at: 13.9)
+        XCTAssertNotNil(log.observe(fix(), state: .confirmed, now: 14))
+        XCTAssertNil(log.observe(fix(), state: .confirmed, now: 15))
+    }
+
+    func testBackfilledFixUsesActivityAtReceiptBeforeUserStop() throws {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        let activity = LocationActivityDiagnostics()
+        _ = activity.fields(for: "app_background", now: 0)
+        _ = log.observe(fix(), state: .confirmed, now: 0)
+        activity.record(.ack, at: 2, acknowledged: 41)
+        let delivery = LocationDelivery(receivedAt: 3, batchCount: 1, activity: activity.recordCallback(at: 3))
+        activity.record(.ack, at: 4, acknowledged: 42)
+        _ = activity.fields(for: "app_foreground", now: 5)
+        log.enteredForeground(at: 5)
+        let bufferedAt = Date()
+        XCTAssertNil(log.observe(fix(age: 2.1), state: .confirmed, delivery: delivery, ackCountAtProcessing: 42, now: 5.1))
+        let entry = try XCTUnwrap(log.captureHistory(now: 6).first)
+        XCTAssertGreaterThanOrEqual(entry.timestamp, bufferedAt)
+        let line = ProtocolLogExport.text(for: entry)
+        XCTAssertTrue(line.contains(#""backfilled":true"#))
+        XCTAssertTrue(line.contains(#""is_background":true"#))
+        XCTAssertTrue(line.contains(#""ack_count":41"#))
+        XCTAssertTrue(line.contains(#""ack_count_at_processing":42"#))
+        XCTAssertTrue(line.contains(#""background_ack_count":1"#))
+        XCTAssertFalse(line.contains("since_foreground_s"))
+    }
+
+    func testQueuedCallbackCannotConsumeTheFirstForegroundSample() throws {
+        let activity = LocationActivityDiagnostics()
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        _ = log.observe(fix(), state: .confirmed, now: 5)
+        activity.beginBackground(at: 6)
+        let queued = LocationDelivery(receivedAt: 9.9, batchCount: 1, activity: activity.recordCallback(at: 9.9))
+        let summary = activity.fields(for: "app_foreground", now: 10)
+        XCTAssertEqual(summary["background_callback_count"] as? Int, 1)
+        XCTAssertEqual(summary["is_background"] as? Bool, false)
+        log.enteredForeground(at: 10)
+        XCTAssertNil(log.observe(fix(age: 0.2), state: .confirmed, delivery: queued, now: 10.1))
+        let first = LocationDelivery(receivedAt: 10.5, batchCount: 1, activity: activity.recordCallback(at: 10.5))
+        let sample = try XCTUnwrap(log.observe(fix(), state: .confirmed, delivery: first, now: 10.6))
+        XCTAssertEqual(sample["is_background"] as? Bool, false)
+        XCTAssertEqual(sample["since_foreground_s"] as? Double, 0.5)
+        XCTAssertNil(sample["background_duration_s"])
+        XCTAssertNil(log.observe(fix(), state: .confirmed, now: 11))
+    }
+
+    func testBackgroundSummaryAndInFlightCallbackUseConsistentCutoffs() throws {
+        let activity = LocationActivityDiagnostics()
+        activity.beginBackground(at: 1)
+        activity.record(.ack, at: 2, acknowledged: 41)
+        let before = activity.recordCallback(at: 3)
+        activity.record(.ack, at: 10.02, acknowledged: 42)
+        let summary = activity.fields(for: "app_foreground", now: 10)
+        XCTAssertEqual(before.fields["ack_count"] as? Int, 41)
+        XCTAssertEqual(before.fields["background_ack_count"] as? Int, 1)
+        XCTAssertEqual(before.fields["is_background"] as? Bool, true)
+        XCTAssertEqual(summary["ack_count"] as? Int, 42)
+        XCTAssertEqual(summary["background_ack_count"] as? Int, 2)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(summary["background_max_ack_gap_s"] as? Double),
+                                 try XCTUnwrap(summary["background_duration_s"] as? Double))
+    }
+
+    func testSourceAndCallbackGapsUseTheSameClockAsEvidenceExpiry() throws {
+        let activity = LocationActivityDiagnostics()
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        let before = LocationDelivery(receivedAt: 2, batchCount: 1, activity: activity.recordCallback(at: 2))
+        _ = log.observe(fix(), state: .confirmed, delivery: before, now: 2)
+        let after = LocationDelivery(receivedAt: 34, batchCount: 1, activity: activity.recordCallback(at: 34))
+        let change = try XCTUnwrap(log.observe(fix(accessory: false), state: .degraded, delivery: after, now: 34))
+        XCTAssertEqual(change["callback_gap_s"] as? Double, 32)
+        XCTAssertEqual(change["source_change_gap_s"] as? Double, 32)
+        XCTAssertEqual(change["accepted_gap_s"] as? Double, 32)
+        XCTAssertEqual(log.context(now: 34)["last_match_s"] as? Double, 32)
+    }
+
+    func testWakeAfterSleepExpiresUnsubscribedMatchImmediately() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        let match = LocationFixAssessment(range: .far, accessory: true, simulated: false, horizontal: 5,
+            vertical: 9, age: 0, distance: 0.04, tolerance: 80, increases: 0, subscribed: false,
+            hasAcknowledgement: false, frozen: false, fixed: true)
+        _ = log.observe(fix(), state: .confirmed, now: 1)
+        _ = log.observe(match, state: .recovering, now: 10)
+        XCTAssertTrue(log.matchingWhileUnsubscribed(silenceLimit: 20, now: 12))
+        log.enteredForeground(at: 313)
+        let fields = log.evidenceFields(silenceLimit: 20, now: 313)
+        XCTAssertEqual(fields["last_fix_age_s"] as? Double, 303)
+        XCTAssertEqual(fields["callback_status"] as? String, "silent")
+        XCTAssertFalse(log.matchingWhileUnsubscribed(silenceLimit: 20, now: 313))
+        XCTAssertNil(log.nextEvidenceExpiry(silenceLimit: 20, now: 313))
+    }
+
+    func testNetworkAtReceiptSurvivesQueuedProcessingAndHistoryExport() throws {
+        let context = LocationDeliveryContext()
+        let activity = LocationActivityDiagnostics()
+        context.bind(activity)
+        context.updateNetwork(.wifi)
+        activity.beginBackground()
+        let queued = context.capture(batchCount: 1, keepalive: true)
+        context.updateNetwork(.cellular)
+        _ = activity.fields(for: "app_foreground")
+        let delivery = context.processing(queued)
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        _ = log.updateNetwork(.cellular)
+        let first = try XCTUnwrap(log.observe(fix(), state: .confirmed, delivery: delivery, now: delivery.receivedAt + 1))
+        XCTAssertEqual(first["network"] as? String, "wifi")
+        XCTAssertEqual(first["network_at_processing"] as? String, "cellular")
+        XCTAssertEqual(first["is_background"] as? Bool, true)
+        XCTAssertEqual(log.context()["network"] as? String, "cellular")
+
+        let next = context.capture(batchCount: 1, keepalive: false)
+        context.updateNetwork(.offline)
+        XCTAssertNil(log.observe(fix(), state: .confirmed, delivery: context.processing(next), now: next.receivedAt + 2))
+        let entry = try XCTUnwrap(log.captureHistory(now: next.receivedAt + 3).first)
+        let line = ProtocolLogExport.text(for: entry)
+        XCTAssertTrue(line.contains(#""network":"cellular""#))
+        XCTAssertTrue(line.contains(#""network_at_processing":"offline""#))
+    }
+
     func testNetworkSwitchesAndTargetChangesForceASampleAndResetPerSession() throws {
         var log = LocationSessionDiagnostics()
         XCTAssertNil(log.updateNetwork(.wifi))

@@ -5,8 +5,8 @@ import XCTest
 final class FixedLocationReviewTests: XCTestCase {
     private func date(_ t: TimeInterval) -> Date { Date(timeIntervalSince1970: 10_000 + t) }
 
-    private func reading(_ t: TimeInterval, accessory: Bool = true) -> LiveLocationTelemetry {
-        LiveLocationTelemetry(latitude: 37, longitude: -122, altitude: 10, horizontalAccuracy: 5,
+    private func reading(_ t: TimeInterval, accessory: Bool = true, latitude: Double = 37) -> LiveLocationTelemetry {
+        LiveLocationTelemetry(latitude: latitude, longitude: -122, altitude: 10, horizontalAccuracy: 5,
                               verticalAccuracy: 9, speed: 0, isSimulatedBySoftware: false,
                               isProducedByAccessory: accessory, timestamp: date(t))
     }
@@ -15,6 +15,112 @@ final class FixedLocationReviewTests: XCTestCase {
         LocationFixAssessment(range: .far, accessory: accessory, simulated: false, horizontal: 5,
                               vertical: 9, age: age, distance: distance, tolerance: 80, increases: 0,
                               subscribed: true, hasAcknowledgement: true, frozen: false, fixed: true)
+    }
+
+    func testFiveStatusHeadingsPreserveDiagnosticDetail() {
+        XCTAssertEqual(Set(FixedLocationDetail.allCases.map(\.status)), Set(FixedLocationStatus.allCases))
+        XCTAssertEqual(FixedLocationStatus.allCases.count, 5)
+        XCTAssertEqual(FixedLocationDetail.horizontalMatchVerticalRisk.status, .confirmed)
+        XCTAssertEqual(FixedLocationDetail.awaitingUpdate.status, .review)
+        XCTAssertEqual(FixedLocationDetail.qualityInsufficient.status, .review)
+        XCTAssertEqual(FixedLocationDetail.reviewingDeviation.status, .review)
+        XCTAssertEqual(FixedLocationDetail.suspectedSnapback.status, .deviated)
+    }
+
+    func testUnresolvedDeviationOffersRecoveryOnlyAfterTimeout() {
+        for previouslyConfirmed in [false, true] {
+            var log = LocationSessionDiagnostics()
+            var filter = LocationConfirmationFilter(fixed: true)
+            log.start(UUID(), now: 0, fixed: true)
+            func step(_ t: Double, distance: Double) {
+                let fix = sample(distance)
+                let location = reading(t)
+                let evidence = log.positionEvidence(fix, location: location, now: t)
+                filter.evaluate(fix, at: date(t), sustainedDeviation: evidence.sustainedDeviation)
+                _ = log.observe(fix, state: filter.state, location: location, now: t,
+                                decision: filter.decision(at: date(t)), positionEvidence: evidence)
+            }
+            func view(_ t: Double, prompt: Bool, guide: Bool = false) -> FixedLocationPresentation {
+                log.fixedPresentation(decision: filter.decision(at: date(t)), permissionBlocked: false,
+                                      reducedAccuracy: false, authenticated: true, subscribed: true,
+                                      reconnecting: false, silenceLimit: 20, refreshRequested: prompt,
+                                      guideActive: guide, now: t)
+            }
+            if previouslyConfirmed {
+                step(0, distance: 0.03)
+                step(1, distance: 0.03)
+            }
+            // Before first confirmation or where the horizontal error overlaps the target.
+            for t in 2...26 { step(Double(t), distance: previouslyConfirmed ? 82 : 1_000) }
+            XCTAssertEqual(view(26, prompt: false).detail, .reviewingDeviation)
+            XCTAssertEqual(view(26, prompt: false).action, .none)
+            XCTAssertEqual(view(26, prompt: true).action, .recommendRecovery)
+            XCTAssertEqual(view(26, prompt: true, guide: true).action, .none)
+        }
+    }
+
+    func testConnectionProgressAndCandidateProtectAgainstStaleActions() {
+        var log = LocationSessionDiagnostics()
+        var filter = LocationConfirmationFilter(fixed: true)
+        log.start(UUID(), now: 0, fixed: true)
+        filter.evaluate(sample(), at: date(1))
+        func view(connected: Bool = true, reconnecting: Bool = false, blocked: Bool = false) -> FixedLocationPresentation {
+            log.fixedPresentation(decision: filter.decision(at: date(2)), permissionBlocked: blocked,
+                                  reducedAccuracy: false, authenticated: connected, subscribed: true,
+                                  reconnecting: reconnecting, silenceLimit: 20, refreshRequested: true, now: 2)
+        }
+        XCTAssertEqual(view().progress, .waitingForSecond)
+        XCTAssertEqual(view(connected: false).progress, .connecting)
+        XCTAssertEqual(view(reconnecting: true).progress, .reconnecting)
+        XCTAssertEqual(view(blocked: true).detail, .serviceFault)
+        for state in [view(), view(connected: false), view(reconnecting: true), view(blocked: true)] {
+            XCTAssertEqual(state.action, .none)
+        }
+    }
+
+    func testReducedAccuracyCannotConsumeAFixOrReuseTheOldLock() {
+        var window = LocationObservationWindow(start: date(0))
+        var log = LocationSessionDiagnostics()
+        var filter = LocationConfirmationFilter(fixed: true)
+        log.start(UUID(), now: 0, fixed: true)
+        for t in [1.0, 2] { filter.evaluate(sample(), at: date(t)) }
+        XCTAssertEqual(filter.state, .confirmed)
+        let view = log.fixedPresentation(decision: filter.decision(at: date(2)), permissionBlocked: false,
+                                         reducedAccuracy: true, authenticated: true, subscribed: true,
+                                         reconnecting: false, silenceLimit: 20, now: 2)
+        XCTAssertEqual(view.detail.status, .serviceFault)
+        XCTAssertEqual(view.action, .none)
+        filter.interrupt(kind: .authorizationOrClock)
+        XCTAssertEqual(window.ingest(timestamp: date(3), now: date(3), reducedAccuracy: true), .reducedAccuracy)
+        XCTAssertFalse(filter.state.hasLock)
+        XCTAssertFalse(filter.hasConfirmedTarget)
+        filter.evaluate(sample(), at: date(4))
+        XCTAssertTrue(filter.decision(at: date(4)).awaitingSecondFix)
+        filter.evaluate(sample(), at: date(5))
+        XCTAssertEqual(filter.state, .confirmed)
+    }
+
+    func testBusinessEvidenceIncludesFirstDepartureAndEscalationWithoutRepeats() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true, reference: reading(-1, accessory: false), at: date(0))
+        _ = log.observe(sample(), state: .confirmed, location: reading(0), now: 0)
+        func step(_ t: Double, latitude: Double) -> Bool {
+            let fix = sample(1_000, accessory: false)
+            let point = reading(t, accessory: false, latitude: latitude)
+            let next = log.positionEvidence(fix, location: point, now: t)
+            let highlight = log.beginsDeviation(next)
+            let fields = log.observe(fix, state: .recovering, location: point, now: t, positionEvidence: next)
+            if highlight { XCTAssertNotNil(fields) }
+            return highlight
+        }
+        XCTAssertFalse(step(50, latitude: 37.01))
+        XCTAssertTrue(step(52, latitude: 37.01))
+        XCTAssertEqual(log.notice(silenceLimit: 20, now: 52), .outsideTarget)
+        XCTAssertFalse(step(54, latitude: 37.01))
+        XCTAssertFalse(step(58, latitude: 37))
+        XCTAssertTrue(step(60, latitude: 37))
+        XCTAssertEqual(log.notice(silenceLimit: 20, now: 60), .nearBaseline)
+        XCTAssertFalse(step(62, latitude: 37))
     }
 
     func testOldDepartureDoesNotKeepReportingCurrentDeviation() {
@@ -30,10 +136,10 @@ final class FixedLocationReviewTests: XCTestCase {
             filter.evaluate(sample(), at: date(-1))
             filter.evaluate(sample(), at: date(0))
             filter.interrupt(kind: .deviationOrNonAccessory)
-            func display(_ t: Double) -> FixedLocationDisplayState {
-                log.fixedDisplayState(decision: filter.decision(at: date(t)), permissionBlocked: false,
+            func display(_ t: Double) -> FixedLocationDetail {
+                log.fixedPresentation(decision: filter.decision(at: date(t)), permissionBlocked: false,
                                       reducedAccuracy: false, authenticated: true, subscribed: true,
-                                      reconnecting: false, silenceLimit: 20, now: t)
+                                      reconnecting: false, silenceLimit: 20, now: t).detail
             }
             XCTAssertEqual(display(16), device ? .suspectedSnapback : .sustainedDeviation)
             XCTAssertEqual(display(99), .awaitingUpdate)
@@ -49,9 +155,9 @@ final class FixedLocationReviewTests: XCTestCase {
         log.start(UUID(), now: 0, fixed: true)
         let decision = LocationConfirmationFilter(fixed: true).decision(at: date(0))
         for authenticated in [false, true] {
-            XCTAssertEqual(log.fixedDisplayState(decision: decision, permissionBlocked: false,
+            XCTAssertEqual(log.fixedPresentation(decision: decision, permissionBlocked: false,
                                                  reducedAccuracy: false, authenticated: authenticated,
-                                                 subscribed: false, reconnecting: false, silenceLimit: 20, now: 0),
+                                                 subscribed: false, reconnecting: false, silenceLimit: 20, now: 0).detail,
                            .waitingInitialConfirmation)
         }
     }

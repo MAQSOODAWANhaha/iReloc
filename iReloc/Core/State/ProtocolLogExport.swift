@@ -84,7 +84,7 @@ enum ProtocolLogExport {
     private static let numbers: Set<String> = Set([
         "attempt", "index", "control_session", "max_packet", "retransmit_ms", "count", "sats",
         "location_packets_acknowledged", "backoff_s", "code", "elapsed_s", "fix_age_s", "accuracy_m",
-        "vert_acc_m", "distance_m", "max_distance_m", "vert_increases", "ack_count", "samples",
+        "vert_acc_m", "distance_m", "max_distance_m", "vert_increases", "samples",
         "confirmations", "losses", "countdown_s", "last_callback_s", "callback_gap_s", "sample_count",
         "target_revision", "subscription_gap_s", "ignored_samples",
         "last_accepted_s", "last_match_s", "accepted_gap_s",
@@ -94,13 +94,14 @@ enum ProtocolLogExport {
     private static let flags: Set<String> = [
         "indicator", "endpoint_removed", "connection_removed", "identified", "authenticated",
         "is_frozen", "is_fresh", "is_subscribed", "has_ack", "confirmed", "is_guide_active",
-        "is_background", "is_accessory", "is_simulated", "first_known_accessory", "last_known_accessory"
+        "is_accessory", "is_simulated", "first_known_accessory", "last_known_accessory"
     ]
     private static let accuracyEvents: Set<String> = [
         "location_sample", "accessory_location_confirmed", "accessory_lock_lost", "accessory_screening_blocked",
         "location_quality_degraded", "location_quality_recovered"
     ]
     static let evidenceEvents = accuracyEvents.union([
+        "app_background", "app_foreground",
         "refresh_required", "network_changed", "manual_retry", "manual_retry_blocked", "session_ended", "session_stop_requested",
         "location_stall_recovery", "keepalive_location_pulsed", "location_update_silent", "location_observation_advisory"
     ])
@@ -112,12 +113,16 @@ enum ProtocolLogExport {
         "baseline_relation": ["unknown", "near", "far"],
         "movement_band": ["unknown", "stationary", "local", "large"],
         "notice": Set(LocationNotice.allCases.map(\.rawValue)),
-        "display_state": Set(FixedLocationDisplayState.allCases.map(\.rawValue)),
+        "display_state": Set(FixedLocationDetail.allCases.map(\.rawValue)),
         "candidate_reset_reason": ["expired", "disqualified", "cadence_changed", "reconnecting", "interrupted", "confirmed", "target_changed"],
         "reference_status": ["valid", "expired", "unavailable"]
     ]
     private static let evidenceNumbers: Set<String> = [
         "last_fix_distance_m", "last_fix_accuracy_m", "last_fix_age_s", "device_streak", "outside_streak",
+        "last_fix_vert_acc_m", "far_non_accessory_streak", "since_foreground_s",
+        "send_gap_s", "ack_gap_s", "last_send_s", "last_ack_s", "background_duration_s",
+        "background_loop_count", "background_send_count", "background_ack_count", "background_callback_count",
+        "background_max_loop_gap_s", "background_max_send_gap_s", "background_max_ack_gap_s", "background_max_callback_gap_s",
         "observed_interval_s", "pairing_window_s", "awaiting_update_s", "stall_threshold_s",
         "valid_sample_count", "required_fixes", "candidate_remaining_s", "dwell_remaining_s", "last_historical_match_s"
     ]
@@ -163,6 +168,7 @@ enum ProtocolLogExport {
         "accessory_lock_lost": fixReasons.union([
             "dead_reckoning_screening_block", "coordinate_drift", "callback_timeout",
             "authorization_lost", "authorization_regained", "reconnecting", "subscription_stopped", "subscription_withdrawn",
+            "accuracy_reduced", "accuracy_restored",
             "clock_changed", "fix_timeout", "quality_timeout", "deviation", "interrupted"
         ]),
         "location_quality_degraded": fixReasons.union([
@@ -178,6 +184,13 @@ enum ProtocolLogExport {
     ]
 
     private static func safeValue(_ value: Any, for key: String, event: String) -> Any? {
+        if key == "ack_count_at_processing", event == "location_sample" || event.hasPrefix("location_batch_"),
+           let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+           let count = value as? Int, count >= 0 { return count }
+        if key == "network_at_processing", event == "location_sample" || event.hasPrefix("location_batch_"),
+           let path = value as? String, networks.contains(path) { return path }
+        if event == "location_sample", key == "previous_fix_source", let text = value as? String,
+           evidenceChoices["last_fix_source"]?.contains(text) == true { return text }
         if evidenceEvents.contains(event) {
             if let allowed = evidenceChoices[key] {
                 guard let text = value as? String, allowed.contains(text) else { return nil }
@@ -207,20 +220,21 @@ enum ProtocolLogExport {
         let diagnostic = evidenceEvents.contains(event) || event == "target_changed" || event == "session_started"
             || event == "subscription_resumed" || event == "authorization_changed" || event == "location_error"
             || event == "refresh_started" || event == "refresh_countdown_started" || event == "auto_lock_nudge"
-            || event == "app_background" || event == "app_foreground" || event.hasPrefix("keepalive_")
+            || event.hasPrefix("keepalive_")
             || event.hasPrefix("location_batch_")
-        if (diagnostic && ["window_revision", "callback_count", "delivery_delay_ms", "since_confirmed_callback_s"].contains(key))
+        if (diagnostic && ["window_revision", "callback_count", "ack_count", "delivery_delay_ms", "since_confirmed_callback_s"].contains(key))
             || (event.hasPrefix("location_batch_") && key == "batch_callback_index")
             || (event.hasPrefix("real_location_") && key == "recovery_attempt")
-            || (event == "location_sample" && key == "after_stall_request_s")
+            || (event == "location_sample" && ["after_stall_request_s", "source_change_gap_s",
+                "previous_fix_distance_m", "previous_fix_accuracy_m", "previous_fix_vert_acc_m"].contains(key))
             || (evidenceEvents.contains(event) && evidenceNumbers.contains(key)) {
             guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                   number.doubleValue.isFinite, number.doubleValue >= 0 else { return nil }
             return number
         }
-        if (diagnostic && key == "has_lock") || (event == "location_sample" && key == "backfilled")
+        if (diagnostic && (key == "has_lock" || key == "is_background")) || (event == "location_sample" && key == "backfilled")
             || (event == "keepalive_location_activated" && key == "forced_restart")
-            || (event == "subscription_resumed" && key == "listener_active")
+            || (key == "listener_active" && ["subscription_resumed", "app_background", "app_foreground"].contains(event))
             || (evidenceEvents.contains(event) && (
                 key == "awaiting_second_fix" || key == "candidate_expired"
                 || key == "vertical_risk" || key == "has_historical_confirmation"

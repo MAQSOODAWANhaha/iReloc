@@ -4,6 +4,8 @@ public struct ProtocolEvent: Identifiable, Sendable {
     public let id = UUID()
     /// Correlates a run across network changes and accessory reconnects.
     var sessionID: UUID?
+    /// Local filter metadata. The original sample is exported only once.
+    var isDeviationTransition = false
     public let timestamp: Date
     public let name: String
     public let detail: String
@@ -148,6 +150,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.ireloc.session", qos: .userInitiated)
     private let stateLock = NSLock()
     private let locationAcknowledgements = LocationAcknowledgements()
+    let activityDiagnostics = LocationActivityDiagnostics()
     private let sleepCondition = NSCondition()
     private var cancelled = false
     private var wakeReconnectRequested = false
@@ -360,9 +363,12 @@ public final class AccessoryLocationSession: @unchecked Sendable {
 
     var acknowledgedPacketCount: Int { locationAcknowledgements.total }
 
+    func locationAcknowledgementStatus(for snapshot: SessionSnapshot) -> (total: Int, ready: Bool) {
+        locationAcknowledgements.status(for: snapshot.activeSentences.isEmpty ? nil : snapshot.locationSubscriptionID)
+    }
+
     func hasCurrentLocationAcknowledgements(for snapshot: SessionSnapshot) -> Bool {
-        !snapshot.activeSentences.isEmpty
-            && locationAcknowledgements.hasAcknowledgements(for: snapshot.locationSubscriptionID)
+        locationAcknowledgementStatus(for: snapshot).ready
     }
 
     /// Requests a clean iAP2 link reset & immediate reconnect (e.g. if `0xFFFA` or lock stalls).
@@ -803,6 +809,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                 }
 
                 let now = Self.monotonicNow
+                activityDiagnostics.record(.loop)
                 if let wallDeadline, Date() >= wallDeadline {
                     reachedNaturalExpiry = true
                     break
@@ -1067,8 +1074,10 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                         )
                         let outgoing = due.compactMap { sentenceMap[$0] }
                         let locMsg = try NMEAGenerator.locationMessage(sentences: outgoing)
+                        activityDiagnostics.record(.send)
                         try link.send(locMsg)
                         snapshot.packetsAcknowledged = locationAcknowledgements.acknowledge(packetGeneration)
+                        activityDiagnostics.record(.ack, acknowledged: snapshot.packetsAcknowledged)
 
                         for id in due {
                             lastSent[id] = tickNow

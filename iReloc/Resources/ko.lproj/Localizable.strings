@@ -299,6 +299,7 @@
 
 /* 프로토콜 로그 및 텔레메트리 */
 "logs.title" = "진단 및 프로토콜 로그";
+"logs.category.business" = "주요 이벤트";
 "logs.category.all" = "전체";
 "logs.category.diagnostics" = "진단";
 "logs.category.nmea" = "NMEA";
@@ -309,9 +310,13 @@
 "logs.events_count" = "이벤트 %d건";
 "logs.dropped_channels" = "진단 %d개 · 통신 %d개";
 "logs.dropped" = "이전 로그 %d개 삭제됨";
-"logs.empty.title" = "프로토콜 이벤트 없음";
-"logs.empty.subtitle" = "위치 세션을 시작하면 실시간 iAP2 핸드셰이크와 NMEA 스트림이 표시됩니다.";
-"logs.search.prompt" = "이벤트 필터 (예: FFFA / acknowledged)";
+"logs.empty.title" = "아직 로그가 없습니다";
+"logs.empty.subtitle" = "위치 세션을 시작하면 여기에 이벤트가 표시됩니다.";
+"logs.empty.category.title" = "이 카테고리에 이벤트가 없습니다";
+"logs.empty.category.subtitle" = "다른 이벤트를 보려면 전체를 선택하세요.";
+"logs.empty.search.title" = "일치하는 이벤트가 없습니다";
+"logs.empty.search.subtitle" = "검색어 또는 카테고리를 변경해 보세요.";
+"logs.search.prompt" = "%@에서 검색";
 "logs.telemetry.title" = "실시간 CoreLocation 진단";
 "logs.telemetry.age" = "최근 위치 · %.0f초 전";
 "logs.telemetry.stale_age" = "만료된 위치 · %.0f초 전";
@@ -592,11 +597,12 @@
 "accessibility.save_route" = "경로 저장";
 "map.fixed.confirmed.title" = "위치 확인됨 ✓";
 "map.fixed.horizontal_match_vertical_risk.title" = "수평 위치 일치 ✓";
-"map.fixed.waiting_initial_confirmation.title" = "최초 확인 대기 중…";
+"map.fixed.waiting_initial_confirmation.title" = "확인 대기 중";
+"map.fixed.review.title" = "위치 재확인 중";
 "map.fixed.awaiting_update.title" = "위치 업데이트 대기 중";
 "map.fixed.quality_insufficient.title" = "위치 품질 부족";
 "map.fixed.reviewing_deviation.title" = "이탈 여부 재확인 중…";
-"map.fixed.sustained_deviation.title" = "목표에서 지속 이탈";
+"map.fixed.sustained_deviation.title" = "목표 이탈";
 "map.fixed.suspected_snapback.title" = "원위치 복귀 의심";
 "map.fixed.service_fault.title" = "위치 서비스 오류";
 "map.fixed.reconnecting.title" = "다시 연결 중…";
@@ -614,6 +620,7 @@
 "map.fixed.measured.vertical_risk_note" = "수평 위치는 목표와 일치합니다 (%@ · ±%.0fm). 수직 오차 증가 감시 중.";
 "map.fixed.waiting_initial.detail" = "목표 좌표를 전송하고 시스템 최초 확인을 검증하고 있습니다…";
 "map.fixed.awaiting_update.detail" = "마지막 위치는 목표에서 %@ 떨어져 있었습니다(%d초 전). 현재 위치를 다시 확인하는 중입니다.";
+"map.fixed.awaiting_update.unsubscribed_detail" = "마지막 위치는 목표에서 %@ 떨어져 있었습니다(%d초 전). 위치 정보 구독이 재개되기를 기다리고 있습니다.";
 "map.fixed.awaiting_update.no_age" = "이전에 목표가 확인되었습니다. 다음 업데이트를 기다리는 중…";
 "map.fixed.quality_insufficient.detail" = "수평 정확도, 소스 또는 최신성이 아직 확인 기준에 미달합니다.";
 "map.fixed.reviewing_deviation.detail" = "목표와 다른 위치가 수신되어 지속 이탈 여부를 확인하고 있습니다…";

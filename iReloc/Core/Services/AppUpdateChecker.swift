@@ -60,10 +60,10 @@ final class AppUpdateChecker: ObservableObject {
     nonisolated static let githubReleasesAPIURL = URL(string: "https://api.github.com/repos/\(githubOwner)/\(githubRepo)/releases/latest")!
     nonisolated static let githubReleasesPageURL = URL(string: "https://github.com/\(githubOwner)/\(githubRepo)/releases")!
 
-    static var currentAppVersion: String {
+    nonisolated static var currentAppVersion: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         let trimmed = version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "1.0.0" : trimmed
+        return trimmed.isEmpty ? "1.0.1" : trimmed
     }
 
     static var formattedVersionLabel: String {
