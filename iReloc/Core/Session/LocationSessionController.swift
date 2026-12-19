@@ -58,6 +58,25 @@ final class LocationSessionController {
     var liveTrajectory: TrajectoryProgress? { heldTrajectory ?? telemetry.trajectoryProgress }
     var liveJoystick: JoystickProgress? { heldJoystick ?? telemetry.joystickProgress }
 
+    /// How far a fix may be from the expected position and still match it, in metres.
+    /// Tight limits keep stale dead-reckoned pins from confirming a movement that has not begun.
+    /// The live progress also covers the background, where the visible speed can be out of date.
+    var matchTolerance: Double {
+        let isWaiting = session?.isTrajectoryWaitingForLock() ?? true
+        switch activity {
+        case .none:
+            return 80
+        case .route:
+            if isWaiting { return 25 }
+            guard let progress = liveTrajectory, !progress.isPaused, !progress.isCompleted else { return 50 }
+            return max(35, progress.currentSpeedMps * 3.5)
+        case .joystick:
+            if isWaiting { return 25 }
+            guard let progress = liveJoystick, progress.isMoving else { return 55 }
+            return max(40, progress.currentSpeedMps * 3.5)
+        }
+    }
+
     // MARK: - Lifetime
 
     /// Show the new activity before the transport exists. `start` follows in the same turn.
@@ -146,9 +165,15 @@ final class LocationSessionController {
     /// Stops following the session and returns it, so the caller can wait for its teardown.
     func detach() -> AccessoryLocationSession? {
         let detached = session
+        if detached != nil { telemetry.isStoppingSession = true }
         if let heldSnapshot { telemetry.snapshot = heldSnapshot }
         finish()
         return detached
+    }
+
+    /// The detached session has closed, so another one may start.
+    func finishStopping() {
+        telemetry.isStoppingSession = false
     }
 
     private func clear() {

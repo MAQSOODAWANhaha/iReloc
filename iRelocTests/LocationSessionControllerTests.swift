@@ -120,4 +120,42 @@ final class LocationSessionControllerTests: XCTestCase {
         await fulfillment(of: [finished], timeout: 5)
         XCTAssertEqual(delivered, [current])
     }
+
+    @MainActor
+    func testToleranceFollowsTheMovement() throws {
+        let (controller, telemetry) = makeController()
+        begin(controller, .fixed)
+        XCTAssertEqual(controller.matchTolerance, 80)
+
+        let route = try makeRoute()
+        begin(controller, .route(route))
+        XCTAssertEqual(controller.matchTolerance, 25, "Waiting for the first lock")
+        controller.session?.markCoreLocationConfirmed(true)
+        telemetry.trajectoryProgress?.currentSpeedMps = 20
+        XCTAssertEqual(controller.matchTolerance, 70)
+        telemetry.trajectoryProgress?.currentSpeedMps = 1
+        XCTAssertEqual(controller.matchTolerance, 35)
+        telemetry.trajectoryProgress?.isPaused = true
+        XCTAssertEqual(controller.matchTolerance, 50)
+
+        begin(controller, .joystick(makeJoystick()))
+        XCTAssertEqual(controller.matchTolerance, 25)
+        controller.session?.markCoreLocationConfirmed(true)
+        XCTAssertEqual(controller.matchTolerance, 55)
+        telemetry.joystickProgress?.isMoving = true
+        telemetry.joystickProgress?.currentSpeedMps = 20
+        XCTAssertEqual(controller.matchTolerance, 70)
+    }
+
+    @MainActor
+    func testOnlyADetachedSessionIsStopping() {
+        let (controller, telemetry) = makeController()
+        XCTAssertNil(controller.detach())
+        XCTAssertFalse(telemetry.isStoppingSession)
+        begin(controller, .fixed)
+        XCTAssertNotNil(controller.detach())
+        XCTAssertTrue(telemetry.isStoppingSession)
+        controller.finishStopping()
+        XCTAssertFalse(telemetry.isStoppingSession)
+    }
 }
