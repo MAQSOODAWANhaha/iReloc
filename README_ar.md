@@ -187,10 +187,11 @@ host, gs-loc-cn.apple.com, reject
 ├── iReloc/
 │   ├── App/            # نقطة دخول التطبيق واختصارات Apple (App Intents)
 │   ├── LowLevelObjC/   # الإكسسوار الافتراضي CoreAccessories وبروتوكول iAP2 و MFi-v3 وفحص Mach-O
-│   ├── Core/           # Confirmation و Diagnostics و Geo و Localization و Location و Protocol و Services و Session و Simulation و State و Storage
+│   ├── Core/           # Confirmation و Diagnostics و Localization و Location و Protocol و Services و Session و Simulation و State و Storage
 │   ├── Features/       # Diagnostics و Map و Places و RefreshGuide و Search و Settings
 │   ├── DesignSystem/   # السمات ومكونات الواجهة المشتركة
 │   └── Resources/      # 6 لغات والرموز ومدخلات MFi/ المحلية (مُستثناة في gitignore)
+├── Packages/GeoKit/    # الإحداثيات وتحويل المراجع وهندسة المسارات (حزمة Swift محلية)
 ├── iRelocTests/        # اختبارات XCTest (التحويلات، البحث العالمي/الروابط، GPX/النسخ الاحتياطي، المسار/NMEA، فحص التحديث)
 ├── scripts/            # تضمين MFi/العلامة التجارية، ختم Mach-O __TEXT، وبناء IPA محليًا
 └── .github/workflows/  # ci.yml (بناء واختبارات بلا شهادات) و release.yml (تعبئة وإصدار IPA)

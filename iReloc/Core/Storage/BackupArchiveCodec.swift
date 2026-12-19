@@ -1,4 +1,5 @@
 import Foundation
+import GeoKit
 
 // MARK: - iReloc Favorites & Routes Backup Archive (JSON)
 

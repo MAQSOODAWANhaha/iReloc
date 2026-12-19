@@ -1,3 +1,4 @@
+import GeoKit
 import SwiftUI
 
 extension LocationNotice {

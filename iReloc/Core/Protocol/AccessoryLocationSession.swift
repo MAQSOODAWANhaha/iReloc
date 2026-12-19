@@ -1,4 +1,5 @@
 import Foundation
+import GeoKit
 
 public struct ProtocolEvent: Identifiable, Sendable {
     public let id = UUID()

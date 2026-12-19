@@ -1,6 +1,7 @@
 import Combine
 import CoreLocation
 import Foundation
+import GeoKit
 import MapKit
 import Network
 import SwiftUI

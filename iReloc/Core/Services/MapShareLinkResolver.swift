@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 
 public enum MapLinkResolution: Sendable {
     case place(PlaceSearchResult)

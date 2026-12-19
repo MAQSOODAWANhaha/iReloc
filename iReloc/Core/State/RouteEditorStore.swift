@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 
 /// Owns editable source geometry and its history. The view model publishes the rendered
 /// polyline and pins, which can be regenerated without smoothing an imported track twice.

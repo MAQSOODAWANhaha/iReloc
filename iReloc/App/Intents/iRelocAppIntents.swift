@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import GeoKit
 import UIKit
 
 private let systemLocationServicesPrefsURL = URL(string: "prefs:root=Privacy&path=LOCATION")!

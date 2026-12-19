@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 import MapKit
 
 // MARK: - Control Mode & Route Models
@@ -227,22 +228,6 @@ public enum RouteLoopMode: String, CaseIterable, Codable, Identifiable, Sendable
         case .roundTrip: return "arrow.left.arrow.right"
         case .loop: return "repeat"
         }
-    }
-}
-
-public struct RoutePoint: Codable, Equatable, Sendable {
-    public var latitude: Double
-    public var longitude: Double
-    public var altitude: Double
-
-    public init(latitude: Double, longitude: Double, altitude: Double = 10.0) {
-        self.latitude = latitude
-        self.longitude = longitude
-        self.altitude = altitude
-    }
-
-    public var coordinate: CLLocationCoordinate2D {
-        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
 }
 

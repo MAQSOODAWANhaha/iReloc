@@ -1,4 +1,5 @@
 import CoreLocation
+import GeoKit
 import SwiftUI
 
 /// Deterministic, harmonious accent color for a user-defined favorite group tag.

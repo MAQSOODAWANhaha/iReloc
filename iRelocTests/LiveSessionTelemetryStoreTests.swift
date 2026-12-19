@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import GeoKit
 import XCTest
 @testable import iReloc
 

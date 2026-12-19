@@ -1,4 +1,5 @@
 import Foundation
+import GeoKit
 
 // MARK: - Favorites, Recents & Search History
 extension iRelocViewModel {

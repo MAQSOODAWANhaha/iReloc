@@ -1,4 +1,5 @@
 import Foundation
+import GeoKit
 
 /// A position given by a link or a shortcut, before its range and datum are checked.
 struct CoordinateRequest: Equatable {

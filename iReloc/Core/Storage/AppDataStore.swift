@@ -1,4 +1,5 @@
 import Foundation
+import GeoKit
 import os
 
 /// App persistence store backing `UserDefaults` preferences, favorites/recents/search history,

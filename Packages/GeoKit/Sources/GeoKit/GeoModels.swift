@@ -23,6 +23,22 @@ public struct TargetLocation: Equatable, Sendable {
     }
 }
 
+public struct RoutePoint: Codable, Equatable, Sendable {
+    public var latitude: Double
+    public var longitude: Double
+    public var altitude: Double
+
+    public init(latitude: Double, longitude: Double, altitude: Double = 10.0) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.altitude = altitude
+    }
+
+    public var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
 /// Optional GCJ-02 <-> WGS-84 coordinate conversion strictly scoped to Mainland China.
 /// Uses a precise Mainland China boundary polygon with explicit exclusions for Hong Kong,
 /// Macau, Kinmen, and Matsu (while Taiwan, Japan, Korea, Southeast Asia, and all other

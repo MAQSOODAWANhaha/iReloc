@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 
 
 public enum NMEAGeneratorError: LocalizedError {

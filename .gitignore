@@ -7,6 +7,8 @@
 # Xcode & Build Artifacts
 iReloc.xcodeproj/
 build/
+.build/
+.swiftpm/
 DerivedData/
 *.xcarchive
 *.ipa

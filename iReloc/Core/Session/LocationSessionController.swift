@@ -1,4 +1,5 @@
 import Foundation
+import GeoKit
 
 /// Owns the running accessory session and everything that must not outlive it.
 /// It drops callbacks from replaced sessions and holds back high-rate updates in the background.
