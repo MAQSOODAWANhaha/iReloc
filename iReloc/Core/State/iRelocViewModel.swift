@@ -1013,7 +1013,6 @@ public final class iRelocViewModel: ObservableObject {
         }
     }
 
-    /// Exports the currently inspected fixed pin as a GPX 1.1 waypoint file.
     /// Exports a specific favorite place as a GPX 1.1 waypoint file.
     public func exportFavoriteToGPX(_ favorite: FavoriteLocation) -> URL? {
         let loc = TargetLocation(latitude: favorite.latitude, longitude: favorite.longitude, altitude: favorite.altitude)
@@ -1058,72 +1057,24 @@ public final class iRelocViewModel: ObservableObject {
     }
 
     private func applyBackupArchive(_ archive: iRelocBackupArchive) -> iRelocBackupImportSummary {
-        var addedFavorites = 0
-        var updatedFavorites = 0
-        var mergedFavorites = favorites
-
-        for incoming in archive.favorites {
-            if let idx = mergedFavorites.firstIndex(where: { existing in
-                existing.id == incoming.id || (
-                    existing.name == incoming.name
-                    && RouteGeometry.distanceMeters(
-                        lat1: existing.latitude, lon1: existing.longitude,
-                        lat2: incoming.latitude, lon2: incoming.longitude
-                    ) < 10.0
-                )
-            }) {
-                if mergedFavorites[idx] != incoming {
-                    mergedFavorites[idx] = incoming
-                    updatedFavorites += 1
-                }
-            } else {
-                mergedFavorites.append(incoming)
-                addedFavorites += 1
-            }
-        }
-
-        var addedRoutes = 0
-        var updatedRoutes = 0
-        var mergedRoutes = savedRoutes
-
-        for incoming in archive.savedRoutes {
-            if let idx = mergedRoutes.firstIndex(where: { existing in
-                if existing.id == incoming.id { return true }
-                guard existing.name == incoming.name,
-                      let eFirst = existing.points.first, let eLast = existing.points.last,
-                      let iFirst = incoming.points.first, let iLast = incoming.points.last else {
-                    return false
-                }
-                return abs(existing.totalDistanceMeters - incoming.totalDistanceMeters) < 5.0
-                    && RouteGeometry.distanceMeters(from: eFirst, to: iFirst) < 10.0
-                    && RouteGeometry.distanceMeters(from: eLast, to: iLast) < 10.0
-            }) {
-                if mergedRoutes[idx] != incoming {
-                    mergedRoutes[idx] = incoming
-                    updatedRoutes += 1
-                }
-            } else {
-                mergedRoutes.append(incoming)
-                addedRoutes += 1
-            }
-        }
-
-        favorites = mergedFavorites
-        savedRoutes = mergedRoutes
+        let mergedFavorites = BackupArchiveMerge.favorites(archive.favorites, into: favorites)
+        let mergedRoutes = BackupArchiveMerge.routes(archive.savedRoutes, into: savedRoutes)
+        favorites = mergedFavorites.items
+        savedRoutes = mergedRoutes.items
         store.saveFavorites(favorites)
         persistSavedRoutes()
 
         let summary = iRelocBackupImportSummary(
-            addedFavorites: addedFavorites,
-            updatedFavorites: updatedFavorites,
-            addedRoutes: addedRoutes,
-            updatedRoutes: updatedRoutes
+            addedFavorites: mergedFavorites.added,
+            updatedFavorites: mergedFavorites.updated,
+            addedRoutes: mergedRoutes.added,
+            updatedRoutes: mergedRoutes.updated
         )
-        let updatedTotal = updatedFavorites + updatedRoutes
+        let updatedTotal = summary.updatedFavorites + summary.updatedRoutes
         if updatedTotal > 0 {
-            alertMessage = self.strings.format("backup.import.success_with_updates", addedFavorites, addedRoutes, updatedTotal)
+            alertMessage = self.strings.format("backup.import.success_with_updates", summary.addedFavorites, summary.addedRoutes, updatedTotal)
         } else {
-            alertMessage = self.strings.format("backup.import.success", addedFavorites, addedRoutes)
+            alertMessage = self.strings.format("backup.import.success", summary.addedFavorites, summary.addedRoutes)
         }
         return summary
     }
