@@ -747,6 +747,12 @@ public final class AccessoryLocationSession: @unchecked Sendable {
         wakeReconnectRequested = false
     }
 
+    /// Movement needs a steady stream even when the user chose a longer interval.
+    private func currentStreamInterval(configured: TimeInterval) -> TimeInterval {
+        if let joystickDriver { return min(configured, joystickDriver.isActivelyMoving() ? 0.5 : 1.0) }
+        return trajectoryDriver == nil ? configured : min(configured, 1.0)
+    }
+
     private func runOnSocket(
         socket: RLStreamSocket,
         configuration: SessionConfiguration,
@@ -843,18 +849,11 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                     if hasKalmanReset {
                         pollSlice = 0.01
                     } else {
-                        let effectiveInterval: TimeInterval
-                        if let joy = joystickDriver {
-                            effectiveInterval = joy.isActivelyMoving() ? min(configuration.intervalSeconds, 0.5) : min(configuration.intervalSeconds, 1.0)
-                        } else if trajectoryDriver != nil {
-                            effectiveInterval = min(configuration.intervalSeconds, 1.0)
-                        } else {
-                            effectiveInterval = configuration.intervalSeconds
-                        }
+                        let streamInterval = currentStreamInterval(configured: configuration.intervalSeconds)
                         let nextDue = activeSentences.map { id -> TimeInterval in
                             let last = lastSent[id] ?? -.infinity
                             let minReq = minIntervals[id] ?? 0.25
-                            let required = burstActive ? max(0.25, minReq) : max(effectiveInterval, minReq)
+                            let required = max(burstActive ? 0.25 : streamInterval, minReq)
                             return last.isFinite ? (last + required) : now
                         }.min() ?? (now + 1.0)
                         pollSlice = min(2.0, max(0.01, nextDue - now))
@@ -997,18 +996,11 @@ public final class AccessoryLocationSession: @unchecked Sendable {
 
                     let tickNow = Self.monotonicNow
                     let burstActive = isFastBurstActive(now: tickNow)
-                    let effectiveInterval: TimeInterval
-                    if let joy = joystickDriver {
-                        effectiveInterval = joy.isActivelyMoving() ? min(configuration.intervalSeconds, 0.5) : min(configuration.intervalSeconds, 1.0)
-                    } else if trajectoryDriver != nil {
-                        effectiveInterval = min(configuration.intervalSeconds, 1.0)
-                    } else {
-                        effectiveInterval = configuration.intervalSeconds
-                    }
+                    let streamInterval = currentStreamInterval(configured: configuration.intervalSeconds)
                     let due = activeSentences.sorted().filter { id in
                         let last = lastSent[id] ?? -.infinity
                         let minReq = minIntervals[id] ?? 0.25
-                        let required = burstActive ? max(0.25, minReq) : max(effectiveInterval, minReq)
+                        let required = max(burstActive ? 0.25 : streamInterval, minReq)
                         return tickNow - last >= required
                     }
                     if !due.isEmpty {

@@ -119,4 +119,53 @@ final class GPXAndBackupCodecTests: XCTestCase {
         """
         XCTAssertThrowsError(try iRelocBackupCodec.decode(data: Data(futureVersionJSON.utf8)))
     }
+
+    private func route(_ speed: Double, id: UUID = UUID(), name: String = "Home", length: Double = 1_100) -> SavedRoute {
+        SavedRoute(
+            id: id, name: name, waypoints: [],
+            points: [RoutePoint(latitude: 1, longitude: 1), RoutePoint(latitude: 1.01, longitude: 1)],
+            preset: .walking, speedMetersPerSecond: speed, loopMode: .once, totalDistanceMeters: length
+        )
+    }
+
+    func testImportingAnUnchangedBackupKeepsSimilarItems() {
+        let routes = [route(1.4), route(5)]
+        let sameRoutes = BackupArchiveMerge.routes(routes, into: routes)
+        XCTAssertEqual(sameRoutes.items, routes)
+        XCTAssertEqual([sameRoutes.added, sameRoutes.updated], [0, 0])
+
+        let favorites = [0.0, 0.00005].map { FavoriteLocation(name: "Home", latitude: 1 + $0, longitude: 1, altitude: 0) }
+        let sameFavorites = BackupArchiveMerge.favorites(favorites, into: favorites)
+        XCTAssertEqual(sameFavorites.items, favorites)
+        XCTAssertEqual([sameFavorites.added, sameFavorites.updated], [0, 0])
+
+        // Restoring on another device must not merge the two copies either.
+        XCTAssertEqual(BackupArchiveMerge.routes(routes, into: []).items, routes)
+        XCTAssertEqual(BackupArchiveMerge.favorites(favorites, into: []).items, favorites)
+    }
+
+    func testBackupMatchesByIDBeforeSimilarity() {
+        let first = route(1), second = route(2), edited = route(3, id: second.id), foreign = route(4)
+        // The similar route comes first in the backup, but may not take the place that the ID claims.
+        let result = BackupArchiveMerge.routes([foreign, edited], into: [second, first])
+        XCTAssertEqual(result.items, [edited, foreign])
+        XCTAssertEqual([result.added, result.updated], [0, 2])
+
+        let extra = route(5)
+        let overflow = BackupArchiveMerge.routes([foreign, extra], into: [first])
+        XCTAssertEqual(overflow.items, [foreign, extra])
+        XCTAssertEqual([overflow.added, overflow.updated], [1, 1])
+
+        let unrelated = [route(6, name: "Work"), route(7, length: 1_200)]
+        XCTAssertEqual(BackupArchiveMerge.routes(unrelated, into: [first]).items, [first] + unrelated)
+    }
+
+    func testBackupWithRepeatedIDsProducesUniqueItems() {
+        let original = route(1)
+        let renamed = route(1, id: original.id, name: "Work")
+        let result = BackupArchiveMerge.routes([original, original, renamed], into: [])
+        XCTAssertEqual(result.items.map(\.name), ["Home", "Work"])
+        XCTAssertEqual(Set(result.items.map(\.id)).count, 2)
+        XCTAssertEqual(result.items[0], original)
+    }
 }
