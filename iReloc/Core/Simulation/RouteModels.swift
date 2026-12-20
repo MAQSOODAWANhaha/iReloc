@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 import MapKit
 
 // MARK: - Control Mode & Route Models
@@ -11,11 +12,13 @@ public enum LocationControlMode: String, CaseIterable, Codable, Identifiable, Se
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var title: String { title(in: L10n.resources()) }
+
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .fixed: return L10n.tr("mode.fixed")
-        case .route: return L10n.tr("mode.route")
-        case .joystick: return L10n.tr("mode.joystick")
+        case .fixed: return strings.tr("mode.fixed")
+        case .route: return strings.tr("mode.route")
+        case .joystick: return strings.tr("mode.joystick")
         }
     }
 
@@ -35,11 +38,13 @@ public enum RouteStopGoalKind: String, CaseIterable, Codable, Identifiable, Send
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var title: String { title(in: L10n.resources()) }
+
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .none: return L10n.tr("route.goal.none")
-        case .distance: return L10n.tr("route.goal.distance")
-        case .laps: return L10n.tr("route.goal.laps")
+        case .none: return strings.tr("route.goal.none")
+        case .distance: return strings.tr("route.goal.distance")
+        case .laps: return strings.tr("route.goal.laps")
         }
     }
 
@@ -58,10 +63,12 @@ public enum RouteCreationMode: String, CaseIterable, Codable, Identifiable, Send
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var title: String { title(in: L10n.resources()) }
+
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .road: return L10n.tr("route.creation.road")
-        case .freehand: return L10n.tr("route.creation.freehand")
+        case .road: return strings.tr("route.creation.road")
+        case .freehand: return strings.tr("route.creation.freehand")
         }
     }
 
@@ -81,12 +88,14 @@ public enum RouteTransportPreset: String, CaseIterable, Codable, Identifiable, S
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var title: String { title(in: L10n.resources()) }
+
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .walking: return L10n.tr("route.preset.walking")
-        case .running: return L10n.tr("route.preset.running")
-        case .cycling: return L10n.tr("route.preset.cycling")
-        case .driving: return L10n.tr("route.preset.driving")
+        case .walking: return strings.tr("route.preset.walking")
+        case .running: return strings.tr("route.preset.running")
+        case .cycling: return strings.tr("route.preset.cycling")
+        case .driving: return strings.tr("route.preset.driving")
         }
     }
 
@@ -123,15 +132,6 @@ public enum RouteTransportPreset: String, CaseIterable, Codable, Identifiable, S
         }
     }
 
-    public var speedRangeMps: ClosedRange<Double> {
-        switch self {
-        case .walking: return 0.5...3.5
-        case .running: return 1.4...8.5
-        case .cycling: return 1.5...20.0
-        case .driving: return 2.0...45.0
-        }
-    }
-
     public var speedRangeKmh: ClosedRange<Double> {
         switch self {
         case .walking: return 2.0...12.0
@@ -146,30 +146,6 @@ public enum RouteTransportPreset: String, CaseIterable, Codable, Identifiable, S
         case .walking, .running: return 0.5
         case .cycling: return 1.0
         case .driving: return 2.0
-        }
-    }
-
-    public var quickPacePresetsSeconds: [Int] {
-        switch self {
-        case .walking: return [480, 600, 720, 900, 1080]
-        case .running: return [240, 270, 300, 330, 360, 390, 420, 480]
-        case .cycling, .driving: return []
-        }
-    }
-
-    public var quickSpeedPresetsKmh: [Double] {
-        switch self {
-        case .walking, .running: return []
-        case .cycling: return [12, 16, 20, 25, 30, 36]
-        case .driving: return [30, 50, 60, 80, 100, 120]
-        }
-    }
-
-    public var speedStepMps: Double {
-        switch self {
-        case .walking, .running: return 0.1
-        case .cycling: return 0.5
-        case .driving: return 1.0
         }
     }
 
@@ -236,11 +212,13 @@ public enum RouteLoopMode: String, CaseIterable, Codable, Identifiable, Sendable
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var title: String { title(in: L10n.resources()) }
+
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .once: return L10n.tr("route.loop.once")
-        case .roundTrip: return L10n.tr("route.loop.round_trip")
-        case .loop: return L10n.tr("route.loop.closed")
+        case .once: return strings.tr("route.loop.once")
+        case .roundTrip: return strings.tr("route.loop.round_trip")
+        case .loop: return strings.tr("route.loop.closed")
         }
     }
 
@@ -250,22 +228,6 @@ public enum RouteLoopMode: String, CaseIterable, Codable, Identifiable, Sendable
         case .roundTrip: return "arrow.left.arrow.right"
         case .loop: return "repeat"
         }
-    }
-}
-
-public struct RoutePoint: Codable, Equatable, Sendable {
-    public var latitude: Double
-    public var longitude: Double
-    public var altitude: Double
-
-    public init(latitude: Double, longitude: Double, altitude: Double = 10.0) {
-        self.latitude = latitude
-        self.longitude = longitude
-        self.altitude = altitude
-    }
-
-    public var coordinate: CLLocationCoordinate2D {
-        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
 }
 

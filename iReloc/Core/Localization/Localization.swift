@@ -11,9 +11,11 @@ public enum AppLanguage: String, CaseIterable, Codable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var title: String { title(in: L10n.resources()) }
+
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .system: return L10n.tr("settings.language.system")
+        case .system: return strings.tr("settings.language.system")
         case .en: return "English"
         case .zhHans: return "简体中文"
         case .zhHant: return "繁體中文"
@@ -79,24 +81,59 @@ public enum AppLanguage: String, CaseIterable, Codable, Identifiable, Sendable {
 public enum L10n {
     public static let languageDefaultsKey = "ireloc.language"
 
-    private struct CacheState {
+    struct Resources: Sendable {
         let language: AppLanguage
         let resolvedCode: String
         let isRTL: Bool
         let bundle: Bundle
         let locale: Locale
+
+        func tr(_ key: String) -> String {
+            bundle.localizedString(forKey: key, value: nil, table: nil)
+        }
+
+        func format(_ key: String, _ args: CVarArg...) -> String {
+            String(format: tr(key), locale: locale, arguments: args)
+        }
+
+        func parseDouble(_ raw: String) -> Double? {
+            L10n.parseDouble(raw, locale: locale)
+        }
+
+        var nominatimAcceptLanguage: String {
+            switch resolvedCode {
+            case "zh-Hans": return "zh-CN,en"
+            case "zh-Hant": return "zh-TW,zh-HK,en"
+            case "ja": return "ja,en"
+            case "ko": return "ko,en"
+            case "ar": return "ar,en"
+            default: return "en,zh-CN"
+            }
+        }
+
+        var bigDataCloudLanguage: String {
+            switch resolvedCode {
+            case "zh-Hans": return "zh"
+            case "zh-Hant": return "zh-Hant"
+            case "ja": return "ja"
+            case "ko": return "ko"
+            case "ar": return "ar"
+            default: return "en"
+            }
+        }
     }
 
     private static let cacheLock = NSLock()
-    private static var cachedState: CacheState?
+    private static var standardLanguage: AppLanguage?
+    private static var byLanguage: [AppLanguage: Resources] = [:]
     private static var localeObserverInstalled = false
 
-    private static func resolvedState() -> CacheState {
+    static func resources(for language: AppLanguage? = nil) -> Resources {
         cacheLock.lock()
         defer { cacheLock.unlock() }
         if !localeObserverInstalled {
             localeObserverInstalled = true
-            NotificationCenter.default.addObserver(
+            _ = NotificationCenter.default.addObserver(
                 forName: NSLocale.currentLocaleDidChangeNotification,
                 object: nil,
                 queue: nil
@@ -104,16 +141,13 @@ public enum L10n {
                 invalidateCache()
             }
         }
-        if let cachedState {
-            return cachedState
+        // Explicit languages never read or replace the app-wide preference.
+        if language == nil && standardLanguage == nil {
+            standardLanguage = UserDefaults.standard.string(forKey: languageDefaultsKey)
+                .flatMap(AppLanguage.init(rawValue:)) ?? .system
         }
-        let lang: AppLanguage
-        if let raw = UserDefaults.standard.string(forKey: languageDefaultsKey),
-           let parsed = AppLanguage(rawValue: raw) {
-            lang = parsed
-        } else {
-            lang = .system
-        }
+        let lang = language ?? standardLanguage ?? .system
+        if let cached = byLanguage[lang] { return cached }
         let code = lang.resolvedCode
         let bundle: Bundle
         if let path = Bundle.main.path(forResource: code, ofType: "lproj"),
@@ -122,33 +156,34 @@ public enum L10n {
         } else {
             bundle = .main
         }
-        let state = CacheState(
+        let state = Resources(
             language: lang,
             resolvedCode: code,
             isRTL: lang.isRTL,
             bundle: bundle,
             locale: lang.locale
         )
-        cachedState = state
+        byLanguage[lang] = state
         return state
     }
 
     public static func invalidateCache() {
         cacheLock.lock()
-        cachedState = nil
+        standardLanguage = nil
+        byLanguage.removeAll()
         cacheLock.unlock()
     }
 
     public static var currentLanguage: AppLanguage {
-        resolvedState().language
+        resources().language
     }
 
     public static var resolvedLanguageCode: String {
-        resolvedState().resolvedCode
+        resources().resolvedCode
     }
 
     public static var isRTL: Bool {
-        resolvedState().isRTL
+        resources().isRTL
     }
 
     public static var isChinese: Bool {
@@ -156,38 +191,24 @@ public enum L10n {
     }
 
     public static var nominatimAcceptLanguage: String {
-        switch resolvedLanguageCode {
-        case "zh-Hans": return "zh-CN,en"
-        case "zh-Hant": return "zh-TW,zh-HK,en"
-        case "ja": return "ja,en"
-        case "ko": return "ko,en"
-        case "ar": return "ar,en"
-        default: return "en,zh-CN"
-        }
+        resources().nominatimAcceptLanguage
     }
 
     public static var bigDataCloudLanguage: String {
-        switch resolvedLanguageCode {
-        case "zh-Hans": return "zh"
-        case "zh-Hant": return "zh-Hant"
-        case "ja": return "ja"
-        case "ko": return "ko"
-        case "ar": return "ar"
-        default: return "en"
-        }
+        resources().bigDataCloudLanguage
     }
 
     public static var activeBundle: Bundle {
-        resolvedState().bundle
+        resources().bundle
     }
 
     public static func tr(_ key: String) -> String {
-        resolvedState().bundle.localizedString(forKey: key, value: nil, table: nil)
+        resources().tr(key)
     }
 
     public static func format(_ key: String, _ args: CVarArg...) -> String {
-        let state = resolvedState()
-        let template = state.bundle.localizedString(forKey: key, value: nil, table: nil)
+        let state = resources()
+        let template = state.tr(key)
         return String(format: template, locale: state.locale, arguments: args)
     }
 
@@ -218,6 +239,10 @@ public enum L10n {
     }
 
     public static func parseDouble(_ raw: String) -> Double? {
+        parseDouble(raw, locale: resources().locale)
+    }
+
+    static func parseDouble(_ raw: String, locale: Locale) -> Double? {
         var trimmed = normalizeNumericString(raw).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if !trimmed.contains("."), trimmed.contains(",") {
@@ -227,7 +252,7 @@ public enum L10n {
                 && (1...3).contains(groups[0].count)
                 && groups[0].allSatisfy(\.isASCII) && groups[0].allSatisfy(\.isNumber)
                 && groups.dropFirst().allSatisfy { $0.count == 3 && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }
-            let decimalIsComma = (resolvedState().locale.decimalSeparator == ",")
+            let decimalIsComma = (locale.decimalSeparator == ",")
             if isThousandsGrouped && (!decimalIsComma || groups.count > 2) {
                 trimmed = trimmed.replacingOccurrences(of: ",", with: "")
             } else if groups.count == 2 {

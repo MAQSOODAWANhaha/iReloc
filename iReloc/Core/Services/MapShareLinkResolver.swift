@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 
 public enum MapLinkResolution: Sendable {
     case place(PlaceSearchResult)
@@ -90,7 +91,9 @@ public enum MapShareLinkResolver {
 
         if trimmed.lowercased().hasPrefix("geo:") {
             let firstToken = trimmed.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? trimmed
-            if let url = URL(string: firstToken), isAllowedMapURL(url) {
+            // iOS 16 rejects an unescaped label instead of encoding it.
+            let encoded = firstToken.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.union(["%"]))
+            if let url = URL(string: firstToken) ?? encoded.flatMap(URL.init(string:)), isAllowedMapURL(url) {
                 return url
             }
         }
@@ -125,7 +128,7 @@ public enum MapShareLinkResolver {
             return .place(direct)
         }
         if initialURL.scheme?.lowercased() == "geo" {
-            return nil
+            return geoQuery(in: initialURL).map(MapLinkResolution.fallbackQuery)
         }
 
         let collector = RedirectCollectorDelegate()
@@ -203,18 +206,7 @@ public enum MapShareLinkResolver {
         let host = (url.host ?? "").lowercased()
 
         if scheme == "geo" {
-            let body = url.absoluteString.dropFirst(4).split(separator: ";", maxSplits: 1).first.map(String.init) ?? ""
-            if let (lat, lon) = parseLatLonPair(body) {
-                return makeMapLinkResult(
-                    name: String(format: "%.5f, %.5f", lat, lon),
-                    address: nil,
-                    rawLat: lat,
-                    rawLon: lon,
-                    datum: .wgs84,
-                    url: url
-                )
-            }
-            return nil
+            return parseGeo(url)
         }
 
         let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
@@ -449,6 +441,33 @@ public enum MapShareLinkResolver {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 200 else { return nil }
         return trimmed
+    }
+
+    private static func geoQuery(in url: URL) -> String? {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let query = items.first { $0.name.lowercased() == "q" }?.value?
+            .replacingOccurrences(of: "+", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// `geo:lat,lon` with an optional `q`. Android shares a pin as `geo:0,0?q=lat,lon(label)`,
+    /// where `0,0` only means that the position is in `q`.
+    private static func parseGeo(_ url: URL) -> PlaceSearchResult? {
+        func result(_ pair: (Double, Double), name: String?) -> PlaceSearchResult? {
+            makeMapLinkResult(name: name, address: nil, rawLat: pair.0, rawLon: pair.1, datum: .wgs84, url: url)
+        }
+        let query = geoQuery(in: url)
+        if let query, let pair = parseLatLonPair(query) {
+            let label = query.firstIndex(of: "(").map { start -> String in
+                let text = query[query.index(after: start)...]
+                return String(text.hasSuffix(")") ? text.dropLast() : text)
+            }
+            return result(pair, name: label)
+        }
+        let path = url.absoluteString.dropFirst(4).prefix { $0 != "?" && $0 != ";" }
+        guard let pair = parseLatLonPair(String(path)), query == nil || pair != (0, 0) else { return nil }
+        return result(pair, name: query)
     }
 
     private static func parseLatLonPair(_ text: String, allowWideFirst: Bool = false) -> (Double, Double)? {

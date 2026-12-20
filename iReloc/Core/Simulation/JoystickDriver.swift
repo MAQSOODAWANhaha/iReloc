@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 
 // MARK: - Joystick Progress & Thread-Safe Kinematic Driver
 

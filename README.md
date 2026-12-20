@@ -187,10 +187,11 @@ iReloc 提供 4 项 iOS 原生 **Apple 快捷指令（App Intents）**，均支�
 ├── iReloc/
 │   ├── App/            # 应用入口与 Apple Shortcuts (App Intents)
 │   ├── LowLevelObjC/   # CoreAccessories 虚拟外设、iAP2 线协议、MFi-v3 与 Mach-O 完整性校验
-│   ├── Core/           # Geo、Localization、Location、Protocol、Services、Simulation、State、Storage
+│   ├── Core/           # Confirmation、Diagnostics、Localization、Location、Protocol、Services、Session、Simulation、State、Storage
 │   ├── Features/       # Diagnostics、Map、Places、RefreshGuide、Search、Settings
 │   ├── DesignSystem/   # 主题样式与通用 UI 组件
 │   └── Resources/      # 6 语本地化文案、图标资源与本地 MFi/（已 gitignore）
+├── Packages/GeoKit/    # 坐标、坐标系转换与路线几何（本地 Swift Package）
 ├── iRelocTests/        # XCTest 单元测试套件（坐标纠偏、全球搜索/分享链接、GPX/备份、轨迹/NMEA、版本检查）
 ├── scripts/            # MFi 凭据与品牌混淆嵌入、Mach-O __TEXT 封签、本地 IPA 打包脚本
 └── .github/workflows/  # ci.yml（无证书验证与单测）与 release.yml（IPA 打包发版）

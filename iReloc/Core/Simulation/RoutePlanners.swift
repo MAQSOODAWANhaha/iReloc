@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 import MapKit
 
 // MARK: - Road Route Planner (MKDirections + GCJ-02 <-> WGS-84 + Elevation Profile)

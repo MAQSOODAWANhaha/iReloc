@@ -3,6 +3,7 @@ import UIKit
 
 /// Sheet presenting safe anti-snapback proxy rules (gs-loc only, preserving Apple Maps) for Surge / Shadowrocket / Loon / Clash.
 struct AntiSnapbackRulesSheet: View {
+    @Environment(\.appStrings) private var strings
     @Environment(\.dismiss) private var dismiss
     @State private var selectedFormat: ProxyRuleFormat = .surge
     @State private var copiedToast = false
@@ -35,11 +36,11 @@ struct AntiSnapbackRulesSheet: View {
         .sheet(item: $sharedFileItem) { item in
             ActivityShareSheet(url: item.url)
         }
-        .alert(L10n.tr("common.alert.title"), isPresented: Binding(
+        .alert(strings.tr("common.alert.title"), isPresented: Binding(
             get: { exportError != nil },
             set: { if !$0 { exportError = nil } }
         )) {
-            Button(L10n.tr("common.ok"), role: .cancel) { exportError = nil }
+            Button(strings.tr("common.ok"), role: .cancel) { exportError = nil }
         } message: {
             Text(exportError ?? "")
         }
@@ -48,11 +49,11 @@ struct AntiSnapbackRulesSheet: View {
     // MARK: - Sticky Header
 
     private var stickyHeader: some View {
-        iRelocModalHeader(title: L10n.tr("proxy_rules.title"), onDismiss: { dismiss() }) {
+        iRelocModalHeader(title: strings.tr("proxy_rules.title"), onDismiss: { dismiss() }) {
             MapHUDIconButton(systemName: "square.and.arrow.up") {
                 exportCurrentRules()
             }
-            .accessibilityLabel(L10n.tr("proxy_rules.export_file_short"))
+            .accessibilityLabel(strings.tr("proxy_rules.export_file_short"))
         }
     }
 
@@ -62,10 +63,10 @@ struct AntiSnapbackRulesSheet: View {
         HStack(alignment: .top, spacing: 12) {
             SettingsIconBadge(systemName: "lock.shield.fill", color: iRelocTheme.primary, size: 36)
             VStack(alignment: .leading, spacing: 4) {
-                Text(L10n.tr("proxy_rules.intro.title"))
+                Text(strings.tr("proxy_rules.intro.title"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(iRelocTheme.onSurface)
-                Text(L10n.tr("proxy_rules.intro.body"))
+                Text(strings.tr("proxy_rules.intro.body"))
                     .font(.subheadline)
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
             }
@@ -78,11 +79,11 @@ struct AntiSnapbackRulesSheet: View {
     private var clientSwitcherSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(L10n.tr("proxy_rules.format.header"))
+                Text(strings.tr("proxy_rules.format.header"))
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(iRelocTheme.onSurface)
                 Spacer()
-                Text(L10n.tr("proxy_rules.format.label"))
+                Text(strings.tr("proxy_rules.format.label"))
                     .font(.caption)
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
             }
@@ -122,7 +123,7 @@ struct AntiSnapbackRulesSheet: View {
     private var ruleSnippetSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(L10n.tr("proxy_rules.snippet.header"))
+                Text(strings.tr("proxy_rules.snippet.header"))
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(iRelocTheme.onSurface)
                 Spacer()
@@ -133,7 +134,7 @@ struct AntiSnapbackRulesSheet: View {
                     HStack(spacing: 4) {
                         Image(systemName: "square.and.arrow.up")
                             .font(.caption2.weight(.semibold))
-                        Text(L10n.tr("proxy_rules.export_file_short"))
+                        Text(strings.tr("proxy_rules.export_file_short"))
                             .font(.caption.weight(.medium))
                     }
                     .foregroundStyle(iRelocTheme.onSurfaceVariant)
@@ -150,7 +151,7 @@ struct AntiSnapbackRulesSheet: View {
                     HStack(spacing: 4) {
                         Image(systemName: copiedToast ? "checkmark" : "doc.on.doc")
                             .font(.caption2.weight(.semibold))
-                        Text(copiedToast ? L10n.tr("proxy_rules.copied") : L10n.tr("proxy_rules.copy_short"))
+                        Text(copiedToast ? strings.tr("proxy_rules.copied") : strings.tr("proxy_rules.copy_short"))
                             .font(.caption.weight(.medium))
                     }
                     .foregroundStyle(copiedToast ? iRelocTheme.tertiary : iRelocTheme.primary)
@@ -180,20 +181,20 @@ struct AntiSnapbackRulesSheet: View {
 
     private var safetyChecklistSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.tr("proxy_rules.checklist.header"))
+            Text(strings.tr("proxy_rules.checklist.header"))
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(iRelocTheme.onSurface)
 
             VStack(spacing: 0) {
-                checklistRow(L10n.tr("proxy_rules.checklist.tiles"))
+                checklistRow(strings.tr("proxy_rules.checklist.tiles"))
                 Divider().overlay(iRelocTheme.outlineVariant.opacity(0.35)).padding(.leading, 48)
-                checklistRow(L10n.tr("proxy_rules.checklist.search"))
+                checklistRow(strings.tr("proxy_rules.checklist.search"))
                 Divider().overlay(iRelocTheme.outlineVariant.opacity(0.35)).padding(.leading, 48)
-                checklistRow(L10n.tr("proxy_rules.checklist.block"))
+                checklistRow(strings.tr("proxy_rules.checklist.block"))
             }
             .background(iRelocTheme.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-            Text(L10n.tr("proxy_rules.warning.footer"))
+            Text(strings.tr("proxy_rules.warning.footer"))
                 .font(.caption)
                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 .padding(.horizontal, 4)
@@ -224,8 +225,8 @@ struct AntiSnapbackRulesSheet: View {
 
             iRelocLiquidGlassButton(
                 title: copiedToast
-                    ? L10n.tr("proxy_rules.copied")
-                    : L10n.format("proxy_rules.copy_client_cta", shortFormatLabel(selectedFormat)),
+                    ? strings.tr("proxy_rules.copied")
+                    : strings.format("proxy_rules.copy_client_cta", shortFormatLabel(selectedFormat)),
                 systemImage: copiedToast ? "checkmark.circle.fill" : "doc.on.doc"
             ) {
                 copyCurrentRules()

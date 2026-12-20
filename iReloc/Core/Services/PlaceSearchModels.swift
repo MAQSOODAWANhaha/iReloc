@@ -6,10 +6,12 @@ public enum PlaceSearchScope: String, CaseIterable, Sendable {
     case global
     case nearby
 
-    public var localizedTitle: String {
+    public var localizedTitle: String { localizedTitle(in: L10n.resources()) }
+
+    func localizedTitle(in strings: L10n.Resources) -> String {
         switch self {
-        case .global: return L10n.tr("search.scope.global")
-        case .nearby: return L10n.tr("search.scope.nearby")
+        case .global: return strings.tr("search.scope.global")
+        case .nearby: return strings.tr("search.scope.nearby")
         }
     }
 }

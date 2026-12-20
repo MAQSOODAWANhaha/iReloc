@@ -1,9 +1,11 @@
 import CoreLocation
+import GeoKit
 import SwiftUI
 import UIKit
 
 /// Owns the panel's gestures, drawers and dialogs independently of the map camera.
 struct MapControlDeck: View {
+    @Environment(\.appStrings) var strings
     @ObservedObject var viewModel: iRelocViewModel
     @Binding var selectedWaypointIndex: Int?
     @Binding var cameraTarget: CLLocationCoordinate2D?
@@ -74,27 +76,27 @@ struct MapControlDeck: View {
         .padding(.horizontal, 10)
         .padding(.bottom, 10)
         .ignoresSafeArea(.keyboard, edges: .bottom)
-        .confirmationDialog(L10n.tr("map.stop_confirm.title"), isPresented: $showStopConfirm, titleVisibility: .visible) {
-            Button(L10n.tr("map.stop_confirm.button"), role: .destructive) {
+        .confirmationDialog(strings.tr("map.stop_confirm.title"), isPresented: $showStopConfirm, titleVisibility: .visible) {
+            Button(strings.tr("map.stop_confirm.button"), role: .destructive) {
                 iRelocTheme.hapticMedium()
                 viewModel.stopAndRestore()
             }
-            Button(L10n.tr("common.cancel"), role: .cancel) {}
+            Button(strings.tr("common.cancel"), role: .cancel) {}
         } message: {
-            Text(L10n.tr("map.stop_confirm.message"))
+            Text(strings.tr("map.stop_confirm.message"))
         }
-        .alert(L10n.tr("route.save.title"), isPresented: $showSaveRouteAlert) {
-            TextField(L10n.tr("route.save.placeholder"), text: $saveRouteName)
-            Button(L10n.tr("common.cancel"), role: .cancel) {
+        .alert(strings.tr("route.save.title"), isPresented: $showSaveRouteAlert) {
+            TextField(strings.tr("route.save.placeholder"), text: $saveRouteName)
+            Button(strings.tr("common.cancel"), role: .cancel) {
                 saveRouteName = ""
             }
-            Button(L10n.tr("common.save")) {
+            Button(strings.tr("common.save")) {
                 viewModel.saveCurrentRoute(name: saveRouteName)
                 saveRouteName = ""
                 iRelocTheme.hapticSuccess()
             }
         } message: {
-            Text(L10n.tr("route.save.message"))
+            Text(strings.tr("route.save.message"))
         }
     }
 
@@ -110,7 +112,7 @@ struct MapControlDeck: View {
                         viewModel.controlMode = mode
                     }
                 } label: {
-                    Text(mode.title)
+                    Text(mode.title(in: strings))
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
@@ -147,7 +149,7 @@ struct MapControlDeck: View {
         let rawDeg = Int((telemetry.joystickProgress?.headingDegrees ?? 0).rounded())
         let headingDeg = ((rawDeg % 360) + 360) % 360
         return VStack(alignment: .trailing, spacing: 2) {
-            Text(L10n.tr("joystick.heading.live"))
+            Text(strings.tr("joystick.heading.live"))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
             Text(String(format: "%03d°", headingDeg))
@@ -280,7 +282,7 @@ struct MapControlDeck: View {
                     HStack(spacing: 4) {
                         Image(systemName: preset.systemImage)
                             .font(.system(size: 12, weight: .semibold))
-                        Text(preset.title)
+                        Text(preset.title(in: strings))
                             .font(.caption.weight(.medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -323,7 +325,7 @@ struct MapControlDeck: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
-                                        Text(L10n.tr(viewModel.pendingLocation == nil ? "map.pin.active" : "map.pin.pending"))
+                                        Text(strings.tr(viewModel.pendingLocation == nil ? "map.pin.active" : "map.pin.pending"))
                                             .font(.caption.weight(.medium))
                                             .foregroundStyle(iRelocTheme.onSurfaceVariant)
 
@@ -368,7 +370,7 @@ struct MapControlDeck: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel(L10n.tr(viewModel.isCurrentInspectedFavorite ? "search.action.favorited_current" : "search.action.favorite_current"))
+                                .accessibilityLabel(strings.tr(viewModel.isCurrentInspectedFavorite ? "search.action.favorited_current" : "search.action.favorite_current"))
 
                                 if viewModel.pendingLocation != nil {
                                     Button {
@@ -388,7 +390,7 @@ struct MapControlDeck: View {
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel(L10n.tr("common.clear"))
+                                    .accessibilityLabel(strings.tr("common.clear"))
                                 }
                             }
                         }
@@ -409,7 +411,7 @@ struct MapControlDeck: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
-                            .environment(\.layoutDirection, hasAddress ? (L10n.isRTL ? .rightToLeft : .leftToRight) : .leftToRight)
+                            .environment(\.layoutDirection, hasAddress ? (strings.isRTL ? .rightToLeft : .leftToRight) : .leftToRight)
                         }
                         .buttonStyle(.plain)
                     }
@@ -419,7 +421,7 @@ struct MapControlDeck: View {
                         HStack(spacing: 4) {
                             if viewModel.isResolvingAltitude {
                                 ProgressView().controlSize(.mini)
-                                Text(L10n.tr("map.altitude.resolving"))
+                                Text(strings.tr("map.altitude.resolving"))
                             } else {
                                 if #available(iOS 16.1, *) {
                                     Image(systemName: "mountain.2.fill")
@@ -428,7 +430,7 @@ struct MapControlDeck: View {
                                     Image(systemName: "arrow.up.and.down")
                                         .font(.system(size: 10, weight: .semibold))
                                 }
-                                Text(L10n.format("map.altitude.value", viewModel.inspectedLocation.altitude))
+                                Text(strings.format("map.altitude.value", viewModel.inspectedLocation.altitude))
                                     .monospacedDigit()
                             }
                         }
@@ -480,7 +482,7 @@ struct MapControlDeck: View {
             iRelocSessionActionContainer(isRunning: viewModel.snapshot.isRunning) {
                 if viewModel.snapshot.isRunning && viewModel.pendingLocation != nil {
                     iRelocLiquidGlassButton(
-                        title: L10n.tr("map.button.update_location"),
+                        title: strings.tr("map.button.update_location"),
                         systemImage: "location.north.circle.fill"
                     ) {
                         viewModel.applyPendingLocationUpdate()
@@ -494,8 +496,8 @@ struct MapControlDeck: View {
                 }
                 iRelocLiquidGlassButton(
                     title: viewModel.snapshot.isRunning
-                        ? L10n.tr("map.button.stop_restore")
-                        : L10n.tr("map.button.start"),
+                        ? strings.tr("map.button.stop_restore")
+                        : strings.tr("map.button.start"),
                     systemImage: viewModel.snapshot.isRunning ? "stop.circle.fill" : "scope",
                     destructive: viewModel.snapshot.isRunning,
                     disabled: !viewModel.snapshot.isRunning && !viewModel.canStartSession,
@@ -563,7 +565,7 @@ struct MapControlDeck: View {
                             Text(
                                 viewModel.isJoystickSessionActive
                                     ? joystickHeaderTitle
-                                    : L10n.tr("joystick.card.start_coords")
+                                    : strings.tr("joystick.card.start_coords")
                             )
                             .font(.caption.weight(.medium))
                             .foregroundStyle(iRelocTheme.onSurfaceVariant)
@@ -589,7 +591,7 @@ struct MapControlDeck: View {
                         HStack(spacing: 10) {
                             if viewModel.isJoystickSessionActive, let joy = telemetry.joystickProgress {
                                 VStack(alignment: .trailing, spacing: 1) {
-                                    Text(L10n.tr("joystick.card.traveled"))
+                                    Text(strings.tr("joystick.card.traveled"))
                                         .font(.caption2.weight(.medium))
                                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                                     Text(RouteGeometry.formatDistance(joy.traveledMeters))
@@ -614,7 +616,7 @@ struct MapControlDeck: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(L10n.tr(viewModel.isCurrentInspectedFavorite ? "search.action.favorited_current" : "search.action.favorite_current"))
+                            .accessibilityLabel(strings.tr(viewModel.isCurrentInspectedFavorite ? "search.action.favorited_current" : "search.action.favorite_current"))
                         }
                     }
                     .irelocTonalCard(cornerRadius: 18, padding: 14)
@@ -627,7 +629,7 @@ struct MapControlDeck: View {
                 // Collapsible Speed Row
                 VStack(spacing: 8) {
                     HStack {
-                        Text(L10n.tr("route.pace.title_compact"))
+                        Text(strings.tr("route.pace.title_compact"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         Spacer()
@@ -670,7 +672,7 @@ struct MapControlDeck: View {
             iRelocSessionActionContainer(isRunning: viewModel.isJoystickSessionActive) {
                 if viewModel.isJoystickSessionActive {
                     iRelocLiquidGlassButton(
-                        title: viewModel.joystickCruiseLocked ? L10n.tr("joystick.cruise.unlock") : L10n.tr("joystick.cruise.lock"),
+                        title: viewModel.joystickCruiseLocked ? strings.tr("joystick.cruise.unlock") : strings.tr("joystick.cruise.lock"),
                         systemImage: viewModel.joystickCruiseLocked ? "lock.open.fill" : "lock.fill"
                     ) {
                         viewModel.toggleJoystickCruiseLock()
@@ -684,8 +686,8 @@ struct MapControlDeck: View {
                 }
                 iRelocLiquidGlassButton(
                     title: viewModel.isJoystickSessionActive
-                        ? L10n.tr("map.button.stop_restore")
-                        : L10n.tr("joystick.button.start"),
+                        ? strings.tr("map.button.stop_restore")
+                        : strings.tr("joystick.button.start"),
                     systemImage: viewModel.isJoystickSessionActive ? "stop.circle.fill" : "safari",
                     destructive: viewModel.isJoystickSessionActive,
                     disabled: !viewModel.isJoystickSessionActive && !viewModel.canStartSession,
@@ -710,15 +712,15 @@ struct MapControlDeck: View {
     private var joystickHeaderTitle: String {
         if viewModel.isJoystickSessionActive, let joy = viewModel.joystickProgress {
             if joy.isWaitingForStartLock {
-                return L10n.tr("joystick.status.waiting_lock")
+                return strings.tr("joystick.status.waiting_lock")
             } else if joy.isCruiseLocked {
-                return L10n.tr("joystick.status.cruising")
+                return strings.tr("joystick.status.cruising")
             } else if joy.isMoving {
-                return L10n.tr("joystick.status.moving")
+                return strings.tr("joystick.status.moving")
             } else {
-                return L10n.tr("joystick.status.ready")
+                return strings.tr("joystick.status.ready")
             }
         }
-        return L10n.format("joystick.idle.title", viewModel.selectedPlaceName)
+        return strings.format("joystick.idle.title", viewModel.selectedPlaceName)
     }
 }

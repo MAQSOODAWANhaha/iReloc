@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import iReloc
@@ -501,6 +502,28 @@ final class ProtocolLogExportTests: XCTestCase {
         store.append(late)
         store.insertHistory([history, older])
         XCTAssertEqual(store.events.map(\.id), [older, late, transport, fix, history].map(\.id))
+    }
+
+    @MainActor
+    func testBackfilledTiesStayAfterEarlierArrivalsAndPublishOnce() async {
+        let store = ProtocolLogStore()
+        let first = Date(timeIntervalSince1970: 1)
+        let original = ProtocolEvent(timestamp: first, name: "location_sample", detail: "{}")
+        let latest = ProtocolEvent(timestamp: first.addingTimeInterval(1), name: "message", detail: "{}")
+        let lateTransport = ProtocolEvent(timestamp: first, name: "link_ready", detail: "{}")
+        let lateFix = ProtocolEvent(timestamp: first, name: "location_sample", detail: "{}")
+        store.append(original)
+        store.append(latest)
+
+        var published: [[UUID]] = []
+        let subscription = store.$events.dropFirst().sink { published.append($0.map(\.id)) }
+        defer { subscription.cancel() }
+        store.insertHistory([])
+        store.insertHistory([lateTransport, lateFix])
+
+        let expected = [original, lateTransport, lateFix, latest].map(\.id)
+        XCTAssertEqual(published, [expected])
+        XCTAssertEqual(store.events.map(\.id), expected)
     }
 
     @MainActor

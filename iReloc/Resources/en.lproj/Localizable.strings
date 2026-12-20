@@ -627,3 +627,4 @@
 "map.fixed.sustained_deviation.detail" = "Received %d consecutive readings away from target (%@). Check status or refresh.";
 "map.fixed.suspected_snapback.detail" = "After %d consecutive off-target readings, the latest is %@ from the target and near the device’s starting position.";
 "map.fixed.service_fault.detail" = "Accessory link, permission, or location subscription interrupted.";
+"storage.unreadable.message" = "Some saved favorites or routes could not be read. The original data is still on this device and will not be overwritten. You can restore from a backup file.";

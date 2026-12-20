@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 import MapKit
 
 actor NominatimRateLimiter {
@@ -35,7 +36,8 @@ public enum PhotonSearchClient {
         query: String,
         scope: PlaceSearchScope = .global,
         biasCoordinate: CLLocationCoordinate2D? = nil,
-        limit: Int = 8
+        limit: Int = 8,
+        language: AppLanguage = L10n.currentLanguage
     ) async -> [PlaceSearchResult] {
         let trimmed = SearchQueryNormalizer.normalizeForGlobalSearch(query)
         guard !trimmed.isEmpty else { return [] }
@@ -44,7 +46,8 @@ public enum PhotonSearchClient {
             normalizedQuery: trimmed,
             scope: scope,
             biasCoordinate: biasCoordinate,
-            limit: limit
+            limit: limit,
+            language: language
         )
 
         if let (_, streetQuery) = SearchQueryNormalizer.stripLeadingHouseNumber(trimmed) {
@@ -58,7 +61,8 @@ public enum PhotonSearchClient {
                     normalizedQuery: streetQuery,
                     scope: scope,
                     biasCoordinate: biasCoordinate,
-                    limit: limit
+                    limit: limit,
+                    language: language
                 )
                 return primary + fallback
             }
@@ -70,12 +74,13 @@ public enum PhotonSearchClient {
         normalizedQuery trimmed: String,
         scope: PlaceSearchScope,
         biasCoordinate: CLLocationCoordinate2D?,
-        limit: Int
+        limit: Int,
+        language: AppLanguage
     ) async -> [PlaceSearchResult] {
 
         let clampedLimit = max(1, min(12, limit))
         // Komoot Photon only supports default/en/de/fr and rejects zh/ja/ko/ar with HTTP 400.
-        let langParam = L10n.resolvedLanguageCode == "en" ? "en" : "default"
+        let langParam = language.resolvedCode == "en" ? "en" : "default"
         let biasKey: String = {
             guard scope == .nearby,
                   let biasCoordinate,
@@ -215,7 +220,8 @@ public enum NominatimSearchClient {
         query: String,
         scope: PlaceSearchScope = .global,
         region: MKCoordinateRegion? = nil,
-        limit: Int = 8
+        limit: Int = 8,
+        language: AppLanguage = L10n.currentLanguage
     ) async -> [PlaceSearchResult] {
         let trimmed = SearchQueryNormalizer.normalizeForGlobalSearch(query)
         guard !trimmed.isEmpty else { return [] }
@@ -224,7 +230,8 @@ public enum NominatimSearchClient {
             normalizedQuery: trimmed,
             scope: scope,
             region: region,
-            limit: limit
+            limit: limit,
+            language: language
         )
         if !primary.isEmpty {
             return primary
@@ -234,7 +241,8 @@ public enum NominatimSearchClient {
                 normalizedQuery: streetQuery,
                 scope: scope,
                 region: region,
-                limit: limit
+                limit: limit,
+                language: language
             )
         }
         return []
@@ -244,11 +252,12 @@ public enum NominatimSearchClient {
         normalizedQuery trimmed: String,
         scope: PlaceSearchScope,
         region: MKCoordinateRegion?,
-        limit: Int
+        limit: Int,
+        language: AppLanguage
     ) async -> [PlaceSearchResult] {
 
         let clampedLimit = max(1, min(10, limit))
-        let acceptLang = L10n.nominatimAcceptLanguage
+        let acceptLang = L10n.resources(for: language).nominatimAcceptLanguage
         let regionKey: String = {
             guard scope == .nearby, let region,
                   region.center.latitude.isFinite,
@@ -393,7 +402,8 @@ public enum GlobalPlaceSearchService {
         scope: PlaceSearchScope,
         appleRegion: MKCoordinateRegion,
         wgsRegion: MKCoordinateRegion,
-        limit: Int = 12
+        limit: Int = 12,
+        language: AppLanguage = L10n.currentLanguage
     ) async -> (results: [PlaceSearchResult], primaryError: Error?) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return ([], nil) }
@@ -405,19 +415,21 @@ public enum GlobalPlaceSearchService {
             ? wgsRegion.center
             : nil
 
-        async let appleOutcome = searchApple(query: effectiveQuery, region: effectiveAppleRegion)
+        async let appleOutcome = searchApple(query: effectiveQuery, region: effectiveAppleRegion, language: language)
         async let geocoderResults = geocodeAddress(effectiveQuery)
         async let photonResults = PhotonSearchClient.search(
             query: effectiveQuery,
             scope: scope,
             biasCoordinate: biasCoord,
-            limit: 8
+            limit: 8,
+            language: language
         )
         async let nominatimResults = NominatimSearchClient.search(
             query: effectiveQuery,
             scope: scope,
             region: scope == .nearby ? wgsRegion : nil,
-            limit: 8
+            limit: 8,
+            language: language
         )
 
         let (appleResults, appleError) = await appleOutcome
@@ -519,7 +531,8 @@ public enum GlobalPlaceSearchService {
 
     private static func searchApple(
         query: String,
-        region: MKCoordinateRegion
+        region: MKCoordinateRegion,
+        language: AppLanguage
     ) async -> ([PlaceSearchResult], Error?) {
         guard !Task.isCancelled else { return ([], nil) }
         let req = MKLocalSearch.Request()
@@ -532,7 +545,7 @@ public enum GlobalPlaceSearchService {
                 let items = response.mapItems
                 let mapped = items.enumerated().map { idx, item in
                     let coord = item.placemark.coordinate
-                    let title = item.name ?? L10n.tr("map.unknown_place")
+                    let title = item.name ?? L10n.resources(for: language).tr("map.unknown_place")
                     let formattedAddr: String? = {
                         if let pTitle = item.placemark.title?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !pTitle.isEmpty, pTitle != item.name {

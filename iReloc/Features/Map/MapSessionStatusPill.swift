@@ -1,22 +1,23 @@
+import GeoKit
 import SwiftUI
 
 extension LocationNotice {
-    var title: String { L10n.tr("map.notice.\(rawValue).title") }
-    var detail: String { L10n.tr("map.notice.\(rawValue).detail") }
+    func title(in strings: L10n.Resources) -> String { strings.tr("map.notice.\(rawValue).title") }
+    func detail(in strings: L10n.Resources) -> String { strings.tr("map.notice.\(rawValue).detail") }
 }
 
 extension FixedLocationStatus {
-    var title: String { L10n.tr("map.fixed.\(rawValue).title") }
+    func title(in strings: L10n.Resources) -> String { strings.tr("map.fixed.\(rawValue).title") }
 }
 
 extension FixedLocationProgress {
-    var detail: String {
+    func detail(in strings: L10n.Resources) -> String {
         switch self {
-        case .connecting: return L10n.tr("map.live.connecting")
-        case .reconnecting: return L10n.tr("map.fixed.reconnecting.detail")
-        case .waitingSubscription: return L10n.tr("map.live.waking_sub")
-        case .waitingForSecond: return LocationNotice.waitingForSecond.title
-        case .awaitingDwell: return L10n.tr("map.fixed.awaiting_dwell.detail")
+        case .connecting: return strings.tr("map.live.connecting")
+        case .reconnecting: return strings.tr("map.fixed.reconnecting.detail")
+        case .waitingSubscription: return strings.tr("map.live.waking_sub")
+        case .waitingForSecond: return LocationNotice.waitingForSecond.title(in: strings)
+        case .awaitingDwell: return strings.tr("map.fixed.awaiting_dwell.detail")
         }
     }
 }
@@ -51,6 +52,7 @@ struct TelemetryObserved<Content: View>: View {
 }
 
 struct MapSessionStatusPill: View {
+    @Environment(\.appStrings) private var strings
     @ObservedObject private var viewModel: iRelocViewModel
     @ObservedObject private var telemetry: LiveSessionTelemetryStore
     let openLogs: () -> Void
@@ -107,7 +109,7 @@ struct MapSessionStatusPill: View {
             .shadow(color: Color.black.opacity(0.07), radius: 6, y: 2)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(L10n.tr("tab.logs"))
+        .accessibilityLabel(strings.tr("tab.logs"))
         .accessibilityValue(Text(viewModel.locationStatusTitle))
     }
 
@@ -145,7 +147,7 @@ struct MapSessionStatusPill: View {
                     .minimumScaleFactor(0.85)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.format("map.fixed.target_line", live.latitude, live.longitude, live.altitude))
+                    Text(strings.format("map.fixed.target_line", live.latitude, live.longitude, live.altitude))
                         .font(.caption2.monospaced().monospacedDigit().weight(.medium))
                         .foregroundStyle(iRelocTheme.onSurfaceVariant)
                         .lineLimit(1)
@@ -167,15 +169,15 @@ struct MapSessionStatusPill: View {
 
     private func fixedMeasuredLine(state: FixedLocationDetail, summary: FixedMeasuredSummary) -> String {
         if summary.isHistorical {
-            return L10n.format("map.fixed.measured.historical_compact", summary.formattedDistance)
+            return strings.format("map.fixed.measured.historical_compact", summary.formattedDistance)
         }
         if state.status == .deviated {
-            return L10n.format("map.fixed.measured.deviation_compact", summary.formattedDistance, summary.deviationStreak)
+            return strings.format("map.fixed.measured.deviation_compact", summary.formattedDistance, summary.deviationStreak)
         }
         guard state != .awaitingUpdate, state != .serviceFault, let accuracy = summary.roundedAccuracy else {
-            return L10n.format("map.fixed.measured.last_report", summary.formattedDistance)
+            return strings.format("map.fixed.measured.last_report", summary.formattedDistance)
         }
-        return L10n.format("map.fixed.measured.compact", summary.formattedDistance, accuracy)
+        return strings.format("map.fixed.measured.compact", summary.formattedDistance, accuracy)
     }
 
     private var statusDotColor: Color {
@@ -205,34 +207,34 @@ extension iRelocViewModel {
     fileprivate var locationPermissionTitle: String? {
         guard snapshot.isRunning else { return nil }
         if locationAuthorizationStatus == .denied || locationAuthorizationStatus == .restricted {
-            return L10n.tr("map.status.permission_off")
+            return strings.tr("map.status.permission_off")
         }
-        return isLocationReducedAccuracy ? L10n.tr("map.status.reduced") : nil
+        return isLocationReducedAccuracy ? strings.tr("map.status.reduced") : nil
     }
 
     /// The map and the telemetry panel describe the same session.
     var locationStatusTitle: String {
-        if let presentation = telemetryStore.fixedPresentation { return presentation.detail.status.title }
+        if let presentation = telemetryStore.fixedPresentation { return presentation.detail.status.title(in: strings) }
         if let permission = locationPermissionTitle { return permission }
         switch injectionPhase {
         case .activeConfirmed:
-            return L10n.tr("map.status.confirmed")
+            return strings.tr("map.status.confirmed")
         case .qualityDegraded:
-            return L10n.tr("map.status.quality_degraded")
+            return strings.tr("map.status.quality_degraded")
         case .recovering:
             return needsLocationServiceRefresh
-                ? L10n.tr("map.status.recovery_pending")
-                : L10n.tr("map.status.recovering")
+                ? strings.tr("map.status.recovery_pending")
+                : strings.tr("map.status.recovering")
         case .injectingPendingLock:
             return needsLocationServiceRefresh
-                ? L10n.format("map.status.pending_refresh", snapshot.packetsAcknowledged)
-                : L10n.format("map.status.switching", snapshot.packetsAcknowledged)
+                ? strings.format("map.status.pending_refresh", snapshot.packetsAcknowledged)
+                : strings.format("map.status.switching", snapshot.packetsAcknowledged)
         case .waitingSubscription:
-            return needsLocationServiceRefresh ? L10n.tr("map.status.auth_refresh") : L10n.tr("map.status.auth_waking")
+            return needsLocationServiceRefresh ? strings.tr("map.status.auth_refresh") : strings.tr("map.status.auth_waking")
         case .connecting:
-            return L10n.tr("map.status.connecting")
+            return strings.tr("map.status.connecting")
         case .idle:
-            return L10n.tr("map.status.idle")
+            return strings.tr("map.status.idle")
         }
     }
 }

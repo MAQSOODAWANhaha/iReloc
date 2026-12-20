@@ -23,6 +23,22 @@ public struct TargetLocation: Equatable, Sendable {
     }
 }
 
+public struct RoutePoint: Codable, Equatable, Sendable {
+    public var latitude: Double
+    public var longitude: Double
+    public var altitude: Double
+
+    public init(latitude: Double, longitude: Double, altitude: Double = 10.0) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.altitude = altitude
+    }
+
+    public var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
 /// Optional GCJ-02 <-> WGS-84 coordinate conversion strictly scoped to Mainland China.
 /// Uses a precise Mainland China boundary polygon with explicit exclusions for Hong Kong,
 /// Macau, Kinmen, and Matsu (while Taiwan, Japan, Korea, Southeast Asia, and all other
@@ -219,23 +235,6 @@ public enum CoordinateTransform {
         let latDir = normLat >= 0 ? "N" : "S"
         let lonDir = normLon >= 0 ? "E" : "W"
         return String(format: "%.\(clampedDecimals)f°%@, %.\(clampedDecimals)f°%@", abs(normLat), latDir, abs(normLon), lonDir)
-    }
-
-    /// Applies optional sub-meter GPS micro-jitter (horizontal + subtle vertical) so stationary fixes feel more lifelike.
-    public static func applyMicroJitter(to location: TargetLocation, radiusMeters: Double = 0.6) -> TargetLocation {
-        guard radiusMeters > 0 else { return location }
-        let angle = Double.random(in: 0..<(2.0 * .pi))
-        let radius = Double.random(in: 0...radiusMeters)
-        let dLat = (radius * cos(angle)) / 111_320.0
-        let cosLat = max(0.01, cos(location.latitude * .pi / 180.0))
-        let dLon = (radius * sin(angle)) / (111_320.0 * cosLat)
-        let baseAlt = location.altitude.isFinite ? location.altitude : 10.0
-        let dAlt = Double.random(in: -0.3...0.3)
-        var copy = location
-        copy.latitude = min(90.0, max(-90.0, location.latitude + dLat))
-        copy.longitude = min(180.0, max(-180.0, location.longitude + dLon))
-        copy.altitude = min(50_000.0, max(-500.0, baseAlt + dAlt))
-        return copy
     }
 
     private static func delta(lat: Double, lon: Double) -> (lat: Double, lon: Double) {

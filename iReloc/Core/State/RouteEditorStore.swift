@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 
 /// Owns editable source geometry and its history. The view model publishes the rendered
 /// polyline and pins, which can be regenerated without smoothing an imported track twice.
@@ -116,16 +117,16 @@ final class RouteEditorStore {
         return points
     }
 
-    func waypoints(for points: [RoutePoint], closed: Bool) -> [RouteWaypoint] {
+    func waypoints(for points: [RoutePoint], closed: Bool, strings: L10n.Resources = L10n.resources()) -> [RouteWaypoint] {
         if let original = track.originalWaypoints, !original.isEmpty { return original }
         guard let first = points.first, let last = points.last else { return [] }
         let start = RouteWaypoint(
-            name: L10n.tr("route.pin.start"),
+            name: strings.tr("route.pin.start"),
             latitude: first.latitude, longitude: first.longitude, altitude: first.altitude
         )
         guard !closed, RouteGeometry.distanceMeters(from: first, to: last) > 20.0 else { return [start] }
         let end = RouteWaypoint(
-            name: L10n.tr("route.pin.end"),
+            name: strings.tr("route.pin.end"),
             latitude: last.latitude, longitude: last.longitude, altitude: last.altitude
         )
         return [start, end]

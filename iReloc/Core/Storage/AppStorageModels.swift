@@ -8,11 +8,13 @@ public enum AppAppearanceMode: String, CaseIterable, Codable, Identifiable, Send
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var title: String { title(in: L10n.resources()) }
+
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .system: return L10n.tr("appearance.system")
-        case .light: return L10n.tr("appearance.light")
-        case .dark: return L10n.tr("appearance.dark")
+        case .system: return strings.tr("appearance.system")
+        case .light: return strings.tr("appearance.light")
+        case .dark: return strings.tr("appearance.dark")
         }
     }
 
@@ -33,21 +35,25 @@ public enum MapSource: String, CaseIterable, Codable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var title: String { title(in: L10n.resources()) }
+
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .appleNative: return L10n.tr("map.source.apple")
-        case .globalStreet: return L10n.tr("map.source.esri_street")
-        case .globalOSM: return L10n.tr("map.source.osm")
-        case .globalSatellite: return L10n.tr("map.source.esri_satellite")
+        case .appleNative: return strings.tr("map.source.apple")
+        case .globalStreet: return strings.tr("map.source.esri_street")
+        case .globalOSM: return strings.tr("map.source.osm")
+        case .globalSatellite: return strings.tr("map.source.esri_satellite")
         }
     }
 
-    public var shortTitle: String {
+    public var shortTitle: String { shortTitle(in: L10n.resources()) }
+
+    func shortTitle(in strings: L10n.Resources) -> String {
         switch self {
-        case .appleNative: return L10n.tr("map.source.apple.short")
-        case .globalStreet: return L10n.tr("map.source.esri_street.short")
-        case .globalOSM: return L10n.tr("map.source.osm.short")
-        case .globalSatellite: return L10n.tr("map.source.esri_satellite.short")
+        case .appleNative: return strings.tr("map.source.apple.short")
+        case .globalStreet: return strings.tr("map.source.esri_street.short")
+        case .globalOSM: return strings.tr("map.source.osm.short")
+        case .globalSatellite: return strings.tr("map.source.esri_satellite.short")
         }
     }
 
@@ -64,11 +70,13 @@ public enum MapDisplayStyle: String, CaseIterable, Codable, Identifiable, Sendab
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var title: String { title(in: L10n.resources()) }
+
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .standard: return L10n.tr("map.style.standard")
-        case .satellite: return L10n.tr("map.style.satellite")
-        case .hybrid: return L10n.tr("map.style.hybrid")
+        case .standard: return strings.tr("map.style.standard")
+        case .satellite: return strings.tr("map.style.satellite")
+        case .hybrid: return strings.tr("map.style.hybrid")
         }
     }
 }
@@ -81,12 +89,14 @@ public enum RefreshCountdownPreset: Int, CaseIterable, Codable, Identifiable, Se
 
     public var id: Int { rawValue }
 
-    public var title: String {
+    public var title: String { title(in: L10n.resources()) }
+
+    func title(in strings: L10n.Resources) -> String {
         switch self {
-        case .auto: return L10n.tr("settings.refresh_countdown.auto")
-        case .sec7: return L10n.format("settings.refresh_countdown.seconds", 7)
-        case .sec15: return L10n.format("settings.refresh_countdown.seconds", 15)
-        case .sec30: return L10n.format("settings.refresh_countdown.seconds", 30)
+        case .auto: return strings.tr("settings.refresh_countdown.auto")
+        case .sec7: return strings.format("settings.refresh_countdown.seconds", 7)
+        case .sec15: return strings.format("settings.refresh_countdown.seconds", 15)
+        case .sec30: return strings.format("settings.refresh_countdown.seconds", 30)
         }
     }
 

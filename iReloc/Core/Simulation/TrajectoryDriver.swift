@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import GeoKit
 
 // MARK: - Realistic Kinematic Trajectory Driver (Background-Safe, Monotonic Clock)
 
