@@ -55,6 +55,10 @@ final class LocationSessionController {
         self.isForeground = isForeground
     }
 
+    deinit {
+        session?.stop()
+    }
+
     /// Include updates that the UI has not received yet.
     var liveTrajectory: TrajectoryProgress? { heldTrajectory ?? telemetry.trajectoryProgress }
     var liveJoystick: JoystickProgress? { heldJoystick ?? telemetry.joystickProgress }

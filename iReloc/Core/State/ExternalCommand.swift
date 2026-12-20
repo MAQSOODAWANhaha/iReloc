@@ -91,14 +91,18 @@ enum ExternalCommand: Equatable {
         }
     }
 
-    func summary(in strings: L10n.Resources) -> String {
+    /// `resolvedLabel` is supplied by the owner when an ID has been resolved locally.
+    /// Falling back to the ID keeps an invalid ID from being presented as a different name.
+    func summary(in strings: L10n.Resources, resolvedLabel: String? = nil) -> String {
         switch self {
         case .start(_, let name, let coordinateText, _):
             return strings.format("external.confirm.url_start", name.map { "\($0) (\(coordinateText))" } ?? coordinateText)
         case .route(let item, _, _):
-            return strings.format("external.confirm.url_route", item.label ?? strings.tr("route.saved.default_name"))
+            let label = resolvedLabel ?? item.id ?? item.name ?? strings.tr("route.saved.default_name")
+            return strings.format("external.confirm.url_route", label)
         case .favorite(let item, _):
-            return strings.format("external.confirm.url_favorite", item.label ?? strings.tr("places.tab.favorites"))
+            let label = resolvedLabel ?? item.id ?? item.name ?? strings.tr("places.tab.favorites")
+            return strings.format("external.confirm.url_favorite", label)
         case .stop:
             return strings.tr("external.confirm.url_stop")
         case .refresh:

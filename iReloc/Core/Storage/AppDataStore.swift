@@ -385,7 +385,7 @@ public final class AppDataStore {
             Self.logger.error("Failed to resolve saved_routes.json destination URL")
             return
         }
-        Self.routeWrites.enqueue(routes, from: self, at: routesFileURL)
+        Self.routeWrites.enqueue(BackupArchiveMerge.repairingIDs(routes), from: self, at: routesFileURL)
     }
 
     /// Blocks until any queued background saved-routes write completes (for tests and graceful teardown).
@@ -478,7 +478,8 @@ public final class AppDataStore {
 
     public func saveFavorites(_ favorites: [FavoriteLocation]) {
         do {
-            let encoded = try JSONEncoder().encode(favorites)
+            let repaired = BackupArchiveMerge.repairingIDs(favorites)
+            let encoded = try JSONEncoder().encode(repaired)
             try backUpUndecodable([FavoriteLocation].self, forKey: Keys.favorites, named: "favorites")
             defaults.set(encoded, forKey: Keys.favorites)
         } catch {

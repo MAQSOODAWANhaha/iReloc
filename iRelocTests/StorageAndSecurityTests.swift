@@ -177,6 +177,26 @@ final class StorageAndSecurityTests: XCTestCase {
         XCTAssertEqual(reloaded.loadFavorites(), loadedPlaces)
     }
 
+    func testSaveRepairsRepeatedIDsBeforeWriting() throws {
+        let (suite, routes) = try makeStoreLocation()
+        let route = makeEmptyRoute("Home")
+        var otherRoute = route
+        otherRoute.name = "Work"
+        let favorite = FavoriteLocation(name: "Home", latitude: 1, longitude: 1, altitude: 0)
+        var otherFavorite = favorite
+        otherFavorite.name = "Work"
+        let store = AppDataStore(defaults: suite, savedRoutesFileURL: routes)
+
+        store.saveSavedRoutes([route, route, otherRoute])
+        store.flushSavedRoutesSync()
+        XCTAssertEqual(store.loadSavedRoutes().map(\.name), ["Home", "Work"])
+        XCTAssertEqual(Set(store.loadSavedRoutes().map(\.id)).count, 2)
+
+        store.saveFavorites([favorite, favorite, otherFavorite])
+        XCTAssertEqual(store.loadFavorites().map(\.name), ["Home", "Work"])
+        XCTAssertEqual(Set(store.loadFavorites().map(\.id)).count, 2)
+    }
+
     func testFavoritesAreNotOverwrittenWhenTheBackupFails() throws {
         let (suite, routes) = try makeStoreLocation()
         // A file where the directory should be makes every backup fail.

@@ -49,4 +49,11 @@ final class ExternalCommandTests: XCTestCase {
         XCTAssertEqual(wgs.latitude, 31.2324, accuracy: 0.001)
         XCTAssertEqual(wgs.longitude, 121.4692, accuracy: 0.001)
     }
+
+    func testConfirmationFallbackUsesIDWhenNameCannotBeResolved() throws {
+        let command = try XCTUnwrap(parse("ireloc://favorite?id=favorite-id&name=Wrong%20Place"))
+        let summary = command.summary(in: L10n.resources(for: .en))
+        XCTAssertTrue(summary.contains("favorite-id"))
+        XCTAssertFalse(summary.contains("Wrong Place"))
+    }
 }

@@ -642,7 +642,10 @@ public final class iRelocViewModel: ObservableObject {
 
     deinit {
         networkPathMonitor.cancel()
+        speedPersistTask?.cancel()
+        incomingURLTask?.cancel()
         geocodeTask?.cancel()
+        elevationTask?.cancel()
         Task { @MainActor [refreshPresenter] in refreshPresenter.teardown() }
     }
 
@@ -2886,7 +2889,19 @@ public final class iRelocViewModel: ObservableObject {
         if url.isFileURL {
             enqueueIncomingFileConfirmation(from: url)
         } else if let command = ExternalCommand(url: url) {
-            chromeState.enqueue(.command(command, summary: command.summary(in: strings)))
+            let resolvedLabel: String?
+            switch command {
+            case .route(let item, _, _):
+                resolvedLabel = savedRouteForCommand(id: item.id, name: item.name)?.name
+            case .favorite(let item, _):
+                resolvedLabel = favorite(for: item)?.name
+            case .start, .stop, .refresh:
+                resolvedLabel = nil
+            }
+            chromeState.enqueue(.command(
+                command,
+                summary: command.summary(in: strings, resolvedLabel: resolvedLabel)
+            ))
         }
     }
 
