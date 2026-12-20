@@ -186,20 +186,12 @@ public enum L10n {
         resources().isRTL
     }
 
-    public static var isChinese: Bool {
-        resolvedLanguageCode.lowercased().hasPrefix("zh")
-    }
-
     public static var nominatimAcceptLanguage: String {
         resources().nominatimAcceptLanguage
     }
 
     public static var bigDataCloudLanguage: String {
         resources().bigDataCloudLanguage
-    }
-
-    public static var activeBundle: Bundle {
-        resources().bundle
     }
 
     public static func tr(_ key: String) -> String {

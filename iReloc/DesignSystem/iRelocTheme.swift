@@ -32,11 +32,8 @@ enum iRelocTheme {
 
     // MARK: - Adaptive Semantic Colors
     static let primary = Color.adaptive(light: 0x0058BC, dark: 0xADC6FF)
-    static let onPrimary = Color.adaptive(light: 0xFFFFFF, dark: 0x002E69)
-    static let secondary = Color.adaptive(light: 0x006591, dark: 0x89CEFF)
     static let tertiary = Color.adaptive(light: 0x006B27, dark: 0x53E16F)
     static let error = Color.adaptive(light: 0xBA1A1A, dark: 0xFFB4AB)
-    static let onError = Color.adaptive(light: 0xFFFFFF, dark: 0x690005)
     static let amber = Color.adaptive(light: 0xB45309, dark: 0xFCD34D)
     static let amberSolid = Color(hex: 0xF59E0B)
 
@@ -45,9 +42,7 @@ enum iRelocTheme {
     static let headerSurface = Color.adaptive(light: 0xFFFFFF, dark: 0x101417, lightAlpha: 0.90, darkAlpha: 0.90)
     static let surfaceLowest = Color.adaptive(light: 0xFFFFFF, dark: 0x0B0F12)
     static let surfaceLow = Color.adaptive(light: 0xF1F4F8, dark: 0x181C1F)
-    static let surfaceContainer = Color.adaptive(light: 0xEBEEF2, dark: 0x1C2023)
     static let surfaceContainerHigh = Color.adaptive(light: 0xE5E8EC, dark: 0x262A2E)
-    static let surfaceContainerHighest = Color.adaptive(light: 0xE0E3E7, dark: 0x313538)
     static let cardSurface = Color.adaptive(light: 0xF1F4F8, dark: 0x262A2E)
     static let elevatedGlassTint = Color.adaptive(light: 0xFFFFFF, dark: 0x181C1F, lightAlpha: 0.86, darkAlpha: 0.86)
     static let pillGlassTint = Color.adaptive(light: 0xFFFFFF, dark: 0x181C1F, lightAlpha: 0.84, darkAlpha: 0.84)
@@ -57,17 +52,8 @@ enum iRelocTheme {
 
     // MARK: - Legacy Aliases (Compatibility)
     static let accent = cobaltBlue
-    static let accentDeep = deepCobalt
     static let emerald = routeGreen
     static let crimson = Color(red: 0.86, green: 0.22, blue: 0.24)
-
-    static var accentGradient: LinearGradient {
-        LinearGradient(
-            colors: [skyBlue, cobaltBlue, deepCobalt],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
 
     static var liquidGlassFill: LinearGradient {
         LinearGradient(
@@ -78,14 +64,6 @@ enum iRelocTheme {
             ],
             startPoint: .leading,
             endPoint: .trailing
-        )
-    }
-
-    static var emeraldGradient: LinearGradient {
-        LinearGradient(
-            colors: [routeGreen, Color(red: 0.05, green: 0.56, blue: 0.40)],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
         )
     }
 
