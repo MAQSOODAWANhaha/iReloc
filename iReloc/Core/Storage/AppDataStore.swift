@@ -345,7 +345,8 @@ public final class AppDataStore {
         let decoder = JSONDecoder()
         if let routesFileURL {
             do {
-                return try decoder.decode([SavedRoute].self, from: Data(contentsOf: routesFileURL))
+                let decoded = try decoder.decode([SavedRoute].self, from: Data(contentsOf: routesFileURL))
+                return repairRouteIDs(decoded)
             } catch CocoaError.fileReadNoSuchFile {
                 // Nothing has been saved yet, or the routes are still in UserDefaults.
             } catch {
@@ -364,7 +365,19 @@ public final class AppDataStore {
            (try? Self.persistRoutesData(legacyData, at: routesFileURL)) != nil {
             defaults.removeObject(forKey: Keys.savedRoutes)
         }
-        return decoded
+        return repairRouteIDs(decoded)
+    }
+
+    /// Call with `savedRoutesLock` held. The repair is saved at once, so every store sees the same IDs.
+    private func repairRouteIDs(_ routes: [SavedRoute]) -> [SavedRoute] {
+        let repaired = BackupArchiveMerge.repairingIDs(routes)
+        guard repaired != routes, let routesFileURL else { return repaired }
+        do {
+            try Self.persistRoutesData(encodeRoutes(repaired), at: routesFileURL)
+        } catch {
+            Self.logger.error("Failed to repair saved_routes.json: \(error.localizedDescription, privacy: .private)")
+        }
+        return repaired
     }
 
     public func saveSavedRoutes(_ routes: [SavedRoute]) {
@@ -422,7 +435,11 @@ public final class AppDataStore {
         }
     }
 
+    private static let favoritesLock = NSLock()
+
     public func loadFavorites() -> [FavoriteLocation] {
+        Self.favoritesLock.lock()
+        defer { Self.favoritesLock.unlock() }
         guard let decoded = decodeCodable([FavoriteLocation].self, forKey: Keys.favorites) else {
             if defaults.object(forKey: Keys.favorites) != nil { foundUnreadableData = true }
             let strings = L10n.resources(for: appLanguage)
@@ -453,7 +470,10 @@ public final class AppDataStore {
                 ),
             ]
         }
-        return decoded
+        // Saved at once, so a shortcut that loads its own store sees the same IDs.
+        let repaired = BackupArchiveMerge.repairingIDs(decoded)
+        if repaired != decoded { saveFavorites(repaired) }
+        return repaired
     }
 
     public func saveFavorites(_ favorites: [FavoriteLocation]) {

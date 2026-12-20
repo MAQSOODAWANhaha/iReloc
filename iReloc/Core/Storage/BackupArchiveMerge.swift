@@ -1,8 +1,7 @@
 import Foundation
-import GeoKit
 
-/// Combines a backup with the items already on the device. Nothing on the device is removed,
-/// each device item takes at most one update, and the merge never repeats an ID.
+/// Combines a backup with the items already on the device. Only an item with the same ID is
+/// updated. Anything else is added unless the device already has it, so no other item is lost.
 enum BackupArchiveMerge {
     struct Result<Item> {
         var items: [Item]
@@ -11,66 +10,79 @@ enum BackupArchiveMerge {
     }
 
     static func favorites(_ incoming: [FavoriteLocation], into existing: [FavoriteLocation]) -> Result<FavoriteLocation> {
-        merge(incoming, into: existing, id: \.id) { old, new in
-            old.name == new.name && RouteGeometry.distanceMeters(
-                lat1: old.latitude, lon1: old.longitude, lat2: new.latitude, lon2: new.longitude
-            ) < 10
-        }
+        merge(incoming, into: existing, id: \.id, isSame: isSame)
     }
 
     static func routes(_ incoming: [SavedRoute], into existing: [SavedRoute]) -> Result<SavedRoute> {
-        merge(incoming, into: existing, id: \.id) { old, new in
-            guard old.name == new.name,
-                  let oldFirst = old.points.first, let oldLast = old.points.last,
-                  let newFirst = new.points.first, let newLast = new.points.last else { return false }
-            return abs(old.totalDistanceMeters - new.totalDistanceMeters) < 5
-                && RouteGeometry.distanceMeters(from: oldFirst, to: newFirst) < 10
-                && RouteGeometry.distanceMeters(from: oldLast, to: newLast) < 10
-        }
+        merge(incoming, into: existing, id: \.id, isSame: isSame)
     }
 
-    private static func merge<Item: Equatable>(
-        _ incoming: [Item], into existing: [Item],
-        id: WritableKeyPath<Item, UUID>, isSimilar: (Item, Item) -> Bool
-    ) -> Result<Item> {
-        // Earlier imports could leave two items with one ID. Keep both if they differ.
+    // Imports up to 1.0.2 could leave two items with one ID. Deleting either removed both.
+    // Copies are dropped, and different items are kept under a new ID.
+
+    static func repairingIDs(_ favorites: [FavoriteLocation]) -> [FavoriteLocation] {
+        repairingIDs(favorites, id: \.id, isSame: isSame)
+    }
+
+    static func repairingIDs(_ routes: [SavedRoute]) -> [SavedRoute] {
+        repairingIDs(routes, id: \.id, isSame: isSame)
+    }
+
+    // MARK: - Content
+
+    private static func isSame(_ lhs: FavoriteLocation, _ rhs: FavoriteLocation) -> Bool {
+        var rhs = rhs
+        rhs.id = lhs.id
+        return lhs == rhs
+    }
+
+    /// A backup rounds the date to seconds and measures the length again from the same points.
+    private static func isSame(_ lhs: SavedRoute, _ rhs: SavedRoute) -> Bool {
+        var rhs = rhs
+        rhs.id = lhs.id
+        rhs.createdAt = lhs.createdAt
+        rhs.totalDistanceMeters = lhs.totalDistanceMeters
+        return lhs == rhs
+    }
+
+    // MARK: - Shared rules
+
+    private static func repairingIDs<Item>(
+        _ items: [Item], id: WritableKeyPath<Item, UUID>, isSame: (Item, Item) -> Bool
+    ) -> [Item] {
         var seen: [UUID: [Item]] = [:]
-        let distinct = incoming.compactMap { item -> Item? in
+        return items.compactMap { item in
             let sameID = seen[item[keyPath: id], default: []]
-            guard !sameID.contains(item) else { return nil }
+            guard !sameID.contains(where: { isSame($0, item) }) else { return nil }
             seen[item[keyPath: id], default: []].append(item)
             guard !sameID.isEmpty else { return item }
             var copy = item
             copy[keyPath: id] = UUID()
             return copy
         }
+    }
 
-        // Settle every ID before comparing contents. Otherwise an item could take the place
-        // of a similar one whose own update comes later in the backup.
-        var unmatched: [UUID: Int] = [:]
-        for (index, item) in existing.enumerated() where unmatched[item[keyPath: id]] == nil {
-            unmatched[item[keyPath: id]] = index
-        }
-        var targets = distinct.map { unmatched[$0[keyPath: id]] }
-        var taken = Set(targets.compactMap { $0 })
-        for (position, item) in distinct.enumerated() where targets[position] == nil {
-            guard let index = existing.indices.first(where: {
-                !taken.contains($0) && isSimilar(existing[$0], item)
-            }) else { continue }
-            targets[position] = index
-            taken.insert(index)
-        }
+    private static func merge<Item>(
+        _ incoming: [Item], into existing: [Item],
+        id: WritableKeyPath<Item, UUID>, isSame: (Item, Item) -> Bool
+    ) -> Result<Item> {
+        let incoming = repairingIDs(incoming, id: id, isSame: isSame)
+        let existing = repairingIDs(existing, id: id, isSame: isSame)
+        let positions = Dictionary(uniqueKeysWithValues: existing.enumerated().map { ($1[keyPath: id], $0) })
+        // An item that its own ID claims cannot also stand in for another one.
+        var unclaimed = Set(existing.indices).subtracting(incoming.compactMap { positions[$0[keyPath: id]] })
 
         var result = Result(items: existing)
-        for (item, target) in zip(distinct, targets) {
-            guard let target else {
+        for item in incoming {
+            if let position = positions[item[keyPath: id]] {
+                guard !isSame(existing[position], item) else { continue }
+                result.items[position] = item
+                result.updated += 1
+            } else if let copy = unclaimed.first(where: { isSame(existing[$0], item) }) {
+                unclaimed.remove(copy)
+            } else {
                 result.items.append(item)
                 result.added += 1
-                continue
-            }
-            if result.items[target] != item {
-                result.items[target] = item
-                result.updated += 1
             }
         }
         return result

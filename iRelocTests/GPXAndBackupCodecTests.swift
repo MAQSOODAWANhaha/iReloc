@@ -120,52 +120,74 @@ final class GPXAndBackupCodecTests: XCTestCase {
         XCTAssertThrowsError(try iRelocBackupCodec.decode(data: Data(futureVersionJSON.utf8)))
     }
 
-    private func route(_ speed: Double, id: UUID = UUID(), name: String = "Home", length: Double = 1_100) -> SavedRoute {
+    private func route(
+        _ speed: Double, id: UUID = UUID(), name: String = "Home", middle: Double = 1, createdAt: Date = Date()
+    ) -> SavedRoute {
         SavedRoute(
             id: id, name: name, waypoints: [],
-            points: [RoutePoint(latitude: 1, longitude: 1), RoutePoint(latitude: 1.01, longitude: 1)],
-            preset: .walking, speedMetersPerSecond: speed, loopMode: .once, totalDistanceMeters: length
+            points: [RoutePoint(latitude: 1, longitude: 1), RoutePoint(latitude: 1.005, longitude: middle),
+                     RoutePoint(latitude: 1.01, longitude: 1)],
+            preset: .walking, speedMetersPerSecond: speed, loopMode: .once, totalDistanceMeters: 1_100,
+            createdAt: createdAt
         )
     }
 
-    func testImportingAnUnchangedBackupKeepsSimilarItems() {
-        let routes = [route(1.4), route(5)]
-        let sameRoutes = BackupArchiveMerge.routes(routes, into: routes)
+    private func place(_ note: String, id: UUID = UUID()) -> FavoriteLocation {
+        FavoriteLocation(id: id, name: "Home", note: note, latitude: 1, longitude: 1, altitude: 0)
+    }
+
+    func testImportingAnUnchangedBackupChangesNothing() throws {
+        let routes = [route(1.4), route(5)], favorites = [place("a"), place("b")]
+        let backup = try iRelocBackupCodec.decode(
+            data: iRelocBackupCodec.encode(favorites: favorites, savedRoutes: routes)
+        )
+        let sameRoutes = BackupArchiveMerge.routes(backup.savedRoutes, into: routes)
         XCTAssertEqual(sameRoutes.items, routes)
         XCTAssertEqual([sameRoutes.added, sameRoutes.updated], [0, 0])
-
-        let favorites = [0.0, 0.00005].map { FavoriteLocation(name: "Home", latitude: 1 + $0, longitude: 1, altitude: 0) }
-        let sameFavorites = BackupArchiveMerge.favorites(favorites, into: favorites)
+        let sameFavorites = BackupArchiveMerge.favorites(backup.favorites, into: favorites)
         XCTAssertEqual(sameFavorites.items, favorites)
         XCTAssertEqual([sameFavorites.added, sameFavorites.updated], [0, 0])
 
-        // Restoring on another device must not merge the two copies either.
-        XCTAssertEqual(BackupArchiveMerge.routes(routes, into: []).items, routes)
+        // Restoring on another device keeps every item too.
+        XCTAssertEqual(BackupArchiveMerge.routes(backup.savedRoutes, into: []).items, backup.savedRoutes)
         XCTAssertEqual(BackupArchiveMerge.favorites(favorites, into: []).items, favorites)
     }
 
-    func testBackupMatchesByIDBeforeSimilarity() {
-        let first = route(1), second = route(2), edited = route(3, id: second.id), foreign = route(4)
-        // The similar route comes first in the backup, but may not take the place that the ID claims.
-        let result = BackupArchiveMerge.routes([foreign, edited], into: [second, first])
-        XCTAssertEqual(result.items, [edited, foreign])
-        XCTAssertEqual([result.added, result.updated], [0, 2])
+    func testBackupUpdatesOnlyTheItemWithTheSameID() {
+        let east = route(5, middle: 1.004), west = route(5, middle: 0.996), edited = route(3, id: east.id)
+        let routes = BackupArchiveMerge.routes([west, edited], into: [east])
+        XCTAssertEqual(routes.items, [edited, west])
+        XCTAssertEqual([routes.added, routes.updated], [1, 1])
 
-        let extra = route(5)
-        let overflow = BackupArchiveMerge.routes([foreign, extra], into: [first])
-        XCTAssertEqual(overflow.items, [foreign, extra])
-        XCTAssertEqual([overflow.added, overflow.updated], [1, 1])
-
-        let unrelated = [route(6, name: "Work"), route(7, length: 1_200)]
-        XCTAssertEqual(BackupArchiveMerge.routes(unrelated, into: [first]).items, [first] + unrelated)
+        let mine = place("mine"), other = place("other"), changed = place("changed", id: mine.id)
+        let favorites = BackupArchiveMerge.favorites([other, changed], into: [mine])
+        XCTAssertEqual(favorites.items, [changed, other])
+        XCTAssertEqual([favorites.added, favorites.updated], [1, 1])
     }
 
-    func testBackupWithRepeatedIDsProducesUniqueItems() {
-        let original = route(1)
+    func testTheSameContentUnderAnotherIDIsAddedOnlyOnce() {
+        let mine = route(1), copy = route(1, createdAt: .distantPast), second = route(1)
+        let result = BackupArchiveMerge.routes([copy], into: [mine])
+        XCTAssertEqual(result.items, [mine])
+        XCTAssertEqual([result.added, result.updated], [0, 0])
+        // Two saved copies in the backup remain two.
+        XCTAssertEqual(BackupArchiveMerge.routes([copy, second], into: [mine]).items, [mine, second])
+        XCTAssertEqual(BackupArchiveMerge.routes([copy, mine], into: [mine]).items, [mine, copy])
+        XCTAssertEqual(BackupArchiveMerge.favorites([place("a")], into: [place("a")]).added, 0)
+    }
+
+    func testRepeatedIDsAreRepairedInTheBackupAndOnTheDevice() {
+        let original = route(1), copy = route(1, id: original.id, createdAt: .distantPast)
         let renamed = route(1, id: original.id, name: "Work")
-        let result = BackupArchiveMerge.routes([original, original, renamed], into: [])
-        XCTAssertEqual(result.items.map(\.name), ["Home", "Work"])
-        XCTAssertEqual(Set(result.items.map(\.id)).count, 2)
-        XCTAssertEqual(result.items[0], original)
+        let damaged = [original, copy, renamed]
+        for result in [
+            BackupArchiveMerge.routes(damaged, into: []).items,
+            BackupArchiveMerge.routes([original], into: damaged).items,
+            BackupArchiveMerge.repairingIDs(damaged),
+        ] {
+            XCTAssertEqual(result.map(\.name), ["Home", "Work"])
+            XCTAssertEqual(Set(result.map(\.id)).count, 2)
+            XCTAssertEqual(result.first, original)
+        }
     }
 }

@@ -147,6 +147,36 @@ final class StorageAndSecurityTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: backup), corrupt)
     }
 
+    func testRepeatedIDsAreRepairedOnceWhenLoading() throws {
+        let (suite, routes) = try makeStoreLocation()
+        let route = makeEmptyRoute("Home")
+        var otherRoute = route
+        otherRoute.name = "Work"
+        let place = FavoriteLocation(name: "Home", latitude: 1, longitude: 1, altitude: 0)
+        var otherPlace = place
+        otherPlace.name = "Work"
+        try FileManager.default.createDirectory(
+            at: routes.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try JSONEncoder().encode([route, route, otherRoute]).write(to: routes)
+        suite.set(try JSONEncoder().encode([place, place, otherPlace]), forKey: "ireloc.favorites")
+
+        let store = AppDataStore(defaults: suite, savedRoutesFileURL: routes)
+        let loadedRoutes = store.loadSavedRoutes(), loadedPlaces = store.loadFavorites()
+        XCTAssertEqual(loadedRoutes.map(\.name), ["Home", "Work"])
+        XCTAssertEqual(loadedRoutes.first?.id, route.id)
+        XCTAssertNotEqual(loadedRoutes.last?.id, route.id)
+        XCTAssertEqual(loadedPlaces.map(\.name), ["Home", "Work"])
+        XCTAssertEqual(loadedPlaces.first?.id, place.id)
+        XCTAssertNotEqual(loadedPlaces.last?.id, place.id)
+        XCTAssertFalse(store.foundUnreadableData)
+
+        // The new IDs were saved, so another store agrees.
+        let reloaded = AppDataStore(defaults: suite, savedRoutesFileURL: routes)
+        XCTAssertEqual(reloaded.loadSavedRoutes(), loadedRoutes)
+        XCTAssertEqual(reloaded.loadFavorites(), loadedPlaces)
+    }
+
     func testFavoritesAreNotOverwrittenWhenTheBackupFails() throws {
         let (suite, routes) = try makeStoreLocation()
         // A file where the directory should be makes every backup fail.
