@@ -13,6 +13,8 @@ final class LocationLinkRecovery {
         var isPreciseLocationUnavailable = false
         /// Matching fixes still arrive although the system withdrew its request.
         var isStillMatching = false
+        /// Readings with a working link exclude the target that was confirmed before.
+        var hasLeftTarget = false
     }
 
     enum Step: Equatable {
@@ -21,6 +23,7 @@ final class LocationLinkRecovery {
         case resumeAfterStop
         case boostLock
         case retryLock
+        case reconnectLock
         case review(reason: String)
     }
 
@@ -28,6 +31,8 @@ final class LocationLinkRecovery {
 
     static let reconnectCooldown: TimeInterval = 90
     static let manualRetryCooldown: TimeInterval = 4
+    static let driftNudgeInterval: TimeInterval = 120
+    static let driftNudgeLimit = 3
 
     var status: () -> Status = { Status() }
     var onStep: ((Step) -> Void)?
@@ -44,6 +49,9 @@ final class LocationLinkRecovery {
     private var lockTask: Task<Void, Never>?
     private var lastReconnectAt: TimeInterval?
     private var lastManualRetryAt: TimeInterval?
+    private var reconnectedForLoss = false
+    private var driftNudges = 0
+    private var lastDriftNudgeAt: TimeInterval?
 
     init(
         confirmation: LocationConfirmationTracker,
@@ -69,6 +77,13 @@ final class LocationLinkRecovery {
         isReconnecting = false
         lastReconnectAt = nil
         lastManualRetryAt = nil
+        renewAttempts()
+    }
+
+    private func renewAttempts() {
+        reconnectedForLoss = false
+        driftNudges = 0
+        lastDriftNudgeAt = nil
     }
 
     func cancel() {
@@ -123,6 +138,23 @@ final class LocationLinkRecovery {
     /// A new target may reconnect at once.
     func allowReconnect() {
         lastReconnectAt = nil
+        renewAttempts()
+    }
+
+    /// The target was confirmed again after a loss, so a later loss gets its own attempts.
+    func lockConfirmed() {
+        cancelLockWatch()
+        renewAttempts()
+    }
+
+    /// Returns the attempt number when the matching fix may be refreshed without risking the lock.
+    func takeDriftNudge() -> Int? {
+        let now = uptime()
+        guard driftNudges < Self.driftNudgeLimit,
+              lastDriftNudgeAt.map({ now - $0 >= Self.driftNudgeInterval }) ?? true else { return nil }
+        driftNudges += 1
+        lastDriftNudgeAt = now
+        return driftNudges
     }
 
     // MARK: - Waiting for a subscription
@@ -188,6 +220,15 @@ final class LocationLinkRecovery {
             guard status.isRunning else { return }
             self.lockTask = nil
             if !status.isConfirmed {
+                // The device already left the target, so a new link has no lock to lose.
+                if status.hasLeftTarget && status.isSubscribed && !status.isGuideActive
+                    && !status.isPreciseLocationUnavailable && !self.reconnectedForLoss && self.canReconnect {
+                    self.reconnectedForLoss = true
+                    self.lastReconnectAt = self.uptime()
+                    self.isReconnecting = true
+                    self.onStep?(.reconnectLock)
+                    return
+                }
                 let isRecovering = self.confirmation.state == .recovering
                 self.onStep?(.review(reason: isRecovering ? "recovery_timeout" : "confirmation_timeout"))
             }

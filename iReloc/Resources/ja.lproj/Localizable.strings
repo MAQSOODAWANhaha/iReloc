@@ -628,3 +628,4 @@
 "map.fixed.suspected_snapback.detail" = "目標から%d回連続で離れています。最新の測位は目標から %@ で、開始前の端末位置に近い状態です。";
 "map.fixed.service_fault.detail" = "アクセサリ接続、権限、またはシステム購読が中断されています。";
 "storage.unreadable.message" = "保存済みのお気に入りまたはルートの一部を読み込めませんでした。元のデータはこのデバイスに残り、上書きされません。バックアップファイルから復元できます。";
+"notification.location_lost.body" = "目標の位置が使われなくなりました。iRelocを開いて再試行するか、位置情報サービスをオフにしてから再度オンにしてください。";

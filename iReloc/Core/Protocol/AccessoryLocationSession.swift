@@ -1076,6 +1076,13 @@ public final class AccessoryLocationSession: @unchecked Sendable {
                         )
                         let outgoing = due.compactMap { sentenceMap[$0] }
                         let locMsg = try NMEAGenerator.locationMessage(sentences: outgoing)
+                        activityDiagnostics.recordSent(.init(
+                            hdop: frame.hdop, satellites: frame.satellites,
+                            offsetMeters: RouteGeometry.distanceMeters(
+                                lat1: target.latitude, lon1: target.longitude,
+                                lat2: frame.location.latitude, lon2: frame.location.longitude
+                            )
+                        ))
                         activityDiagnostics.record(.send)
                         try link.send(locMsg)
                         snapshot.packetsAcknowledged = locationAcknowledgements.acknowledge(packetGeneration)

@@ -126,6 +126,19 @@ struct LocationSessionDiagnostics {
         }
     }
 
+    /// Returns true when the reading became the reference point for this target.
+    @discardableResult
+    mutating func adoptReference(_ fix: LiveLocationTelemetry, at date: Date = Date(),
+                                 now: TimeInterval = LocationDiagnosticClock.now) -> Bool {
+        guard sessionID != nil, fixed, !hasHistoricalConfirmation,
+              evidence.adoptReference(fix, at: date) else { return false }
+        referenceExpiresAt = now + LocationEvidence.referenceLifetime - date.timeIntervalSince(fix.timestamp)
+        return true
+    }
+
+    /// Consecutive linked readings exclude the target that was confirmed before.
+    var hasLeftTarget: Bool { fixed && evidence.position == "outside_target" }
+
     mutating func end(willRecover: Bool) {
         recoverySessionID = willRecover ? sessionID : nil
         sessionID = nil

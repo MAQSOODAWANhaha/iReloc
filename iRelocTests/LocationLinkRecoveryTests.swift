@@ -159,6 +159,63 @@ final class LocationLinkRecoveryTests: XCTestCase {
     }
 
     @MainActor
+    func testLeavingTheTargetReconnectsOncePerLoss() async {
+        let fixture = RecoveryFixture()
+        fixture.status.isSubscribed = true
+        fixture.status.hasLeftTarget = true
+        fixture.recovery.watchLock()
+        await fixture.clock.release(3)
+        XCTAssertEqual(fixture.steps, [.boostLock, .retryLock, .reconnectLock])
+        XCTAssertTrue(fixture.recovery.isReconnecting)
+        XCTAssertFalse(fixture.recovery.isWatchingLock)
+
+        // The new link did not help. Even after the cooldown the user decides what happens next.
+        fixture.recovery.linkRestored()
+        fixture.clock.now += LocationLinkRecovery.reconnectCooldown
+        fixture.recovery.watchLock()
+        await fixture.clock.release(3)
+        XCTAssertEqual(fixture.steps.last, .review(reason: "confirmation_timeout"))
+
+        fixture.recovery.lockConfirmed()
+        fixture.recovery.watchLock()
+        await fixture.clock.release(3)
+        XCTAssertEqual(fixture.steps.last, .reconnectLock, "A later loss gets its own attempt")
+    }
+
+    @MainActor
+    func testLossReconnectRespectsTheManualRetryAndTheGuide() async {
+        let blocks: [(String, (RecoveryFixture) -> Void)] = [
+            ("manual retry", { $0.recovery.noteManualRetry() }),
+            ("guide", { $0.status.isGuideActive = true }),
+            ("no subscription", { $0.status.isSubscribed = false }),
+            ("reduced accuracy", { $0.status.isPreciseLocationUnavailable = true })
+        ]
+        for (name, block) in blocks {
+            let fixture = RecoveryFixture()
+            fixture.status.isSubscribed = true
+            fixture.status.hasLeftTarget = true
+            block(fixture)
+            fixture.recovery.watchLock()
+            await fixture.clock.release(3)
+            XCTAssertFalse(fixture.steps.contains(.reconnectLock), name)
+        }
+    }
+
+    @MainActor
+    func testDriftNudgesAreSpacedAndBounded() {
+        let fixture = RecoveryFixture()
+        var attempts: [Int] = []
+        for _ in 0..<20 {
+            if let attempt = fixture.recovery.takeDriftNudge() { attempts.append(attempt) }
+            fixture.clock.now += LocationLinkRecovery.driftNudgeInterval / 2
+        }
+        XCTAssertEqual(attempts, [1, 2, 3])
+        fixture.recovery.lockConfirmed()
+        XCTAssertEqual(fixture.recovery.takeDriftNudge(), 1)
+        XCTAssertNil(fixture.recovery.takeDriftNudge())
+    }
+
+    @MainActor
     func testRetryLimitsEndWithTheSession() {
         let fixture = RecoveryFixture()
         fixture.recovery.noteManualRetry()

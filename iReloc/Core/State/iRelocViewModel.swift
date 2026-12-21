@@ -321,6 +321,7 @@ public final class iRelocViewModel: ObservableObject {
     private var inFlightImportPaths = Set<String>()
     private let confirmation: LocationConfirmationTracker
     private let linkRecovery: LocationLinkRecovery
+    private let lossAlert: LocationLossAlert
     private(set) var completedRefreshGuideID: UUID?
     private var lastRealFixTimestamp: Date?
 
@@ -445,8 +446,10 @@ public final class iRelocViewModel: ObservableObject {
         keepAlive: BackgroundKeepAlive? = nil,
         chromeState: AppChromeState? = nil,
         resolveInitialAddress: Bool,
-        refreshDisplay: RefreshGuideDisplay
+        refreshDisplay: RefreshGuideDisplay,
+        lossNotifier: LocationLossNotifying? = nil
     ) {
+        self.lossAlert = LocationLossAlert(notifier: lossNotifier ?? SystemLocationLossNotifier())
         let monitor = coreLocation.flatMap { $0.prepareForViewModel() ? $0 : nil } ?? LiveCoreLocationMonitor()
         self.store = store
         self.coreLocation = monitor
@@ -782,7 +785,9 @@ public final class iRelocViewModel: ObservableObject {
             checkFixFreshness()
             syncConfirmationUI()
             session?.wakeForImmediateReconnect()
+            if diagnostics.fixed && isStrictlyConfirmed { lossAlert.requestPermissionIfNeeded() }
         }
+        lossAlert.dismiss()
         if let activeGuide {
             // Preserve the shortcut handoff rules for injection and restoration.
             switch activeGuide {
@@ -1663,6 +1668,7 @@ public final class iRelocViewModel: ObservableObject {
             "control_mode": mode == .probe ? "probe" : controlMode.rawValue,
             "target_range": diagnosticTargetRange,
             "reference_source": rangeReferenceSource,
+            "micro_jitter": microJitterEnabled,
             "os_version": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
             "app_version": AppUpdateChecker.currentAppVersion,
             "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
@@ -1981,7 +1987,8 @@ public final class iRelocViewModel: ObservableObject {
             isConfirmed: isStrictlyConfirmed,
             isGuideActive: isLocationRefreshGuideActive,
             isPreciseLocationUnavailable: preciseLocationUnavailable,
-            isStillMatching: shouldObserveMissingSubscription()
+            isStillMatching: shouldObserveMissingSubscription(),
+            hasLeftTarget: diagnostics.hasLeftTarget
         )
     }
 
@@ -2019,6 +2026,12 @@ public final class iRelocViewModel: ObservableObject {
             // Prefer a nudge while new positions are arriving.
             session?.triggerFastBurst(seconds: 10.0)
             if !tryRecoverStalledLocation() { keepAlive.nudgeLocationSubscription() }
+        case .reconnectLock:
+            recordDiagnostic("auto_lock_reconnect")
+            session?.triggerFastBurst(seconds: 15.0)
+            session?.requestLinkReconnect(reason: "lock_recovery")
+            keepAlive.nudgeLocationSubscription()
+            syncConfirmationUI()
         case .review(let reason):
             requireLocationRefresh(reason: reason)
         }
@@ -2261,6 +2274,7 @@ public final class iRelocViewModel: ObservableObject {
         guard snapshot.isRunning, !isStoppingSession, diagnostics.fixed else {
             telemetryStore.fixedPresentation = nil
             telemetryStore.measuredSummary = nil
+            lossAlert.resolve()
             return
         }
         let decision = confirmation.filter.decision(at: now)
@@ -2286,6 +2300,42 @@ public final class iRelocViewModel: ObservableObject {
         }
         telemetryStore.fixedPresentation = currentFixedPresentation(decision: decision, evidenceTime: evidenceTime)
         telemetryStore.measuredSummary = diagnostics.measuredSummary(decision: decision)
+        updateLossAlert()
+    }
+
+    private func updateLossAlert() {
+        switch telemetryStore.fixedPresentation?.detail.status {
+        case .confirmed:
+            lossAlert.resolve()
+        case .deviated where !isLocationRefreshGuideActive:
+            if lossAlert.locationLost(
+                inForeground: isAppInForeground,
+                title: strings.tr("map.fixed.sustained_deviation.title"),
+                body: strings.tr("notification.location_lost.body")
+            ) {
+                recordDiagnostic("location_loss_notified")
+            }
+        default:
+            break
+        }
+    }
+
+    /// The position still matches while its error estimates grow. Ask the system to look at
+    /// the accessory again before it falls back to its own fix. This never releases the lock.
+    private func refreshDriftingLocation() {
+        guard diagnostics.fixed, confirmation.isConfirmed, confirmation.trend.degrading,
+              !snapshot.activeSentences.isEmpty, !isLocationRefreshGuideActive, !linkRecovery.isReconnecting,
+              let attempt = linkRecovery.takeDriftNudge() else { return }
+        recordDiagnostic("location_drift_nudge", ["attempt": attempt])
+        keepAlive.nudgeLocationSubscription()
+    }
+
+    /// A session can start before any device reading. Measure the range and keep the
+    /// reference point as soon as one arrives, as long as the target was never confirmed.
+    private func adoptDeviceReference(_ telemetry: LiveLocationTelemetry, at now: Date) {
+        guard snapshot.isRunning, !confirmation.filter.hasConfirmedTarget,
+              diagnostics.adoptReference(telemetry, at: now), confirmation.lockedRange == .unknown else { return }
+        confirmation.lockRange(computeTargetRange(for: targetLocation))
     }
 
     /// A confirmed fix can expire even if link ACKs continue. One task sleeps until
@@ -2346,6 +2396,7 @@ public final class iRelocViewModel: ObservableObject {
             }
         }
         observeDeviceFix(telemetry, at: now)
+        adoptDeviceReference(telemetry, at: now)
 
         guard snapshot.isRunning else { return }
         let expectedLoc = diagnostics.fixed ? targetLocation : (session?.currentComparisonLocation() ?? targetLocation)
@@ -2395,6 +2446,7 @@ public final class iRelocViewModel: ObservableObject {
            sample.reason == .matched, decision.state == .confirmed, !isLocationReducedAccuracy {
             finishConfirmedLocationGuide()
         }
+        refreshDriftingLocation()
         guard previous != confirmation.state || previousLock != decision.protocolLock else { return }
         handleQualityTransition(
             from: previous,
@@ -2463,7 +2515,9 @@ public final class iRelocViewModel: ObservableObject {
             recordDiagnostic("location_quality_degraded", detail)
         case .confirmed:
             confirmation.cancelExpiry()
-            linkRecovery.cancelLockWatch()
+            // A short quality dip belongs to the same lock and must not renew its limited attempts.
+            if previous == .degraded { linkRecovery.cancelLockWatch() } else { linkRecovery.lockConfirmed() }
+            if diagnostics.fixed && isAppInForeground { lossAlert.requestPermissionIfNeeded() }
             if needsLocationServiceRefresh { needsLocationServiceRefresh = false }
             if previous != .degraded || isLocationRefreshGuideActive {
                 keepAlive.endTransientBackgroundBridge()

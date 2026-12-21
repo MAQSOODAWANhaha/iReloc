@@ -29,7 +29,8 @@ public final class ProtocolLogStore: ObservableObject {
         "app_background", "app_foreground",
         "network_changed", "network_offline_lock_boost", "location_sample", "location_error",
         "location_batch_source_changed", "location_batch_device_observed", "accessory_screening_blocked",
-        "refresh_countdown_started", "location_stall_recovery", "settings_url_opened", "finished", "stopped"
+        "refresh_countdown_started", "location_stall_recovery", "location_drift_nudge",
+        "auto_lock_reconnect", "location_loss_notified", "settings_url_opened", "finished", "stopped"
     ])
 
     public static let diagnosticEventNames = retainedDiagnosticNames.union([
