@@ -628,3 +628,4 @@
 "map.fixed.suspected_snapback.detail" = "목표를 %d회 연속 벗어났습니다. 최근 위치는 목표에서 %@ 떨어져 있으며 시작 전 기기 위치와 가깝습니다.";
 "map.fixed.service_fault.detail" = "액세서리 연결, 권한 또는 위치 구독이 중단되었습니다.";
 "storage.unreadable.message" = "저장된 즐겨찾기 또는 경로 일부를 읽을 수 없습니다. 원본 데이터는 이 기기에 그대로 보관되며 덮어쓰지 않습니다. 백업 파일에서 복원할 수 있습니다.";
+"notification.location_lost.body" = "목표 위치가 더 이상 사용되지 않습니다. iReloc을 열어 다시 시도하거나 위치 서비스를 껐다 켜세요.";

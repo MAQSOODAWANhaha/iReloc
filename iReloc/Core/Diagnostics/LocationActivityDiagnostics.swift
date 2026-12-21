@@ -31,6 +31,13 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
         }
     }
 
+    /// What the last sentence claimed. The offset is measured from the target and reveals no coordinates.
+    struct SentFix: Sendable {
+        let hdop: Double
+        let satellites: Int
+        let offsetMeters: Double
+    }
+
     /// Capture before hopping to the main actor. Only materialize JSON fields for logged samples.
     struct Snapshot: Sendable {
         let time: TimeInterval
@@ -39,6 +46,7 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
         fileprivate let backgroundStart: TimeInterval?
         fileprivate let foregroundStart: TimeInterval?
         fileprivate let timings: [Signal: Timing]
+        fileprivate let sent: SentFix?
 
         var fields: [String: Any] {
             func seconds(_ value: TimeInterval) -> Double { (max(0, value) * 1000).rounded() / 1000 }
@@ -46,6 +54,11 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
             for signal in [Signal.send, .ack] {
                 if let last = timings[signal]?.last { fields["last_\(signal.rawValue)_s"] = seconds(time - last) }
                 if let gap = timings[signal]?.gap { fields["\(signal.rawValue)_gap_s"] = seconds(gap) }
+            }
+            if let sent {
+                fields["sent_hdop"] = (sent.hdop * 10).rounded() / 10
+                fields["sent_sats"] = sent.satellites
+                if sent.offsetMeters.isFinite { fields["sent_offset_m"] = (sent.offsetMeters * 100).rounded() / 100 }
             }
             if let foregroundStart { fields["since_foreground_s"] = seconds(time - foregroundStart) }
             if let start = backgroundStart {
@@ -67,6 +80,13 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
     private var backgroundStart: TimeInterval?
     private var foregroundStart: TimeInterval?
     private var ackCount = 0
+    private var sent: SentFix?
+
+    func recordSent(_ fix: SentFix) {
+        lock.lock()
+        defer { lock.unlock() }
+        sent = fix
+    }
 
     func record(_ signal: Signal, at time: TimeInterval? = nil, acknowledged: Int? = nil) {
         lock.lock()
@@ -102,7 +122,7 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
     private func snapshot(at time: TimeInterval, event: String? = nil) -> Snapshot {
         Snapshot(time: time, isBackground: backgroundStart != nil && event != "app_foreground",
                  ackCount: ackCount, backgroundStart: event == "app_background" ? nil : backgroundStart,
-                 foregroundStart: foregroundStart, timings: timings)
+                 foregroundStart: foregroundStart, timings: timings, sent: sent)
     }
 
     func fields(for event: String, now time: TimeInterval? = nil, includeTiming: Bool = true) -> [String: Any] {

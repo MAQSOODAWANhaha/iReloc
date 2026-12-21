@@ -48,7 +48,7 @@ enum ProtocolLogExport {
            fields["event"] == nil || fields["event"] as? String == name {
             for (key, value) in fields where key != "event" {
                 if let safe = safeValue(value, for: key, event: name) {
-                    output[key] = safe
+                    output[key] = distances.contains(key) ? coarseDistance(safe) : safe
                 } else {
                     output["redacted"] = true
                 }
@@ -62,6 +62,16 @@ enum ProtocolLogExport {
         return String(decoding: data, as: UTF8.self)
     }
 
+    private static let distances: Set<String> = ["distance_m", "last_fix_distance_m", "previous_fix_distance_m"]
+
+    /// An exact distance from a known target places the device on a narrow ring.
+    /// Only readings around the target need their full precision.
+    private static func coarseDistance(_ value: Any) -> Any {
+        guard let meters = (value as? NSNumber)?.doubleValue, meters >= 100 else { return value }
+        let step: Double = meters < 1_000 ? 100 : 1_000
+        return (meters / step).rounded() * step
+    }
+
     private static let knownEvents: Set<String> = [
         "session_started", "session_stop_requested", "session_ended", "network_changed", "location_sample", "location_error",
         "location_batch_source_changed", "location_batch_device_observed", "authorization_changed",
@@ -71,7 +81,8 @@ enum ProtocolLogExport {
         "manual_retry", "manual_retry_blocked", "target_changed",
         "network_offline_lock_boost", "real_location_recovery_started", "real_location_restored", "real_location_recovery_ended",
         "auto_subscription_pulse", "auto_subscription_reconnect", "auto_subscription_recovery_after_stop",
-        "auto_lock_nudge", "reduced_accuracy_detected", "accessory_location_confirmed",
+        "auto_lock_nudge", "auto_lock_reconnect", "location_drift_nudge", "location_loss_notified",
+        "reduced_accuracy_detected", "accessory_location_confirmed",
         "accessory_lock_lost", "accessory_screening_blocked", "post_refresh_wake_subscription",
         "post_refresh_soft_reconnect", "settings_url_opened", "trajectory_lock_released",
         "joystick_lock_released", "trajectory_held_for_relock", "joystick_held_for_relock",
@@ -109,7 +120,8 @@ enum ProtocolLogExport {
     static let evidenceEvents = accuracyEvents.union([
         "app_background", "app_foreground",
         "refresh_required", "network_changed", "manual_retry", "manual_retry_blocked", "session_ended", "session_stop_requested",
-        "location_stall_recovery", "keepalive_location_pulsed", "location_update_silent", "location_observation_advisory"
+        "location_stall_recovery", "location_drift_nudge", "auto_lock_reconnect", "location_loss_notified",
+        "keepalive_location_pulsed", "location_update_silent", "location_observation_advisory"
     ])
     private static let evidenceChoices: [String: Set<String>] = [
         "position_status": ["unknown", "uncertain", "near_target", "checking_deviation", "outside_target"],
@@ -130,7 +142,8 @@ enum ProtocolLogExport {
         "background_loop_count", "background_send_count", "background_ack_count", "background_callback_count",
         "background_max_loop_gap_s", "background_max_send_gap_s", "background_max_ack_gap_s", "background_max_callback_gap_s",
         "observed_interval_s", "pairing_window_s", "awaiting_update_s", "stall_threshold_s",
-        "valid_sample_count", "required_fixes", "candidate_remaining_s", "dwell_remaining_s", "last_historical_match_s"
+        "valid_sample_count", "required_fixes", "candidate_remaining_s", "dwell_remaining_s", "last_historical_match_s",
+        "sent_hdop", "sent_sats", "sent_offset_m"
     ]
 
     private static let networks: Set<String> = [
@@ -155,7 +168,7 @@ enum ProtocolLogExport {
 
     // Reconnect reasons can also be localized error messages. Never copy arbitrary text.
     private static let reconnectReasons: Set<String> = [
-        "waiting_subscription_timeout", "post_refresh_sub_timeout", "manual_retry_soft_reconnect"
+        "waiting_subscription_timeout", "post_refresh_sub_timeout", "manual_retry_soft_reconnect", "lock_recovery"
     ]
     private static let fixReasons: Set<String> = [
         "no_subscription", "awaiting_ack", "stale_fix", "unknown_source",
@@ -240,6 +253,7 @@ enum ProtocolLogExport {
         }
         if (diagnostic && (key == "has_lock" || key == "is_background")) || (event == "location_sample" && key == "backfilled")
             || (event == "keepalive_location_activated" && key == "forced_restart")
+            || (event == "session_started" && key == "micro_jitter")
             || (key == "listener_active" && ["subscription_resumed", "app_background", "app_foreground"].contains(event))
             || (evidenceEvents.contains(event) && (
                 key == "awaiting_second_fix" || key == "candidate_expired"

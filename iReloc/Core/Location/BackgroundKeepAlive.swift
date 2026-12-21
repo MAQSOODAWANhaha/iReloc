@@ -2,6 +2,18 @@ import CoreLocation
 import Foundation
 import UIKit
 
+/// Another location manager in this app can learn about a change first. A manager that
+/// has not caught up must not report its unchanged value over the newer one.
+struct AuthorizationReport {
+    private var last: (status: CLAuthorizationStatus, accuracy: CLAccuracyAuthorization)?
+
+    mutating func isNew(_ status: CLAuthorizationStatus, _ accuracy: CLAccuracyAuthorization) -> Bool {
+        if let last, last.status == status, last.accuracy == accuracy { return false }
+        last = (status, accuracy)
+        return true
+    }
+}
+
 extension CLAuthorizationStatus {
     var diagnosticName: String {
         switch self {
@@ -61,6 +73,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     private var observersInstalled = false
     private var hasRequestedAlwaysUpgrade = false
     private var lastAuthStatus: CLAuthorizationStatus?
+    private var authorizationReport = AuthorizationReport()
     private var lastRefreshToggleAt: TimeInterval = 0
     private var lastLocationCallbackAt: TimeInterval = 0
     private var subscriptionActivatedAt: TimeInterval = 0
@@ -140,6 +153,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         locationSubscriptionActive = false
         keepTransientTaskActive = true
         lastAuthStatus = locationManager.authorizationStatus
+        _ = authorizationReport.isNew(locationManager.authorizationStatus, locationManager.accuracyAuthorization)
         lastLocationCallbackAt = 0
         subscriptionActivatedAt = 0
         installObserversIfNeeded()
@@ -507,7 +521,9 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     @objc private func handleWillEnterForeground() {
         guard isActive else { return }
         // Settings may have changed before the authorization delegate is delivered.
-        onAuthorizationChange?(locationManager.authorizationStatus, locationManager.accuracyAuthorization)
+        let status = locationManager.authorizationStatus
+        let accuracy = locationManager.accuracyAuthorization
+        if authorizationReport.isNew(status, accuracy) { onAuthorizationChange?(status, accuracy) }
         if locationSubscriptionActive {
             startBackgroundLocation(forceRestart: false)
             if !keepTransientTaskActive {
@@ -524,6 +540,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         let newAccuracy = manager.accuracyAuthorization
         deliveryContext.runOnMainActor { [weak self] in
             guard let self else { return }
+            _ = self.authorizationReport.isNew(newStatus, newAccuracy)
             self.onAuthorizationChange?(newStatus, newAccuracy)
             guard self.isActive else { return }
             let recovered = (self.lastAuthStatus == .denied || self.lastAuthStatus == .restricted)

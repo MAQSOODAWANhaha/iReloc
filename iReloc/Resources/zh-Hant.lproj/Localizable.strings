@@ -628,3 +628,4 @@
 "map.fixed.suspected_snapback.detail" = "連續 %d 次偏離目標，最新定位距目標 %@，接近啟動前的裝置位置。";
 "map.fixed.service_fault.detail" = "外設連線、定位權限或系統訂閱已中斷。";
 "storage.unreadable.message" = "部分已儲存的收藏或路線無法讀取。原始資料仍保留在本機，不會被覆寫。你可以從備份檔案還原。";
+"notification.location_lost.body" = "系統不再使用目標位置。請開啟 iReloc 重試，或重新開關定位服務。";

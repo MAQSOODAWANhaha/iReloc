@@ -724,7 +724,7 @@ final class LocationEvidenceTests: XCTestCase {
         for i in 0...6 { step(Double(36 + i), 14 + Double(i)) }
         XCTAssertTrue(trend.frozen)
         step(43, 20)
-        XCTAssertEqual(trend.increases, 0)
+        XCTAssertTrue(trend.frozen, "One flat reading does not end the trend")
         step(44, 21, latitude: 37.01)
         XCTAssertEqual(trend.increases, 0)
     }

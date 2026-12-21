@@ -9,7 +9,22 @@ struct LocationVerticalTrend {
     private(set) var increases = 0
     private(set) var movementBand = "unknown"
 
+    private var peakVertical: Double?
+    private var lastIncrease: Date?
+    private var bestHorizontal: Double?
+
+    /// One flat reading does not mean that the system resumed using the accessory.
+    private static let plateauLimit: TimeInterval = 60
+    private static let recoveredShare = 0.9
+
     var frozen: Bool { increases >= 6 && (previous?.verticalAccuracy ?? 0) >= 20 }
+
+    /// Both error estimates keep growing around an unchanged position. The fix still
+    /// matches, but the system may be extrapolating it instead of taking new input.
+    var degrading: Bool {
+        guard frozen, let bestHorizontal, let horizontal = previous?.horizontalAccuracy else { return false }
+        return horizontal >= max(15, 2 * bestHorizontal)
+    }
 
     mutating func observe(_ location: LiveLocationTelemetry, fixed: Bool,
                           silenceLimit: TimeInterval, receivedAt: TimeInterval) {
@@ -17,7 +32,7 @@ struct LocationVerticalTrend {
         guard let prev = previous, let lastDelivery else { return }
         let gap = location.timestamp.timeIntervalSince(prev.timestamp)
         if fixed && (gap <= 0 || gap >= silenceLimit || receivedAt - lastDelivery >= silenceLimit) {
-            increases = 0
+            restart()
             movementBand = "unknown"
             return
         }
@@ -29,11 +44,45 @@ struct LocationVerticalTrend {
         if movement < floor, prev.isProducedByAccessory == true, location.isProducedByAccessory == true,
            (!fixed || (prev.isSimulatedBySoftware != true && location.isSimulatedBySoftware != true)),
            prev.verticalAccuracy.isFinite, prev.verticalAccuracy > 0,
-           location.verticalAccuracy.isFinite, location.verticalAccuracy > prev.verticalAccuracy + 0.05 {
-            increases += 1
+           location.verticalAccuracy.isFinite, location.verticalAccuracy > 0 {
+            if fixed {
+                observeGrowth(from: prev, to: location)
+            } else {
+                // Motion releases its lock on this flag, so it keeps the strict consecutive rule.
+                increases = location.verticalAccuracy > prev.verticalAccuracy + 0.05 ? increases + 1 : 0
+            }
         } else {
-            increases = 0
+            restart()
         }
+    }
+
+    private mutating func observeGrowth(from prev: LiveLocationTelemetry, to location: LiveLocationTelemetry) {
+        let vertical = location.verticalAccuracy
+        let peak = peakVertical ?? prev.verticalAccuracy
+        if vertical > peak + 0.05 {
+            increases += 1
+            peakVertical = vertical
+            lastIncrease = location.timestamp
+        } else if vertical < peak * Self.recoveredShare {
+            restart()
+            peakVertical = vertical
+        } else if let lastIncrease, location.timestamp.timeIntervalSince(lastIncrease) >= Self.plateauLimit {
+            increases = 0
+            peakVertical = vertical
+            self.lastIncrease = nil
+        } else {
+            peakVertical = peak
+        }
+        for horizontal in [prev.horizontalAccuracy, location.horizontalAccuracy] where horizontal.isFinite && horizontal > 0 {
+            bestHorizontal = min(bestHorizontal ?? horizontal, horizontal)
+        }
+    }
+
+    private mutating func restart() {
+        increases = 0
+        peakVertical = nil
+        lastIncrease = nil
+        bestHorizontal = nil
     }
 }
 
@@ -45,6 +94,8 @@ struct LocationEvidence {
     private var reference: LiveLocationTelemetry?
     private(set) var confirmedTarget = false
     private(set) var referenceStatus = "unavailable"
+    /// The last reading of a departure that was established before the link was reset.
+    private var carriedDeparture: Date?
     private var firstOutside: Date?
     private var previousOutside: Date?
     private var outsideAccessory: Bool?
@@ -75,9 +126,21 @@ struct LocationEvidence {
         }
     }
 
+    /// Until the target is confirmed, a device reading still shows where the device really is.
+    /// This covers a session that started before the first reading arrived.
+    mutating func adoptReference(_ fix: LiveLocationTelemetry, at now: Date) -> Bool {
+        guard !confirmedTarget, fix.isSimulatedBySoftware == false,
+              fix.isUsableDeviceFix(at: now, maximumAge: 15) else { return false }
+        reference = fix
+        referenceStatus = "valid"
+        return true
+    }
+
     mutating func resetWindow(discardReference: Bool = false, preserveConfirmedTarget: Bool = false) {
         let retainedRef = discardReference ? nil : reference
         let retainedConfirmed = !discardReference && preserveConfirmedTarget && confirmedTarget
+        // A reconnect is not evidence of a return, so it must not withdraw a departure.
+        let departure = retainedConfirmed ? (position == "outside_target" ? previousOutside : carriedDeparture) : nil
         let retainedRefStatus: String
         if discardReference {
             retainedRefStatus = "unavailable"
@@ -89,6 +152,7 @@ struct LocationEvidence {
         self = Self()
         reference = retainedRef
         confirmedTarget = retainedConfirmed
+        carriedDeparture = departure
         referenceStatus = retainedRefStatus
     }
 
@@ -129,6 +193,7 @@ struct LocationEvidence {
         baselineRelation = "unknown"
         notice = nil
         if confirmed { confirmedTarget = true }
+        if close { carriedDeparture = nil }
         guard fix.fixed, fix.fresh else {
             breakStreak()
             return
@@ -189,7 +254,10 @@ struct LocationEvidence {
         outsideAccessory = accessory
         outsideStreak += 1
         if firstOutside == nil { firstOutside = time }
-        let sustained = time.timeIntervalSince(firstOutside ?? time) >= 1
+        let resumed = !accessory && carriedDeparture.map {
+            (0..<Self.deviationContinuityLimit).contains(time.timeIntervalSince($0))
+        } == true
+        let sustained = resumed || time.timeIntervalSince(firstOutside ?? time) >= 1
         position = sustained ? "outside_target" : "checking_deviation"
         notice = sustained ? .outsideTarget : .checkingDeviation
 
