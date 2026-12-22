@@ -654,6 +654,38 @@ final class ProtocolLogExportTests: XCTestCase {
         }
     }
 
+    func testLossRecoveryAndNudgeResultsAllowOnlyKnownValues() throws {
+        let loss = LocationLossRecovery(startedAt: 10, deadline: 42, phase: .verifying,
+                                        trigger: .manual, attemptStartedAt: 18)
+        var fields = loss.fields(at: 30)
+        fields["recovery_outcome"] = "confirmed"
+        let detail = try JSONSerialization.data(withJSONObject: fields)
+        let events = [
+            ProtocolEvent(name: "location_recovery_result", detail: String(decoding: detail, as: UTF8.self)),
+            ProtocolEvent(name: "location_drift_result", detail: #"{"drift_nudge_outcome":"source_changed","drift_nudge_count":3,"best_horizontal_accuracy_m":5,"horizontal_growth_m":24.11,"vertical_growth_m":166.26}"#),
+            ProtocolEvent(name: "location_loss_notified", detail: #"{"notification_outcome":"permission_denied"}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"since_confirmation_s":2,"since_subscription_s":3,"since_services_restored_s":4,"since_first_accessory_fix_s":2.5}"#),
+            ProtocolEvent(name: "manual_retry_blocked", detail: #"{"retry_blocked_reason":"recovery_in_progress"}"#),
+            ProtocolEvent(name: "manual_retry_blocked", detail: #"{"retry_blocked_reason":"recovery_exhausted"}"#),
+            ProtocolEvent(name: "session_started", detail: #"{"drift_nudges_enabled":false}"#)
+        ]
+        let result = try rows(events)
+        XCTAssertTrue(result.allSatisfy { $0["redacted"] == nil })
+        XCTAssertEqual(result[0]["recovery_attempt"] as? Int, 1)
+        XCTAssertEqual(result[0]["recovery_trigger"] as? String, "manual")
+        XCTAssertEqual(result[0]["since_loss_s"] as? Double, 20)
+        XCTAssertEqual(result[0]["recovery_elapsed_s"] as? Double, 12)
+        XCTAssertEqual(result[0]["recovery_remaining_s"] as? Double, 12)
+        let invalid = [
+            ProtocolEvent(name: "location_recovery_result", detail: #"{"recovery_outcome":"PRIVATE","recovery_trigger":"PRIVATE","recovery_attempt":true,"lat":1,"lon":2,"recovery_remaining_s":-1}"#),
+            ProtocolEvent(name: "location_drift_result", detail: #"{"drift_nudge_outcome":"PRIVATE","drift_nudge_count":4,"best_horizontal_accuracy_m":false,"horizontal_growth_m":-1}"#),
+            ProtocolEvent(name: "location_loss_notified", detail: #"{"notification_outcome":"PRIVATE","body":"PRIVATE"}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"drift_nudge_outcome":"improved","notification_outcome":"scheduled","recovery_outcome":"timeout","since_loss_s":"PRIVATE","recovery_attempt":2}"#),
+            ProtocolEvent(name: "message", detail: #"{"recovery_trigger":"manual","since_subscription_s":1,"drift_nudges_enabled":true}"#)
+        ]
+        for row in try rows(invalid) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
+    }
+
     func testNewDecisionAndRetryFieldsAreAllowlistedWithStrictTypes() throws {
         let result = try rows([
             ProtocolEvent(

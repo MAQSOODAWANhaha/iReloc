@@ -187,6 +187,10 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     /// Gently nudges `locationd` to re-evaluate the external MFi GPS provider without stopping
     /// updates or invalidating `CLBackgroundActivitySession` (prevents spurious `0xFFFC` drops).
     public func nudgeLocationSubscription() {
+        nudgeLocationSubscription(onApplied: nil)
+    }
+
+    func nudgeLocationSubscription(onApplied: (@MainActor @Sendable () -> Void)?) {
         guard isActive else { return }
         locationSubscriptionActive = true
         subscriptionGeneration &+= 1
@@ -208,6 +212,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
             self.locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
             self.locationManager.startUpdatingLocation()
             self.isLocationUpdating = true
+            onApplied?()
             self.emitStatus("keepalive_location_nudged")
         }
     }

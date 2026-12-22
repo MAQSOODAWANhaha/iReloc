@@ -82,6 +82,7 @@ enum ProtocolLogExport {
         "network_offline_lock_boost", "real_location_recovery_started", "real_location_restored", "real_location_recovery_ended",
         "auto_subscription_pulse", "auto_subscription_reconnect", "auto_subscription_recovery_after_stop",
         "auto_lock_nudge", "auto_lock_reconnect", "location_drift_nudge", "location_loss_notified",
+        "location_drift_result", "location_recovery_result",
         "reduced_accuracy_detected", "accessory_location_confirmed",
         "accessory_lock_lost", "accessory_screening_blocked", "post_refresh_wake_subscription",
         "post_refresh_soft_reconnect", "settings_url_opened", "trajectory_lock_released",
@@ -121,6 +122,7 @@ enum ProtocolLogExport {
         "app_background", "app_foreground",
         "refresh_required", "network_changed", "manual_retry", "manual_retry_blocked", "session_ended", "session_stop_requested",
         "location_stall_recovery", "location_drift_nudge", "auto_lock_reconnect", "location_loss_notified",
+        "location_drift_result", "location_recovery_result",
         "keepalive_location_pulsed", "location_update_silent", "location_observation_advisory"
     ])
     private static let evidenceChoices: [String: Set<String>] = [
@@ -133,7 +135,8 @@ enum ProtocolLogExport {
         "notice": Set(LocationNotice.allCases.map(\.rawValue)),
         "display_state": Set(FixedLocationDetail.allCases.map(\.rawValue)),
         "candidate_reset_reason": ["expired", "disqualified", "cadence_changed", "reconnecting", "interrupted", "confirmed", "target_changed"],
-        "reference_status": ["valid", "expired", "unavailable"]
+        "reference_status": ["valid", "expired", "unavailable"],
+        "recovery_trigger": ["automatic", "manual"]
     ]
     private static let evidenceNumbers: Set<String> = [
         "last_fix_distance_m", "last_fix_accuracy_m", "last_fix_age_s", "device_streak", "outside_streak",
@@ -143,7 +146,10 @@ enum ProtocolLogExport {
         "background_max_loop_gap_s", "background_max_send_gap_s", "background_max_ack_gap_s", "background_max_callback_gap_s",
         "observed_interval_s", "pairing_window_s", "awaiting_update_s", "stall_threshold_s",
         "valid_sample_count", "required_fixes", "candidate_remaining_s", "dwell_remaining_s", "last_historical_match_s",
-        "sent_hdop", "sent_sats", "sent_offset_m"
+        "sent_hdop", "sent_sats", "sent_offset_m",
+        "since_services_restored_s", "since_subscription_s", "since_first_accessory_fix_s", "since_confirmation_s",
+        "since_loss_s", "recovery_elapsed_s", "recovery_remaining_s",
+        "best_horizontal_accuracy_m", "horizontal_growth_m", "vertical_growth_m"
     ]
 
     private static let networks: Set<String> = [
@@ -178,7 +184,8 @@ enum ProtocolLogExport {
         "subscription_timeout", "confirmation_timeout", "quality_degraded", "post_refresh_timeout", "recovery_timeout"
     ]
     private static let retryBlockedReasons: Set<String> = [
-        "already_confirmed", "reconnecting", "awaiting_second_fix", "awaiting_dwell", "guide_active", "cooldown"
+        "already_confirmed", "reconnecting", "awaiting_second_fix", "awaiting_dwell", "guide_active", "cooldown",
+        "recovery_in_progress", "recovery_exhausted"
     ]
     private static let reasons: [String: Set<String>] = [
         "virtual_accessory_reconnecting": reconnectReasons,
@@ -211,6 +218,20 @@ enum ProtocolLogExport {
         if event == "location_sample", key == "previous_fix_source", let text = value as? String,
            evidenceChoices["last_fix_source"]?.contains(text) == true { return text }
         if evidenceEvents.contains(event) {
+            if key == "recovery_outcome", event == "location_recovery_result", let text = value as? String {
+                return LocationLossRecovery.Outcome(rawValue: text)?.rawValue
+            }
+            if key == "drift_nudge_outcome", event == "location_drift_result", let text = value as? String {
+                return LocationDriftObservation.Outcome(rawValue: text)?.rawValue
+            }
+            if key == "notification_outcome", event == "location_loss_notified", let text = value as? String {
+                return LocationNotificationOutcome(rawValue: text)?.rawValue
+            }
+            if key == "recovery_attempt" || key == "drift_nudge_count" {
+                guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                      let count = value as? Int, (0...(key == "recovery_attempt" ? 1 : 3)).contains(count) else { return nil }
+                return count
+            }
             if let allowed = evidenceChoices[key] {
                 guard let text = value as? String, allowed.contains(text) else { return nil }
                 return text
@@ -253,7 +274,7 @@ enum ProtocolLogExport {
         }
         if (diagnostic && (key == "has_lock" || key == "is_background")) || (event == "location_sample" && key == "backfilled")
             || (event == "keepalive_location_activated" && key == "forced_restart")
-            || (event == "session_started" && key == "micro_jitter")
+            || (event == "session_started" && (key == "micro_jitter" || key == "drift_nudges_enabled"))
             || (key == "listener_active" && ["subscription_resumed", "app_background", "app_foreground"].contains(event))
             || (evidenceEvents.contains(event) && (
                 key == "awaiting_second_fix" || key == "candidate_expired"

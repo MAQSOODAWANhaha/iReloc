@@ -628,4 +628,8 @@
 "map.fixed.suspected_snapback.detail" = "连续 %d 次偏离目标，最新定位距目标 %@，接近启动前的本机位置。";
 "map.fixed.service_fault.detail" = "外设链路、定位权限或系统订阅已中断。";
 "storage.unreadable.message" = "部分已保存的收藏或路线无法读取。原始数据仍保留在本机，不会被覆盖。你可以从备份文件恢复。";
-"notification.location_lost.body" = "系统不再使用目标位置。请打开 iReloc 重试，或重新开关定位服务。";
+"map.fixed.measured.degrading_note" = "水平位置匹配（%@ · ±%.0fm），定位精度持续下降。";
+"map.fixed.recovery.reviewing" = "正在复核位置，预计还需 %d 秒。";
+"map.fixed.recovery.verifying" = "连接已恢复，正在核对新的定位结果，预计还需 %d 秒。";
+"map.fixed.recovery.failed" = "目标位置尚未重新确认，请检查定位服务。";
+"notification.location_lost.body" = "最近的系统定位已偏离目标。请打开 iReloc 查看恢复进度。";

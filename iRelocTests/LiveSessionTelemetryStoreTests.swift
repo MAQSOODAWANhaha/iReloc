@@ -18,14 +18,14 @@ final class LiveSessionTelemetryStoreTests: XCTestCase {
         for tick in 1...3 {
             let sample = FixedMeasuredSummary(
                 distanceMeters: 0.03, horizontalAccuracyMeters: 5,
-                lastUpdatedAt: Date(timeIntervalSince1970: Double(tick)),
+                measuredAt: Double(tick),
                 isHistorical: false, deviationStreak: 0, verticalRisk: false
             )
             store.measuredSummary = sample
             store.measuredSummary = sample
             store.fixedPresentation = FixedLocationPresentation(detail: .confirmed)
         }
-        XCTAssertEqual(store.measuredSummary?.lastUpdatedAt, Date(timeIntervalSince1970: 3))
+        XCTAssertEqual(store.measuredSummary?.measuredAt, 3)
         XCTAssertEqual(controlUpdates, 0)
         XCTAssertEqual(liveUpdates, 3)
 

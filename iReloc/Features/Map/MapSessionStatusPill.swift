@@ -32,13 +32,6 @@ extension FixedMeasuredSummary {
         guard let acc = horizontalAccuracyMeters, acc.isFinite, acc >= 0 else { return nil }
         return acc.rounded()
     }
-
-    func elapsedSeconds(at date: Date) -> Int? {
-        guard let lastUpdatedAt else { return nil }
-        let sec = date.timeIntervalSince(lastUpdatedAt)
-        guard sec.isFinite, sec >= 0 else { return nil }
-        return Int(sec.rounded(.down))
-    }
 }
 
 /// Read live values inside this view's body so a packet never invalidates its parent.
@@ -171,10 +164,11 @@ struct MapSessionStatusPill: View {
         if summary.isHistorical {
             return strings.format("map.fixed.measured.historical_compact", summary.formattedDistance)
         }
-        if state.status == .deviated {
+        if state.status == .deviated && summary.deviationStreak > 1 {
             return strings.format("map.fixed.measured.deviation_compact", summary.formattedDistance, summary.deviationStreak)
         }
-        guard state != .awaitingUpdate, state != .serviceFault, let accuracy = summary.roundedAccuracy else {
+        guard state.status != .deviated, state != .awaitingUpdate, state != .serviceFault,
+              let accuracy = summary.roundedAccuracy else {
             return strings.format("map.fixed.measured.last_report", summary.formattedDistance)
         }
         return strings.format("map.fixed.measured.compact", summary.formattedDistance, accuracy)

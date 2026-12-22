@@ -1,5 +1,42 @@
 import Foundation
 
+/// A departure outlives the observation windows opened by a soft reconnect.
+struct LocationLossRecovery: Equatable, Sendable {
+    enum Phase: Sendable { case reviewing, reconnecting, verifying, failed }
+    enum Trigger: String, Sendable { case automatic, manual }
+    enum Outcome: String, Sendable { case confirmed, timeout, cancelled }
+
+    let startedAt: TimeInterval
+    var deadline: TimeInterval
+    var phase: Phase = .reviewing
+    var trigger: Trigger?
+    var attemptStartedAt: TimeInterval?
+    var usedCandidateGrace = false
+
+    var retryBlockedReason: String? {
+        switch phase {
+        case .reviewing: return nil
+        case .reconnecting, .verifying: return "recovery_in_progress"
+        case .failed: return "recovery_exhausted"
+        }
+    }
+
+    func fields(at now: TimeInterval) -> [String: Any] {
+        func seconds(_ value: TimeInterval) -> Double { (max(0, value) * 1000).rounded() / 1000 }
+        var fields: [String: Any] = [
+            "since_loss_s": seconds(now - startedAt),
+            "recovery_attempt": trigger == nil ? 0 : 1,
+            "recovery_remaining_s": phase == .failed ? 0 : seconds(deadline - now)
+        ]
+        if let trigger, let attemptStartedAt {
+            fields["recovery_trigger"] = trigger.rawValue
+            let end = phase == .failed ? deadline : now
+            fields["recovery_elapsed_s"] = seconds(end - attemptStartedAt)
+        }
+        return fields
+    }
+}
+
 /// Brings back a missing location request or a missing lock while a session runs.
 /// It owns the three timers, the reconnect state and the retry limits. The session's owner
 /// describes the current situation and carries out each step.

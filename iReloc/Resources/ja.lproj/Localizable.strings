@@ -628,4 +628,8 @@
 "map.fixed.suspected_snapback.detail" = "目標から%d回連続で離れています。最新の測位は目標から %@ で、開始前の端末位置に近い状態です。";
 "map.fixed.service_fault.detail" = "アクセサリ接続、権限、またはシステム購読が中断されています。";
 "storage.unreadable.message" = "保存済みのお気に入りまたはルートの一部を読み込めませんでした。元のデータはこのデバイスに残り、上書きされません。バックアップファイルから復元できます。";
-"notification.location_lost.body" = "目標の位置が使われなくなりました。iRelocを開いて再試行するか、位置情報サービスをオフにしてから再度オンにしてください。";
+"map.fixed.measured.degrading_note" = "水平位置は目標と一致しています（%@ · ±%.0fm）。測位精度が低下し続けています。";
+"map.fixed.recovery.reviewing" = "位置を再確認しています。あと約%d秒です。";
+"map.fixed.recovery.verifying" = "再接続しました。新しい測位結果を確認しています。あと約%d秒です。";
+"map.fixed.recovery.failed" = "目標位置を再確認できませんでした。位置情報サービスを確認してください。";
+"notification.location_lost.body" = "直近の測位結果は目標から離れています。iReloc を開いて復旧状況を確認してください。";

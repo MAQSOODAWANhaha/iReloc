@@ -19,15 +19,68 @@ final class LocationLossTests: XCTestCase {
         )
     }
 
-    private func fix(distance: Double = 0.05, accessory: Bool = true) -> LocationFixAssessment {
+    private func fix(distance: Double = 0.05, accessory: Bool = true,
+                     horizontal: Double = 12, vertical: Double = 30, frozen: Bool = false) -> LocationFixAssessment {
         LocationFixAssessment(
-            range: .far, accessory: accessory, simulated: false, horizontal: 12, vertical: 30,
+            range: .far, accessory: accessory, simulated: false, horizontal: horizontal, vertical: vertical,
             age: 0.01, distance: distance, tolerance: 80, increases: 0, subscribed: true,
-            hasAcknowledgement: true, frozen: false, fixed: true
+            hasAcknowledgement: true, frozen: frozen, fixed: true
         )
     }
 
     // MARK: - Growing uncertainty
+
+    func testBuild19AccuracyGrowthStillRequiresRealDepartureToReleaseTheLock() {
+        var trend = LocationVerticalTrend()
+        var filter = LocationConfirmationFilter(fixed: true)
+        // Interpolate between observed endpoints. The log exports only a subset of callbacks.
+        for index in 0...172 {
+            let fraction = Double(index) / 172
+            let t = fraction * 897.261
+            let horizontal = 5 + (29.11 - 5) * fraction
+            let vertical = 9.5 + (175.76 - 9.5) * fraction
+            observe(&trend, t, h: horizontal, v: vertical)
+            filter.evaluate(fix(horizontal: horizontal, vertical: vertical, frozen: trend.frozen), at: time(t))
+            if index > 0 { XCTAssertEqual(filter.state, .confirmed) }
+        }
+        XCTAssertTrue(trend.degrading)
+        XCTAssertEqual(trend.increases, 172)
+        XCTAssertEqual(trend.accuracyFields["best_horizontal_accuracy_m"] as? Double, 5)
+        XCTAssertEqual(trend.accuracyFields["horizontal_growth_m"] as? Double, 24.11)
+        XCTAssertEqual(trend.accuracyFields["vertical_growth_m"] as? Double, 166.26)
+        let last = filter.decision(at: time(897.27))
+        XCTAssertTrue(last.verticalRiskActive && last.protocolLock)
+        filter.evaluate(fix(distance: 10_957_000, accessory: false, horizontal: 7830.11), at: time(912.27))
+        XCTAssertEqual(filter.state, .degraded)
+        filter.evaluate(fix(distance: 10_957_000, accessory: false, horizontal: 7832.57),
+                        at: time(918.25), sustainedDeviation: true)
+        XCTAssertEqual(filter.state, .recovering)
+        XCTAssertEqual(filter.decision(at: time(919)).requiredFixes, 2)
+    }
+
+    func testDriftOutcomesRequireTwoConsistentFollowUpReadings() {
+        let baseline = fix(horizontal: 20, vertical: 100)
+        let better = fix(horizontal: 14, vertical: 85)
+        let worse = fix(horizontal: 25, vertical: 115)
+        let cases: [(LocationFixAssessment, LocationFixAssessment, LocationDriftObservation.Outcome)] = [
+            (better, better, .improved), (worse, worse, .worsened), (baseline, baseline, .unchanged),
+            (better, worse, .unchanged), (better, fix(accessory: false), .sourceChanged)
+        ]
+        for (first, second, expected) in cases {
+            var observation = LocationDriftObservation(fix: baseline, attempt: 1, now: 1)
+            XCTAssertNil(observation.observe(worse, now: 1.1))
+            observation.markApplied(at: 1.15)
+            XCTAssertNil(observation.observe(better, now: 1.155), "The fix predates the applied nudge")
+            XCTAssertNil(observation.observe(first, now: 16))
+            XCTAssertEqual(observation.observe(second, now: 31), expected)
+        }
+        var observation = LocationDriftObservation(fix: baseline, attempt: 2, now: 0)
+        observation.markApplied(at: 0.15)
+        XCTAssertNil(observation.observe(fix(vertical: -1), now: 5))
+        XCTAssertNil(observation.observe(better, now: 15))
+        XCTAssertEqual(observation.observe(better, now: 60), .insufficient)
+        XCTAssertEqual(observation.resultFields(.insufficient)["attempt"] as? Int, 2)
+    }
 
     private func observe(_ trend: inout LocationVerticalTrend, _ t: Double, h: Double = 5, v: Double, fixed: Bool = true) {
         trend.observe(reading(t, horizontal: h, vertical: v), fixed: fixed, silenceLimit: 25, receivedAt: t)
@@ -87,6 +140,156 @@ final class LocationLossTests: XCTestCase {
     }
 
     // MARK: - Evidence
+
+    func testRecoveryDisplayTracksFreshEvidenceAndProtectsCandidates() {
+        var log = LocationSessionDiagnostics()
+        var filter = LocationConfirmationFilter(fixed: true)
+        var loss = LocationLossRecovery(startedAt: 20, deadline: 40)
+        log.start(UUID(), now: 0, fixed: true)
+        func step(_ t: Double, _ sample: LocationFixAssessment) {
+            let point = reading(t, device: sample.accessory == false)
+            let evidence = log.positionEvidence(sample, location: point, now: t)
+            filter.evaluate(sample, at: time(t), sustainedDeviation: evidence.sustainedDeviation)
+            _ = log.observe(sample, state: filter.state, location: point, now: t, positionEvidence: evidence)
+        }
+        func view(_ t: Double, subscribed: Bool = true, refreshRequested: Bool = false) -> FixedLocationPresentation {
+            log.fixedPresentation(decision: filter.decision(at: time(t)), permissionBlocked: false,
+                                  reducedAccuracy: false, authenticated: true, subscribed: subscribed,
+                                  reconnecting: false, silenceLimit: 20, refreshRequested: refreshRequested,
+                                  recovery: loss, now: t)
+        }
+        step(1, fix())
+        step(2, fix())
+        let far = fix(distance: 10_957_000, accessory: false)
+        step(15, far)
+        step(20, far)
+        XCTAssertEqual(view(20).detail, .sustainedDeviation)
+        XCTAssertEqual(view(20).action, .recommendRecovery)
+        loss.phase = .reconnecting
+        filter.interrupt(kind: .softReconnect)
+        log.resetWindow(now: 21)
+        XCTAssertEqual(view(21).progress, .reconnecting)
+        let disconnected = log.fixedPresentation(decision: filter.decision(at: time(21)), permissionBlocked: false,
+                                                 reducedAccuracy: false, authenticated: false, subscribed: false,
+                                                 reconnecting: true, silenceLimit: 20, recovery: loss, now: 21)
+        XCTAssertEqual(disconnected.progress, .reconnecting)
+        XCTAssertEqual(disconnected.action, .none)
+        loss.phase = .verifying
+        XCTAssertEqual(view(22).detail, .awaitingUpdate)
+        step(23, far)
+        XCTAssertEqual(view(23).detail, .sustainedDeviation)
+        XCTAssertEqual(view(23).action, .manualRefresh)
+        XCTAssertEqual(view(44).detail, .awaitingUpdate)
+        loss.phase = .failed
+        XCTAssertEqual(view(44, subscribed: false).detail, .serviceFault)
+        XCTAssertEqual(view(44).action, .manualRefresh)
+        step(45, fix(horizontal: 120))
+        XCTAssertEqual(view(45).detail, .qualityInsufficient)
+        XCTAssertEqual(view(45).notice, .lowAccuracy)
+        XCTAssertEqual(view(45).action, .manualRefresh)
+        XCTAssertNil(view(45).recovery, "An observation advisory must not display the failed-recovery banner")
+        XCTAssertEqual(view(45, refreshRequested: true).recovery?.phase, .failed)
+        XCTAssertEqual(view(65).recovery?.phase, .failed, "Expired evidence no longer hides the failure")
+        step(48, fix())
+        XCTAssertEqual(view(48).progress, .waitingForSecond)
+        XCTAssertEqual(view(48).action, .none)
+        step(63, fix())
+        XCTAssertEqual(view(63).detail, .confirmed)
+    }
+
+    func testFreshUnsubscribedMatchTakesPriorityOverRecoveryFailureUntilItExpires() {
+        var log = LocationSessionDiagnostics()
+        var filter = LocationConfirmationFilter(fixed: true)
+        log.start(UUID(), now: 0, fixed: true)
+        func step(_ t: Double, _ sample: LocationFixAssessment) {
+            let point = reading(t, device: sample.accessory == false)
+            let evidence = log.positionEvidence(sample, location: point, now: t)
+            filter.evaluate(sample, at: time(t), sustainedDeviation: evidence.sustainedDeviation)
+            _ = log.observe(sample, state: filter.state, location: point, now: t, positionEvidence: evidence)
+        }
+        step(1, fix())
+        step(2, fix())
+        step(3, fix(distance: 10_000, accessory: false))
+        step(4, fix(distance: 10_000, accessory: false))
+        XCTAssertTrue(log.hasLeftTarget(silenceLimit: 20, now: 4))
+        XCTAssertFalse(log.hasLeftTarget(silenceLimit: 20, now: 24))
+        filter.interrupt(kind: .softReconnect)
+        log.resetWindow(now: 6)
+        let near = LocationFixAssessment(range: .far, accessory: true, simulated: false,
+            horizontal: 5, vertical: 10, age: 0.05, distance: 0.04, tolerance: 80, increases: 0,
+            subscribed: false, hasAcknowledgement: false, frozen: false, fixed: true)
+        step(23, near)
+        let loss = LocationLossRecovery(startedAt: 4, deadline: 24, phase: .failed)
+        func view(_ t: Double) -> FixedLocationPresentation {
+            log.fixedPresentation(decision: filter.decision(at: time(t)), permissionBlocked: false,
+                                  reducedAccuracy: false, authenticated: true, subscribed: false,
+                                  reconnecting: false, silenceLimit: 20, recovery: loss, now: t)
+        }
+        XCTAssertTrue(log.matchingWhileUnsubscribed(silenceLimit: 20, now: 24))
+        XCTAssertEqual(view(24).detail, .awaitingUpdate)
+        XCTAssertEqual(view(24).action, .manualRefresh)
+        XCTAssertNil(view(24).recovery)
+        let disconnected = log.fixedPresentation(decision: filter.decision(at: time(24)), permissionBlocked: false,
+                                                reducedAccuracy: false, authenticated: false, subscribed: false,
+                                                reconnecting: true, silenceLimit: 20, recovery: loss, now: 24)
+        XCTAssertEqual(disconnected, view(24), "An explicit refresh is available even before reauthentication")
+        XCTAssertEqual(view(43).detail, .serviceFault)
+        XCTAssertFalse(filter.state.hasLock)
+        let connecting = log.fixedPresentation(decision: filter.decision(at: time(24)), permissionBlocked: false,
+                                               reducedAccuracy: false, authenticated: false, subscribed: false,
+                                               reconnecting: true, silenceLimit: 20, now: 24)
+        XCTAssertEqual(connecting.progress, .reconnecting)
+        XCTAssertEqual(connecting.action, FixedLocationPresentation.Action.none)
+    }
+
+    func testSnapbackKeepsTheReferenceNoticeDuringRecovery() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true, reference: reading(0, device: true), at: time(0))
+        _ = log.observe(fix(), state: .confirmed, location: reading(1), now: 1)
+        let far = fix(distance: 10_000, accessory: false)
+        for t in [15.0, 30] {
+            _ = log.observe(far, state: .recovering, location: reading(t, device: true), now: t)
+        }
+        var filter = LocationConfirmationFilter(fixed: true)
+        filter.interrupt(kind: .deviationOrNonAccessory)
+        for phase in [LocationLossRecovery.Phase.reviewing, .verifying, .failed] {
+            let loss = LocationLossRecovery(startedAt: 30, deadline: 50, phase: phase)
+            let view = log.fixedPresentation(decision: filter.decision(at: time(30)), permissionBlocked: false,
+                                             reducedAccuracy: false, authenticated: true, subscribed: true,
+                                             reconnecting: false, silenceLimit: 20, recovery: loss, now: 30)
+            XCTAssertEqual(view.detail, .suspectedSnapback)
+            XCTAssertEqual(view.notice, .nearBaseline)
+        }
+    }
+
+    func testReferenceTimesDistinguishTargetFromSubscriptionAndPermission() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        func seconds(_ name: String, at t: Double) -> Double? {
+            log.evidenceFields(silenceLimit: 20, now: t)[name] as? Double
+        }
+        XCTAssertNil(seconds("since_services_restored_s", at: 1))
+        log.servicesRestored(now: 1)
+        _ = log.subscriptionResumed(now: 2)
+        _ = log.subscriptionResumed(now: 3)
+        _ = log.observe(fix(), state: .pending, location: reading(4), now: 4)
+        log.recordConfirmation(now: 5)
+        XCTAssertEqual(seconds("since_subscription_s", at: 8), 6)
+        log.subscriptionStopped(now: 10)
+        log.resetWindow(now: 11)
+        XCTAssertNil(seconds("since_subscription_s", at: 11))
+        _ = log.subscriptionResumed(now: 12)
+        XCTAssertEqual(seconds("since_services_restored_s", at: 20), 19)
+        XCTAssertEqual(seconds("since_subscription_s", at: 20), 8)
+        XCTAssertEqual(seconds("since_first_accessory_fix_s", at: 20), 16)
+        XCTAssertEqual(seconds("since_confirmation_s", at: 20), 15)
+        log.targetChanged()
+        XCTAssertNil(seconds("since_first_accessory_fix_s", at: 21))
+        XCTAssertNil(seconds("since_confirmation_s", at: 21))
+        XCTAssertEqual(seconds("since_subscription_s", at: 21), 9)
+        log.resetWindow(discardReference: true, now: 22)
+        XCTAssertNil(seconds("since_services_restored_s", at: 22))
+    }
 
     func testReconnectKeepsAnEstablishedDepartureUntilTheTargetReturns() {
         var evidence = LocationEvidence()
@@ -154,37 +357,147 @@ final class LocationLossTests: XCTestCase {
     @MainActor
     private final class Notifier: LocationLossNotifying {
         var requests = 0, deliveries = 0, clears = 0
+        var outcome: LocationNotificationOutcome = .scheduled
+        var onDelivery: (() -> Void)?
         func requestPermission() { requests += 1 }
-        func deliver(title: String, body: String) { deliveries += 1 }
-        func clear() { clears += 1 }
+        func deliver(id: String, title: String, body: String) async -> LocationNotificationOutcome {
+            deliveries += 1
+            onDelivery?()
+            return outcome
+        }
+        func clear(id: String) { clears += 1 }
     }
 
     @MainActor
-    func testBackgroundLossNotifiesOnceUntilTheTargetReturns() {
+    func testBackgroundLossNotifiesOnceUntilTheTargetReturns() async {
         let notifier = Notifier()
         var now: TimeInterval = 0
         let alert = LocationLossAlert(notifier: notifier, now: { now })
-        func lose(_ foreground: Bool = false) -> Bool { alert.locationLost(inForeground: foreground, title: "", body: "") }
+        var outcomes: [LocationNotificationOutcome] = []
+        func lose(_ foreground: Bool = false) {
+            alert.locationLost(inForeground: foreground, title: "", body: "") { outcomes.append($0) }
+        }
         alert.resolve()
         XCTAssertEqual(notifier.clears, 0, "Nothing was shown")
-        XCTAssertTrue(lose())
-        XCTAssertFalse(lose())
+        lose()
+        lose()
+        await alert.deliveryTask?.value
+        XCTAssertEqual(outcomes, [.scheduled])
         alert.resolve()
         XCTAssertEqual(notifier.clears, 1)
 
         now = 10
-        XCTAssertFalse(lose(), "A flapping position must not send a series")
+        lose()
+        lose()
+        XCTAssertEqual(outcomes, [.scheduled, .cooldown])
         now = LocationLossAlert.cooldown
-        XCTAssertTrue(lose(), "A lasting loss is reported after the pause")
+        lose()
+        await alert.deliveryTask?.value
         alert.resolve()
         now *= 3
-        XCTAssertFalse(lose(true))
-        XCTAssertFalse(lose(), "The user already saw this loss")
+        lose(true)
+        lose()
+        XCTAssertEqual(outcomes, [.scheduled, .cooldown, .scheduled, .foreground])
         XCTAssertEqual(notifier.deliveries, 2)
 
         alert.requestPermissionIfNeeded()
         alert.requestPermissionIfNeeded()
         XCTAssertEqual(notifier.requests, 1)
+    }
+
+    @MainActor
+    func testCooldownChecksTheLossTimeEvenWhenPublishingIsDelayed() async {
+        let notifier = Notifier()
+        var now: TimeInterval = 5
+        let alert = LocationLossAlert(notifier: notifier, now: { now })
+        var outcomes: [LocationNotificationOutcome] = []
+        alert.locationLost(inForeground: false, title: "", body: "", at: 4) { outcomes.append($0) }
+        await alert.deliveryTask?.value
+        alert.resolve()
+        now = 305.001
+        alert.locationLost(inForeground: false, title: "", body: "", at: 304.999) { outcomes.append($0) }
+        XCTAssertEqual(outcomes, [.scheduled, .cooldown])
+        alert.locationLost(inForeground: false, title: "", body: "", at: 305) { outcomes.append($0) }
+        await alert.deliveryTask?.value
+        XCTAssertEqual(outcomes, [.scheduled, .cooldown, .scheduled])
+        XCTAssertEqual(notifier.deliveries, 2)
+    }
+
+    @MainActor
+    func testNotificationFailuresDoNotStartCooldownAndCancelledRequestsCannotOutliveTheirTarget() async {
+        let notifier = Notifier()
+        let alert = LocationLossAlert(notifier: notifier, now: { 123 })
+        var outcomes: [LocationNotificationOutcome] = []
+        for outcome in [LocationNotificationOutcome.permissionDenied, .failed] {
+            notifier.outcome = outcome
+            alert.locationLost(inForeground: false, title: "", body: "") { outcomes.append($0) }
+            await alert.deliveryTask?.value
+            alert.resolve()
+        }
+        notifier.outcome = .scheduled
+        notifier.onDelivery = { alert.resolve() }
+        alert.locationLost(inForeground: false, title: "", body: "") { outcomes.append($0) }
+        await alert.deliveryTask?.value
+        notifier.onDelivery = nil
+        XCTAssertEqual(outcomes, [.permissionDenied, .failed])
+        XCTAssertEqual(notifier.clears, 1)
+        alert.locationLost(inForeground: false, title: "", body: "") { outcomes.append($0) }
+        await alert.deliveryTask?.value
+        XCTAssertEqual(outcomes.last, .cooldown, "A previous target's accepted request still counts")
+        XCTAssertEqual(notifier.deliveries, 3)
+    }
+
+    @MainActor
+    func testForegroundDuringNotificationSubmissionClearsTheAlertAndRetainsCooldown() async {
+        let notifier = Notifier()
+        let alert = LocationLossAlert(notifier: notifier, now: { 10 })
+        var outcomes: [LocationNotificationOutcome] = []
+        notifier.onDelivery = { alert.dismiss() }
+        alert.locationLost(inForeground: false, title: "", body: "") { outcomes.append($0) }
+        await alert.deliveryTask?.value
+        XCTAssertEqual(notifier.clears, 1)
+        XCTAssertEqual(outcomes, [.scheduled])
+        alert.resolve()
+        notifier.onDelivery = nil
+        alert.locationLost(inForeground: false, title: "", body: "") { outcomes.append($0) }
+        await alert.deliveryTask?.value
+        XCTAssertEqual(notifier.deliveries, 1)
+        XCTAssertEqual(outcomes, [.scheduled, .cooldown])
+    }
+
+    @MainActor
+    func testForegroundBeforeSubmissionRecordsForegroundWithoutStartingCooldown() async {
+        let notifier = Notifier()
+        let alert = LocationLossAlert(notifier: notifier)
+        var outcomes: [LocationNotificationOutcome] = []
+        alert.locationLost(inForeground: false, title: "", body: "") { outcomes.append($0) }
+        alert.dismiss()
+        await alert.deliveryTask?.value
+        XCTAssertEqual(outcomes, [.foreground])
+        XCTAssertEqual(notifier.deliveries, 0)
+        alert.resolve()
+        alert.locationLost(inForeground: false, title: "", body: "") { outcomes.append($0) }
+        await alert.deliveryTask?.value
+        XCTAssertEqual(outcomes, [.foreground, .scheduled])
+        alert.resolve()
+    }
+
+    @MainActor
+    func testNextTargetWaitsForPreviousNotificationResult() async {
+        let notifier = Notifier()
+        let alert = LocationLossAlert(notifier: notifier, now: { 10 })
+        var outcomes: [LocationNotificationOutcome] = []
+        notifier.onDelivery = {
+            notifier.onDelivery = nil
+            alert.resolve()
+            alert.locationLost(inForeground: false, title: "", body: "") { outcomes.append($0) }
+        }
+        alert.locationLost(inForeground: false, title: "", body: "") { outcomes.append($0) }
+        await alert.deliveryTask?.value
+        await alert.deliveryTask?.value
+        XCTAssertEqual(notifier.clears, 1)
+        XCTAssertEqual(notifier.deliveries, 1)
+        XCTAssertEqual(outcomes, [.cooldown])
     }
 
     func testNotificationTextExistsInEveryLanguage() {

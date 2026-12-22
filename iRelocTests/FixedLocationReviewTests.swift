@@ -162,6 +162,37 @@ final class FixedLocationReviewTests: XCTestCase {
         }
     }
 
+    func testBufferedSampleKeepsItsProcessingTimeWhenLaterExported() throws {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 100, fixed: true)
+        _ = log.observe(sample(), state: .confirmed, location: reading(1), now: 101, wallTime: date(1))
+        let buffered = log.observe(sample(age: 2), state: .confirmed, location: reading(2),
+                                   now: 104, wallTime: date(4))
+        XCTAssertNil(buffered)
+        let entry = try XCTUnwrap(log.captureHistory(now: 109, wallTime: date(9)).first)
+        XCTAssertEqual(entry.timestamp, date(4))
+    }
+
+    func testDisplayedAgeIncludesDeliveryDelayAndSurvivesReconnect() throws {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 100, fixed: true)
+        let decision = LocationConfirmationFilter(fixed: true).decision(at: date(0))
+        _ = log.observe(sample(age: 3), state: .confirmed, location: reading(1), now: 104)
+        let current = try XCTUnwrap(log.measuredSummary(decision: decision))
+        XCTAssertEqual(current.elapsedSeconds(at: 105.9), 4)
+        XCTAssertEqual(current.age(at: 124.25), 23.25)
+        XCTAssertNil(current.age(at: 100.9))
+        _ = log.observe(sample(1_000, accessory: false), state: .degraded,
+                        location: reading(3_600, accessory: false), now: 108)
+        XCTAssertEqual(log.measuredSummary(decision: decision)?.elapsedSeconds(at: 110), 2)
+        log.resetWindow(now: 111)
+        let historical = try XCTUnwrap(log.measuredSummary(decision: decision))
+        XCTAssertTrue(historical.isHistorical)
+        XCTAssertEqual(historical.elapsedSeconds(at: 112), 11)
+        log.targetChanged(now: 113)
+        XCTAssertNil(log.measuredSummary(decision: decision))
+    }
+
     func testReferenceExpiresEvenWhileTargetRemainsMatched() {
         var log = LocationSessionDiagnostics()
         log.start(UUID(), now: 0, fixed: true, reference: reading(-1, accessory: false), at: date(0))

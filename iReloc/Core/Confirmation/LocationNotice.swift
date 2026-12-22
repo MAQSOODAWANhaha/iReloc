@@ -63,14 +63,26 @@ struct FixedLocationPresentation: Equatable, Sendable {
     var progress: FixedLocationProgress? = nil
     var notice: LocationNotice? = nil
     var action: Action = .none
+    var recovery: LocationLossRecovery? = nil
 }
 
 /// Snapshot of system-reported measurement vs target for fixed-target UI.
 struct FixedMeasuredSummary: Equatable, Sendable {
     let distanceMeters: Double?
     let horizontalAccuracyMeters: Double?
-    let lastUpdatedAt: Date?
+    let measuredAt: TimeInterval?
     let isHistorical: Bool
     let deviationStreak: Int
     let verticalRisk: Bool
+    var accuracyDegrading = false
+
+    func age(at now: TimeInterval) -> TimeInterval? {
+        guard let measuredAt, now >= measuredAt else { return nil }
+        return now - measuredAt
+    }
+
+    func elapsedSeconds(at now: TimeInterval) -> Int? {
+        guard let age = age(at: now) else { return nil }
+        return Int(exactly: age.rounded(.down))
+    }
 }

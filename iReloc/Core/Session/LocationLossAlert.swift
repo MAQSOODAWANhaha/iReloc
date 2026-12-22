@@ -1,36 +1,50 @@
 import Foundation
 import UserNotifications
 
+enum LocationNotificationOutcome: String, Sendable {
+    case foreground, cooldown, scheduled, failed
+    case permissionDenied = "permission_denied"
+}
+
 @MainActor
 protocol LocationLossNotifying: AnyObject {
     func requestPermission()
-    func deliver(title: String, body: String)
-    func clear()
+    func deliver(id: String, title: String, body: String) async -> LocationNotificationOutcome
+    func clear(id: String)
 }
 
 @MainActor
 final class SystemLocationLossNotifier: LocationLossNotifying {
-    private static let identifier = "com.ireloc.location-loss"
-
     // The system asks only once. Later calls return the earlier answer.
     func requestPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    func deliver(title: String, body: String) {
+    func deliver(id: String, title: String, body: String) async -> LocationNotificationOutcome {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard !Task.isCancelled else { return .failed }
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral: break
+        case .denied: return .permissionDenied
+        case .notDetermined: return .failed
+        @unknown default: return .failed
+        }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: Self.identifier, content: content, trigger: nil),
-            withCompletionHandler: nil
-        )
+        do {
+            try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+            return .scheduled
+        } catch {
+            return .failed
+        }
     }
 
-    func clear() {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.identifier])
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.identifier])
+    func clear(id: String) {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
     }
 }
 
@@ -44,8 +58,11 @@ final class LocationLossAlert {
     private let now: () -> TimeInterval
     private var askedForPermission = false
     private var isHandled = false
-    private var isShown = false
+    private var reportedCooldown = false
+    private var pendingID: String?
+    private var shownID: String?
     private var lastDelivery: TimeInterval?
+    private(set) var deliveryTask: Task<Void, Never>?
 
     init(notifier: LocationLossNotifying, now: @escaping () -> TimeInterval = { LocationDiagnosticClock.now }) {
         self.notifier = notifier
@@ -59,29 +76,68 @@ final class LocationLossAlert {
         notifier.requestPermission()
     }
 
-    /// Returns true when a notification was handed to the system.
-    func locationLost(inForeground: Bool, title: String, body: String) -> Bool {
-        guard !isHandled else { return false }
-        if !inForeground {
-            // Repeated losses wait here. The next reading checks again after the pause.
-            if let lastDelivery, now() - lastDelivery < Self.cooldown { return false }
-            lastDelivery = now()
-            isShown = true
-            notifier.deliver(title: title, body: body)
+    deinit { deliveryTask?.cancel() }
+
+    func locationLost(inForeground: Bool, title: String, body: String, at eventTime: TimeInterval? = nil,
+                      onOutcome: @escaping (LocationNotificationOutcome) -> Void) {
+        guard !isHandled else { return }
+        if inForeground {
+            isHandled = true
+            onOutcome(.foreground)
+            return
+        }
+        if isCoolingDown(at: eventTime ?? now()) {
+            if !reportedCooldown { onOutcome(.cooldown) }
+            reportedCooldown = true
+            return
         }
         isHandled = true
-        return !inForeground
+        let id = "com.ireloc.location-loss." + UUID().uuidString
+        pendingID = id
+        // A cancelled add can still succeed. Settle it before checking the next request's budget.
+        let previous = deliveryTask
+        deliveryTask = Task { @MainActor [weak self, notifier] in
+            await previous?.value
+            let outcome: LocationNotificationOutcome
+            if Task.isCancelled {
+                outcome = .foreground
+            } else if let self, self.isCoolingDown(at: self.now()) {
+                outcome = .cooldown
+            } else {
+                outcome = await notifier.deliver(id: id, title: title, body: body)
+            }
+            if outcome == .scheduled {
+                if let self { self.lastDelivery = self.now() }
+                if Task.isCancelled || self == nil { notifier.clear(id: id) }
+                else { self?.shownID = id }
+            }
+            guard let self, self.pendingID == id else { return }
+            self.deliveryTask = nil
+            self.pendingID = nil
+            if outcome == .cooldown {
+                self.isHandled = false
+                self.reportedCooldown = true
+            }
+            onOutcome(Task.isCancelled && outcome == .failed ? .foreground : outcome)
+        }
+    }
+
+    private func isCoolingDown(at instant: TimeInterval) -> Bool {
+        lastDelivery.map { instant - $0 < Self.cooldown } ?? false
     }
 
     /// The target is confirmed again, or the session ended.
     func resolve() {
         isHandled = false
+        reportedCooldown = false
+        pendingID = nil
         dismiss()
     }
 
     func dismiss() {
-        guard isShown else { return }
-        isShown = false
-        notifier.clear()
+        deliveryTask?.cancel()
+        guard let shownID else { return }
+        self.shownID = nil
+        notifier.clear(id: shownID)
     }
 }

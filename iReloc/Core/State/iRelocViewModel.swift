@@ -1988,7 +1988,7 @@ public final class iRelocViewModel: ObservableObject {
             isGuideActive: isLocationRefreshGuideActive,
             isPreciseLocationUnavailable: preciseLocationUnavailable,
             isStillMatching: shouldObserveMissingSubscription(),
-            hasLeftTarget: diagnostics.hasLeftTarget
+            hasLeftTarget: diagnostics.hasLeftTarget(silenceLimit: locationSilenceLimit)
         )
     }
 
@@ -2299,7 +2299,7 @@ public final class iRelocViewModel: ObservableObject {
             }
         }
         telemetryStore.fixedPresentation = currentFixedPresentation(decision: decision, evidenceTime: evidenceTime)
-        telemetryStore.measuredSummary = diagnostics.measuredSummary(decision: decision)
+        telemetryStore.measuredSummary = diagnostics.measuredSummary(decision: decision, accuracyDegrading: confirmation.trend.degrading)
         updateLossAlert()
     }
 
@@ -2308,12 +2308,12 @@ public final class iRelocViewModel: ObservableObject {
         case .confirmed:
             lossAlert.resolve()
         case .deviated where !isLocationRefreshGuideActive:
-            if lossAlert.locationLost(
+            lossAlert.locationLost(
                 inForeground: isAppInForeground,
                 title: strings.tr("map.fixed.sustained_deviation.title"),
                 body: strings.tr("notification.location_lost.body")
-            ) {
-                recordDiagnostic("location_loss_notified")
+            ) { [weak self] outcome in
+                self?.recordDiagnostic("location_loss_notified", ["notification_outcome": outcome.rawValue])
             }
         default:
             break

@@ -226,7 +226,11 @@ extension MapControlDeck {
     @ViewBuilder
     private var liveTriggerStatusBanner: some View {
         if let presentation = viewModel.telemetryStore.fixedPresentation {
-            if let progress = presentation.progress {
+            if let recovery = presentation.recovery {
+                TelemetryObserved(telemetryStore: viewModel.telemetryStore) { telemetry in
+                    recoveryBanner(recovery, presentation: presentation, measured: telemetry.measuredSummary)
+                }
+            } else if let progress = presentation.progress {
                 locationProgressBanner(progress.detail(in: strings), allowRefresh: false)
             } else {
                 TelemetryObserved(telemetryStore: viewModel.telemetryStore) { telemetry in
@@ -239,14 +243,46 @@ extension MapControlDeck {
     }
 
     @ViewBuilder
+    private func recoveryBanner(_ recovery: LocationLossRecovery, presentation: FixedLocationPresentation,
+                                measured: FixedMeasuredSummary?) -> some View {
+        let evidence = recoveryEvidence(presentation, measured: measured)
+        if recovery.phase == .failed {
+            let key = presentation.detail == .serviceFault ? "map.fixed.service_fault.detail" : "map.fixed.recovery.failed"
+            locationRefreshBanner(evidence + strings.tr(key), allowRetry: false)
+        } else if let progress = presentation.progress {
+            locationProgressBanner(progress.detail(in: strings), allowRefresh: presentation.action == .manualRefresh)
+        } else {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let remaining = max(0, Int(ceil(recovery.deadline - LocationDiagnosticClock.now)))
+                let key = recovery.phase == .verifying ? "map.fixed.recovery.verifying" : "map.fixed.recovery.reviewing"
+                fixedFeedback(evidence + strings.format(key, remaining), presentation)
+            }
+        }
+    }
+
+    private func recoveryEvidence(_ presentation: FixedLocationPresentation, measured: FixedMeasuredSummary?) -> String {
+        if presentation.detail.status == .deviated, let measured, !measured.isHistorical {
+            let reference = presentation.notice.map { $0.title(in: strings) + " · " } ?? ""
+            return reference + strings.format("map.fixed.measured.last_report", measured.formattedDistance) + " · "
+        }
+        if presentation.detail == .qualityInsufficient, let notice = presentation.notice {
+            return notice.title(in: strings) + " · "
+        }
+        if presentation.detail == .reviewingDeviation {
+            return LocationNotice.checkingDeviation.title(in: strings) + " · "
+        }
+        return ""
+    }
+
+    @ViewBuilder
     private func fixedModeStatusBanner(_ presentation: FixedLocationPresentation, measured: FixedMeasuredSummary?) -> some View {
         let state = presentation.detail
         switch state {
         case .confirmed, .horizontalMatchVerticalRisk:
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
                 fixedConfirmedCard(
                     title: state.status.title(in: strings),
-                    subtitle: fixedConfirmedSubtitle(summary: measured, now: ctx.date, state: state),
+                    subtitle: fixedConfirmedSubtitle(summary: measured, now: LocationDiagnosticClock.now, state: state),
                     icon: state == .confirmed ? "checkmark.seal.fill" : "checkmark.circle.fill",
                     accent: iRelocTheme.tertiary,
                     fill: iRelocTheme.routeGreen.opacity(0.12),
@@ -256,8 +292,8 @@ extension MapControlDeck {
         case .waitingInitialConfirmation:
             fixedFeedback(strings.tr("map.fixed.waiting_initial.detail"), presentation)
         case .awaitingUpdate:
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                let detail = fixedAwaitingUpdateDetail(summary: measured, now: ctx.date)
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let detail = fixedAwaitingUpdateDetail(summary: measured, now: LocationDiagnosticClock.now)
                 fixedFeedback(detail, presentation)
             }
         case .qualityInsufficient:
@@ -265,7 +301,9 @@ extension MapControlDeck {
         case .reviewingDeviation:
             fixedFeedback(strings.tr("map.fixed.reviewing_deviation.detail"), presentation)
         case .sustainedDeviation, .suspectedSnapback:
-            if let measured, !measured.isHistorical, measured.deviationStreak > 0 {
+            if let measured, !measured.isHistorical, measured.deviationStreak == 1 {
+                fixedFeedback(strings.format("map.fixed.measured.last_report", measured.formattedDistance), presentation)
+            } else if let measured, !measured.isHistorical, measured.deviationStreak > 1 {
                 let key = state == .suspectedSnapback
                     ? "map.fixed.suspected_snapback.detail" : "map.fixed.sustained_deviation.detail"
                 fixedFeedback(strings.format(key, measured.deviationStreak, measured.formattedDistance), presentation)
@@ -295,12 +333,13 @@ extension MapControlDeck {
         }
     }
 
-    private func fixedConfirmedSubtitle(summary: FixedMeasuredSummary?, now: Date, state: FixedLocationDetail) -> String {
+    private func fixedConfirmedSubtitle(summary: FixedMeasuredSummary?, now: TimeInterval, state: FixedLocationDetail) -> String {
         guard let summary, !summary.isHistorical, let accuracy = summary.roundedAccuracy else {
             return strings.tr("map.live.confirmed.subtitle")
         }
         if state == .horizontalMatchVerticalRisk {
-            let detail = strings.format("map.fixed.measured.vertical_risk_note", summary.formattedDistance, accuracy)
+            let key = summary.accuracyDegrading ? "map.fixed.measured.degrading_note" : "map.fixed.measured.vertical_risk_note"
+            let detail = strings.format(key, summary.formattedDistance, accuracy)
             guard let age = summary.elapsedSeconds(at: now) else { return detail }
             return detail + " · " + strings.format("logs.telemetry.age", Double(age))
         }
@@ -310,7 +349,7 @@ extension MapControlDeck {
         return strings.format("map.fixed.measured.confirmed_no_age", summary.formattedDistance, accuracy)
     }
 
-    private func fixedAwaitingUpdateDetail(summary: FixedMeasuredSummary?, now: Date) -> String {
+    private func fixedAwaitingUpdateDetail(summary: FixedMeasuredSummary?, now: TimeInterval) -> String {
         guard let summary, let age = summary.elapsedSeconds(at: now) else {
             return strings.tr("map.fixed.awaiting_update.no_age")
         }
@@ -412,15 +451,15 @@ extension MapControlDeck {
                 ? strings.tr("map.live.pending_lock.distant_detail")
                 : strings.tr("map.live.pending_lock.detail"))
         case .connecting:
-            locationProgressBanner(strings.tr("map.live.connecting"), allowRefresh: true)
+            locationProgressBanner(strings.tr("map.live.connecting"), allowRefresh: viewModel.snapshot.authenticated)
         case .waitingSubscription:
-            locationProgressBanner(strings.tr("map.live.waking_sub"), allowRefresh: true)
+            locationProgressBanner(strings.tr("map.live.waking_sub"), allowRefresh: viewModel.snapshot.authenticated)
         case .injectingPendingLock, .idle:
-            locationProgressBanner(strings.tr("map.live.injecting"), allowRefresh: true)
+            locationProgressBanner(strings.tr("map.live.injecting"), allowRefresh: viewModel.snapshot.authenticated)
         }
     }
 
-    private func locationRefreshBanner(_ detail: String, optional: Bool = false) -> some View {
+    private func locationRefreshBanner(_ detail: String, optional: Bool = false, allowRetry: Bool = true) -> some View {
         let accent = optional ? iRelocTheme.onSurfaceVariant : iRelocTheme.amberSolid
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
@@ -446,21 +485,23 @@ extension MapControlDeck {
                 }
                 .buttonStyle(.plain)
 
-                Button {
-                    iRelocTheme.hapticLight()
-                    viewModel.retryAutoLock()
-                } label: {
-                    Text(strings.tr("common.retry"))
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(iRelocTheme.surfaceLowest, in: Capsule())
-                        .overlay(
-                            Capsule().strokeBorder(iRelocTheme.outlineVariant.opacity(0.55), lineWidth: 0.8)
-                        )
-                        .foregroundStyle(iRelocTheme.onSurface)
+                if allowRetry {
+                    Button {
+                        iRelocTheme.hapticLight()
+                        viewModel.retryAutoLock()
+                    } label: {
+                        Text(strings.tr("common.retry"))
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(iRelocTheme.surfaceLowest, in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(iRelocTheme.outlineVariant.opacity(0.55), lineWidth: 0.8)
+                            )
+                            .foregroundStyle(iRelocTheme.onSurface)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(12)
@@ -481,7 +522,7 @@ extension MapControlDeck {
                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if allowRefresh && viewModel.snapshot.authenticated {
+            if allowRefresh {
                 Button(strings.tr("map.live.force_refresh")) {
                     iRelocTheme.hapticLight()
                     viewModel.launchOneTapLocationRefresh()

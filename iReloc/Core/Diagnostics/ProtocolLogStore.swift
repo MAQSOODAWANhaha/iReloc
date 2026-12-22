@@ -11,7 +11,7 @@ public final class ProtocolLogStore: ObservableObject {
     static let businessEventNames: Set<String> = [
         "session_started", "session_stop_requested", "session_ended", "target_changed",
         "accessory_location_confirmed", "location_quality_degraded", "location_quality_recovered",
-        "accessory_lock_lost", "location_update_silent", "location_observation_advisory",
+        "accessory_lock_lost", "location_update_silent", "location_observation_advisory", "location_recovery_result",
         "authorization_changed", "reduced_accuracy_detected", "refresh_required", "refresh_started",
         "manual_retry", "manual_retry_blocked", "real_location_recovery_started",
         "real_location_restored", "real_location_recovery_ended",
@@ -29,7 +29,7 @@ public final class ProtocolLogStore: ObservableObject {
         "app_background", "app_foreground",
         "network_changed", "network_offline_lock_boost", "location_sample", "location_error",
         "location_batch_source_changed", "location_batch_device_observed", "accessory_screening_blocked",
-        "refresh_countdown_started", "location_stall_recovery", "location_drift_nudge",
+        "refresh_countdown_started", "location_stall_recovery", "location_drift_nudge", "location_drift_result",
         "auto_lock_reconnect", "location_loss_notified", "settings_url_opened", "finished", "stopped"
     ])
 

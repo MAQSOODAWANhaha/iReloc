@@ -628,4 +628,8 @@
 "map.fixed.suspected_snapback.detail" = "After %d consecutive off-target readings, the latest is %@ from the target and near the device’s starting position.";
 "map.fixed.service_fault.detail" = "Accessory link, permission, or location subscription interrupted.";
 "storage.unreadable.message" = "Some saved favorites or routes could not be read. The original data is still on this device and will not be overwritten. You can restore from a backup file.";
-"notification.location_lost.body" = "The system is no longer using your target. Open iReloc to retry, or turn Location Services off and on.";
+"map.fixed.measured.degrading_note" = "The horizontal position matches (%@ · ±%.0fm). Accuracy continues to decline.";
+"map.fixed.recovery.reviewing" = "Checking the position again. About %d s remaining.";
+"map.fixed.recovery.verifying" = "Reconnected. Checking new positions for up to %d s.";
+"map.fixed.recovery.failed" = "The target is still unconfirmed. Check Location Services.";
+"notification.location_lost.body" = "The last reported position was off target. Open iReloc to check recovery.";

@@ -12,6 +12,7 @@ struct LocationVerticalTrend {
     private var peakVertical: Double?
     private var lastIncrease: Date?
     private var bestHorizontal: Double?
+    private var bestVertical: Double?
 
     /// One flat reading does not mean that the system resumed using the accessory.
     private static let plateauLimit: TimeInterval = 60
@@ -24,6 +25,20 @@ struct LocationVerticalTrend {
     var degrading: Bool {
         guard frozen, let bestHorizontal, let horizontal = previous?.horizontalAccuracy else { return false }
         return horizontal >= max(15, 2 * bestHorizontal)
+    }
+
+    var accuracyFields: [String: Any] {
+        guard let previous, previous.isProducedByAccessory == true,
+              previous.isSimulatedBySoftware != true, previous.horizontalAccuracy.isFinite,
+              previous.horizontalAccuracy > 0, previous.verticalAccuracy.isFinite,
+              previous.verticalAccuracy > 0 else { return [:] }
+        let horizontal = bestHorizontal ?? previous.horizontalAccuracy
+        let vertical = bestVertical ?? previous.verticalAccuracy
+        return [
+            "best_horizontal_accuracy_m": (horizontal * 100).rounded() / 100,
+            "horizontal_growth_m": ((previous.horizontalAccuracy - horizontal) * 100).rounded() / 100,
+            "vertical_growth_m": ((previous.verticalAccuracy - vertical) * 100).rounded() / 100
+        ]
     }
 
     mutating func observe(_ location: LiveLocationTelemetry, fixed: Bool,
@@ -76,6 +91,7 @@ struct LocationVerticalTrend {
         for horizontal in [prev.horizontalAccuracy, location.horizontalAccuracy] where horizontal.isFinite && horizontal > 0 {
             bestHorizontal = min(bestHorizontal ?? horizontal, horizontal)
         }
+        bestVertical = min(bestVertical ?? prev.verticalAccuracy, vertical)
     }
 
     private mutating func restart() {
@@ -83,6 +99,58 @@ struct LocationVerticalTrend {
         peakVertical = nil
         lastIncrease = nil
         bestHorizontal = nil
+        bestVertical = nil
+    }
+}
+
+/// Compare two subsequent measurements with the estimates at the time of a nudge.
+/// Changes smaller than 10% or conflicting changes are inconclusive.
+struct LocationDriftObservation {
+    enum Outcome: String {
+        case improved, unchanged, worsened
+        case sourceChanged = "source_changed"
+        case insufficient = "insufficient_samples"
+    }
+
+    private let attempt: Int
+    private let horizontal: Double
+    private let vertical: Double
+    let deadline: TimeInterval
+    private var appliedAt: TimeInterval?
+    private var first: Outcome?
+
+    init(fix: LocationFixAssessment, attempt: Int, now: TimeInterval) {
+        self.attempt = attempt
+        horizontal = fix.horizontal
+        vertical = fix.vertical
+        deadline = now + 60
+    }
+
+    func resultFields(_ outcome: Outcome) -> [String: Any] {
+        ["attempt": attempt, "drift_nudge_outcome": outcome.rawValue]
+    }
+
+    mutating func markApplied(at now: TimeInterval) {
+        appliedAt = now
+    }
+
+    mutating func observe(_ fix: LocationFixAssessment, now: TimeInterval) -> Outcome? {
+        if now >= deadline { return .insufficient }
+        guard let appliedAt, fix.fresh, now - fix.age >= appliedAt else { return nil }
+        if fix.accessory == false || fix.simulated == true { return .sourceChanged }
+        guard fix.accessory == true, fix.subscribed, fix.hasAcknowledgement,
+              fix.horizontal.isFinite, fix.horizontal > 0, fix.vertical.isFinite, fix.vertical > 0 else { return nil }
+        let horizontalRatio = fix.horizontal / horizontal
+        let verticalRatio = fix.vertical / vertical
+        let improved = min(horizontalRatio, verticalRatio) < 0.9
+        let worsened = max(horizontalRatio, verticalRatio) > 1.1
+        let outcome: Outcome
+        if improved == worsened { outcome = .unchanged }
+        else if improved { outcome = .improved }
+        else { outcome = .worsened }
+        if let first { return first == outcome ? outcome : .unchanged }
+        first = outcome
+        return nil
     }
 }
 

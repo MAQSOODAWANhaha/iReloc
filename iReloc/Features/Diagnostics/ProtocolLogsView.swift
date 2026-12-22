@@ -463,12 +463,14 @@ private struct ProtocolTelemetryDashboardView: View {
                 } else if viewModel.isRestoringRealLocation {
                     Text(strings.tr("map.restore.banner.working")).font(.caption)
                 } else if let fix {
-                    reading(fix, age: Date().timeIntervalSince(fix.timestamp))
+                    let summary = running ? telemetryStore.measuredSummary : nil
+                    let age = summary?.age(at: LocationDiagnosticClock.now) ?? Date().timeIntervalSince(fix.timestamp)
+                    reading(fix, age: age)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         if let target = fixedTarget { targetMetric(target) }
                         if running, !permissionBlocked, let summary = telemetryStore.measuredSummary,
-                           summary.isHistorical, let age = summary.elapsedSeconds(at: Date()) {
+                           summary.isHistorical, let age = summary.elapsedSeconds(at: LocationDiagnosticClock.now) {
                             Text(strings.format("map.fixed.awaiting_update.historical_detail", summary.formattedDistance, age))
                                 .font(.caption)
                                 .foregroundStyle(iRelocTheme.onSurfaceVariant)
