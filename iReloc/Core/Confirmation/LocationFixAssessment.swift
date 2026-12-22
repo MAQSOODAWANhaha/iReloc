@@ -169,17 +169,24 @@ struct LocationConfirmationFilter {
     }
 
     private(set) var state: State = .pending
-    private var candidate: (time: Date, deadline: Date, fixed: Bool)?
+    private struct Candidate {
+        let timestamp: Date
+        let measuredAt: TimeInterval
+        let acceptedAt: TimeInterval
+        let deadline: TimeInterval
+    }
+
+    private var candidate: Candidate?
     private var candidateExpiredFlag = false
     private var candidateResetReason: String?
     private var lastDecisionReason = "pending"
     private var verticalRiskActive = false
     private(set) var hasConfirmedTarget = false
     private(set) var requiresStrictReconfirmation = false
-    private var lastGoodTime: Date?
-    private var lastBadTime: Date?
-    private var dwellDeadline: Date?
-    private var lastCleanSampleTime: Date?
+    private var lastGoodTime: TimeInterval?
+    private var lastBadTime: TimeInterval?
+    private var dwell: (acceptedAt: TimeInterval, deadline: TimeInterval)?
+    private var lastCleanSampleTime: TimeInterval?
     private var recentIntervals: [TimeInterval] = []
     private var misses = 0
     private var fixedMode: Bool
@@ -268,7 +275,7 @@ struct LocationConfirmationFilter {
         expectedInterval = interval
         if candidate != nil { candidateResetReason = "cadence_changed" }
         candidate = nil
-        dwellDeadline = nil
+        dwell = nil
         candidateExpiredFlag = false
         lastCleanSampleTime = nil
     }
@@ -286,7 +293,7 @@ struct LocationConfirmationFilter {
         state = wasActive ? .recovering : .pending
         confirmedFixes = 0
         candidate = nil
-        dwellDeadline = nil
+        dwell = nil
         lastBadTime = nil
         lastCleanSampleTime = nil
         misses = 0
@@ -321,17 +328,21 @@ struct LocationConfirmationFilter {
         }
     }
 
-    /// A normal timeout or soft reconnect may already have released the lock.
-    /// The same target must still require a fresh pair after a long outage.
-    private func longOutage(at now: Date) -> Bool {
-        guard fixedMode, hasConfirmedTarget, let lastGoodTime else { return false }
-        return now.timeIntervalSince(lastGoodTime) >= Self.longOutageThreshold
+    // Motion retains its timestamp-based safety rules. Fixed positioning uses elapsed time.
+    private func instant(_ event: LocationEventTime) -> TimeInterval {
+        fixedMode ? event.monotonic : event.wall.timeIntervalSinceReferenceDate
     }
 
-    private mutating func recordCleanInterval(at time: Date) {
+    /// The same target must still require a fresh pair after a long outage.
+    private func longOutage(at now: TimeInterval) -> Bool {
+        guard fixedMode, hasConfirmedTarget, let lastGoodTime else { return false }
+        return now - lastGoodTime >= Self.longOutageThreshold
+    }
+
+    private mutating func recordCleanInterval(at time: TimeInterval) {
         guard fixedMode else { return }
         if let prev = lastCleanSampleTime {
-            let gap = time.timeIntervalSince(prev)
+            let gap = time - prev
             if gap > 0.2 && gap <= 60 {
                 recentIntervals.append(gap)
                 if recentIntervals.count > 5 { recentIntervals.removeFirst() }
@@ -342,39 +353,45 @@ struct LocationConfirmationFilter {
 
     // A missed callback has no bad timestamp. During noisy bursts, only a clean
     // interval before the first good fix can justify waiting for another one.
-    private var stableCandidateTime: Date? {
-        guard let candidateTime = candidate?.time else { return nil }
-        if let lastBadTime, candidateTime.timeIntervalSince(lastBadTime) < Self.recoveryDwell { return nil }
-        return candidateTime
+    private var stableCandidateTime: TimeInterval? {
+        guard let candidate else { return nil }
+        if let lastBadTime, candidate.measuredAt - lastBadTime < Self.recoveryDwell { return nil }
+        return candidate.measuredAt
     }
 
-    /// This one-off UI wait never extends a lock. For a fixed target a second
-    /// fix can still qualify after the dwell, even if the first followed noise.
-    func candidateGraceRemaining(at now: Date = Date()) -> TimeInterval {
-        guard !state.hasLock else { return 0 }
-        guard let candidate else { return dwellRemaining(at: now) ?? 0 }
-        let age = now.timeIntervalSince(candidate.time)
-        guard age >= 0 else { return 0 }
-        if candidate.fixed {
-            return max(0, candidate.deadline.timeIntervalSince(now))
+    /// The cutoff belongs to the old phase. Only evidence already accepted in that
+    /// phase can postpone its review, and only until the original evidence expires.
+    func graceDeadline(at event: LocationEventTime, acceptedBefore cutoff: TimeInterval) -> TimeInterval? {
+        guard !state.hasLock else { return nil }
+        if fixedMode {
+            if let candidate {
+                guard candidate.acceptedAt < cutoff, candidate.measuredAt <= event.monotonic,
+                      candidate.deadline > event.monotonic else { return nil }
+                return candidate.deadline
+            }
+            guard let dwell, dwell.acceptedAt < cutoff, dwell.deadline > event.monotonic else { return nil }
+            return dwell.deadline
         }
-        guard stableCandidateTime != nil else { return 0 }
+        guard let measuredAt = stableCandidateTime else { return nil }
+        let age = instant(event) - measuredAt
         let window = min(Self.stallTimeout, expectedInterval + 2)
-        return max(0, window - age)
+        guard age >= 0, age < window else { return nil }
+        return event.monotonic + (window - age)
     }
 
-    private func dwellRemaining(at now: Date) -> TimeInterval? {
-        guard let dwellDeadline, now < dwellDeadline else { return nil }
-        return dwellDeadline.timeIntervalSince(now)
+    private func dwellRemaining(at now: TimeInterval) -> TimeInterval? {
+        guard let dwell, now < dwell.deadline else { return nil }
+        return dwell.deadline - now
     }
 
     /// Single source of truth snapshot for UI, diagnostics, retry guards, and watchdogs.
-    func decision(at now: Date = Date()) -> ConfirmationDecision {
+    func decision(at event: LocationEventTime) -> ConfirmationDecision {
+        let now = instant(event)
         let awaiting = awaitingUpdateThreshold
         let stall = prolongedSilenceThreshold
-        let liveCandidate = candidate.flatMap { now < $0.deadline && now >= $0.time ? $0 : nil }
-        let pairing = liveCandidate.map { $0.deadline.timeIntervalSince($0.time) } ?? candidatePairingWindow
-        let remaining = liveCandidate.map { max(0, $0.deadline.timeIntervalSince(now)) }
+        let liveCandidate = candidate.flatMap { now < $0.deadline && now >= $0.measuredAt ? $0 : nil }
+        let pairing = liveCandidate.map { $0.deadline - $0.measuredAt } ?? candidatePairingWindow
+        let remaining = liveCandidate.map { $0.deadline - now }
         let expired = candidate.map { now >= $0.deadline } ?? candidateExpiredFlag
         let dwell = dwellRemaining(at: now)
         let strict = requiresStrictReconfirmation || longOutage(at: now)
@@ -412,8 +429,9 @@ struct LocationConfirmationFilter {
     }
 
     /// Returns the next deadline without rescheduling a timer on every GPS update.
-    mutating func checkFreshness(at now: Date) -> TimeInterval? {
-        if let dwellDeadline, now >= dwellDeadline { self.dwellDeadline = nil }
+    mutating func checkFreshness(at event: LocationEventTime) -> TimeInterval? {
+        let now = instant(event)
+        if let dwell, now >= dwell.deadline { self.dwell = nil }
         if let currentCandidate = candidate, now >= currentCandidate.deadline {
             candidate = nil
             candidateExpiredFlag = true
@@ -421,21 +439,21 @@ struct LocationConfirmationFilter {
         }
         guard state.hasLock, let lastGoodTime else {
             if longOutage(at: now) { requiresStrictReconfirmation = true }
-            return dwellRemaining(at: now) ?? candidate?.deadline.timeIntervalSince(now)
+            return dwellRemaining(at: now) ?? candidate.map { $0.deadline - now }
         }
-        let age = now.timeIntervalSince(lastGoodTime)
+        let age = now - lastGoodTime
         let awaiting = awaitingUpdateThreshold
         var expiry = prolongedSilenceThreshold
         if fixedMode {
             if let currentCandidate = candidate {
-                let candidateOffset = currentCandidate.deadline.timeIntervalSince(lastGoodTime)
-                if currentCandidate.time.timeIntervalSince(lastGoodTime) < expiry {
+                let candidateOffset = currentCandidate.deadline - lastGoodTime
+                if currentCandidate.measuredAt - lastGoodTime < expiry {
                     expiry = max(expiry, candidateOffset)
                 }
             }
         } else if let candidateTime = stableCandidateTime {
             // Preserve exact motion-mode extension semantics for 1 missed/noisy fix at slow cadence.
-            let candidateAge = candidateTime.timeIntervalSince(lastGoodTime)
+            let candidateAge = candidateTime - lastGoodTime
             if candidateAge < expiry { expiry = max(expiry, candidateAge + awaiting) }
         }
         if age >= expiry || age < 0 {
@@ -455,18 +473,20 @@ struct LocationConfirmationFilter {
         if age >= awaiting { state = .degraded }
         var delay = (state == .degraded ? expiry : awaiting) - age
         if let currentCandidate = candidate, currentCandidate.deadline > now {
-            delay = min(delay, currentCandidate.deadline.timeIntervalSince(now))
+            delay = min(delay, currentCandidate.deadline - now)
         }
         if let dwell = dwellRemaining(at: now) { delay = min(delay, dwell) }
         return delay
     }
 
-    mutating func evaluate(_ fix: LocationFixAssessment, at time: Date, sustainedDeviation: Bool = false) {
+    mutating func evaluate(_ fix: LocationFixAssessment, measuredAt timestamp: Date,
+                           at event: LocationEventTime, sustainedDeviation: Bool = false) {
         if fix.fixed && !fixedMode {
             fixedMode = true
         }
         lastRange = fix.range
-        let arrival = fix.fresh ? time.addingTimeInterval(fix.age) : time
+        let arrival = instant(event)
+        let time = fix.fixed ? arrival - (fix.fresh ? fix.age : 0) : timestamp.timeIntervalSinceReferenceDate
         if fix.fixed && !requiresStrictReconfirmation && longOutage(at: arrival) {
             if state.hasLock {
                 interrupt(kind: .longOutage)
@@ -474,7 +494,7 @@ struct LocationConfirmationFilter {
                 requiresStrictReconfirmation = true
             }
         }
-        dwellDeadline = nil
+        dwell = nil
 
         if fix.reason == .matched {
             recordCleanInterval(at: time)
@@ -500,7 +520,7 @@ struct LocationConfirmationFilter {
             // The timer may already be waiting past stallTimeout for this candidate.
             // Recheck at receipt time as soon as the follow-up disqualifies it.
             if lostCandidate && state == .degraded {
-                _ = checkFreshness(at: time.addingTimeInterval(fix.age))
+                _ = checkFreshness(at: event)
             }
             if state == .recovering { lastBadTime = time }
             lastDecisionReason = fix.reason.rawValue
@@ -509,7 +529,7 @@ struct LocationConfirmationFilter {
             let requiredMisses = fix.accessory == true ? 3 : 2
             let briefAccuracyDrop = fix.range != .near && fix.reason == .lowAccuracy
                 && fix.horizontal.isFinite && fix.horizontal >= 0
-                && lastGoodTime.map { time.timeIntervalSince($0) < Self.accuracyGrace } == true
+                && lastGoodTime.map { time - $0 < Self.accuracyGrace } == true
             if (departure && sustainedDeviation) || (!fix.fixed && fix.frozen)
                 || !fix.subscribed || (misses >= requiredMisses && !briefAccuracyDrop) {
                 interrupt(kind: departure ? .deviationOrNonAccessory : .motionInterrupt)
@@ -532,17 +552,18 @@ struct LocationConfirmationFilter {
             let comparisonTime = fix.fixed ? arrival : time
             guard let existing = candidate, comparisonTime < existing.deadline else {
                 candidateResetReason = candidate != nil || candidateExpiredFlag ? "expired" : nil
-                candidate = (time, time.addingTimeInterval(window), fix.fixed)
+                candidate = Candidate(timestamp: timestamp, measuredAt: time, acceptedAt: arrival,
+                                      deadline: time + window)
                 candidateExpiredFlag = false
                 return
             }
-            guard time > existing.time else { return }
+            guard timestamp > existing.timestamp else { return }
         }
         // Count elapsed clean time, not just a pair of callbacks in one burst.
-        if let lastBadTime, time.timeIntervalSince(lastBadTime) < Self.recoveryDwell {
+        if let lastBadTime, time - lastBadTime < Self.recoveryDwell {
             // Expiry only releases the wait. A new fix must still qualify.
             if fix.fixed {
-                dwellDeadline = lastBadTime.addingTimeInterval(Self.recoveryDwell)
+                dwell = (arrival, lastBadTime + Self.recoveryDwell)
             }
             return
         }

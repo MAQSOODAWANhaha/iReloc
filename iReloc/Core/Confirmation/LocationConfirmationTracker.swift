@@ -21,7 +21,7 @@ final class LocationConfirmationTracker {
     private var expiryTask: Task<Void, Never>?
     private var expiryDeadline: TimeInterval = 0
 
-    var onEvidenceExpired: (() -> Void)?
+    var onEvidenceExpired: ((LocationEventTime) -> Void)?
 
     var state: LocationConfirmationFilter.State { filter.state }
     var isConfirmed: Bool { filter.state == .confirmed }
@@ -56,8 +56,9 @@ final class LocationConfirmationTracker {
     }
 
     /// A new subscription starts its own evidence, but keeps the confirmation state.
-    func subscriptionGained() {
-        window = LocationObservationWindow()
+    func subscriptionGained(at event: LocationEventTime) {
+        cancelExpiry()
+        window = LocationObservationWindow(start: event.wall)
         trend = LocationVerticalTrend()
         filter.noteCadenceBreak()
         clearReview()
@@ -101,12 +102,13 @@ final class LocationConfirmationTracker {
         )
     }
 
-    func evaluate(_ sample: LocationFixAssessment, at timestamp: Date, sustainedDeviation: Bool) {
-        filter.evaluate(sample, at: timestamp, sustainedDeviation: sustainedDeviation)
+    func evaluate(_ sample: LocationFixAssessment, measuredAt timestamp: Date,
+                  at event: LocationEventTime, sustainedDeviation: Bool) {
+        filter.evaluate(sample, measuredAt: timestamp, at: event, sustainedDeviation: sustainedDeviation)
     }
 
-    func checkFreshness(at now: Date) -> TimeInterval? {
-        filter.checkFreshness(at: now)
+    func checkFreshness(at event: LocationEventTime) -> TimeInterval? {
+        filter.checkFreshness(at: event)
     }
 
     // MARK: - Deferred review
@@ -129,25 +131,22 @@ final class LocationConfirmationTracker {
 
     /// A confirmed fix can expire even if link ACKs continue. One task sleeps until
     /// the earliest deadline. An earlier one already pending is kept.
-    func scheduleExpiry(health: TimeInterval?, evidence: TimeInterval?, fixed: Bool) {
+    func scheduleExpiry(health: TimeInterval?, evidence: TimeInterval?,
+                        decision: ConfirmationDecision?, at event: LocationEventTime) {
         var remaining = [health]
         if !isConfirmed {
-            remaining.append(evidence)
-            if fixed {
-                let decision = filter.decision()
-                remaining += [decision.dwellRemainingSeconds, decision.candidateRemainingSeconds]
-            }
+            remaining += [evidence, decision?.dwellRemainingSeconds, decision?.candidateRemainingSeconds]
         }
         guard let delay = remaining.compactMap({ $0 }).min() else { return }
-        let deadline = ProcessInfo.processInfo.systemUptime + delay
-        if expiryTask != nil, expiryDeadline <= deadline + 0.05 { return }
+        let deadline = event.monotonic + delay
+        if expiryTask != nil, expiryDeadline <= deadline { return }
         expiryTask?.cancel()
         expiryDeadline = deadline
         expiryTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(0.1, delay) * 1_000_000_000))
-            guard !Task.isCancelled, let self else { return }
+            guard let wake = await LocationEventTime.wait(until: deadline),
+                  !Task.isCancelled, let self, self.expiryDeadline == deadline else { return }
             self.expiryTask = nil
-            self.onEvidenceExpired?()
+            self.onEvidenceExpired?(wake)
         }
     }
 

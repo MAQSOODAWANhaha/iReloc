@@ -64,17 +64,34 @@ final class LocationLinkRecovery {
         case review(reason: String)
     }
 
-    typealias Sleep = @Sendable (TimeInterval) async -> Void
+    typealias Sleep = @MainActor @Sendable (TimeInterval) async -> Void
 
     static let reconnectCooldown: TimeInterval = 90
     static let manualRetryCooldown: TimeInterval = 4
     static let driftNudgeInterval: TimeInterval = 120
     static let driftNudgeLimit = 3
 
-    var status: () -> Status = { Status() }
-    var onStep: ((Step) -> Void)?
+    struct Settlement {
+        let recovery: LocationLossRecovery
+        let outcome: LocationLossRecovery.Outcome
+    }
+
+    /// All effects of a recovery decision have the time of the input that caused it.
+    struct Update {
+        let time: LocationEventTime
+        var startedLoss = false
+        var step: Step?
+        var settlement: Settlement?
+    }
+
+    var status: (LocationEventTime) -> Status = { _ in Status() }
+    var onUpdate: ((Update) -> Void)?
 
     private(set) var isReconnecting = false
+    private(set) var loss: LocationLossRecovery?
+    // A reconnect request can precede the transport's disconnect callback.
+    // Authentication alone also doesn't establish a new location subscription.
+    var acceptsLocationAcknowledgements: Bool { !isReconnecting && loss?.phase != .reconnecting }
     /// The lock watch makes the first recovery attempt, so periodic checks leave it alone.
     var isWatchingLock: Bool { lockTask != nil }
 
@@ -86,14 +103,13 @@ final class LocationLinkRecovery {
     private var lockTask: Task<Void, Never>?
     private var lastReconnectAt: TimeInterval?
     private var lastManualRetryAt: TimeInterval?
-    private var reconnectedForLoss = false
-    private var driftNudges = 0
+    private(set) var driftNudges = 0
     private var lastDriftNudgeAt: TimeInterval?
 
     init(
         confirmation: LocationConfirmationTracker,
-        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-        sleep: @escaping Sleep = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }
+        uptime: @escaping () -> TimeInterval = { LocationDiagnosticClock.now },
+        sleep: @escaping Sleep = { try? await Task.sleep(for: .seconds($0)) }
     ) {
         self.confirmation = confirmation
         self.uptime = uptime
@@ -106,11 +122,15 @@ final class LocationLinkRecovery {
         lockTask?.cancel()
     }
 
+    private func eventTime() -> LocationEventTime {
+        LocationEventTime(wall: Date(), monotonic: uptime())
+    }
+
     // MARK: - Link state
 
     /// A session starts or ends. Nothing carries over, including the retry limits.
-    func reset() {
-        cancel()
+    func reset(at time: LocationEventTime? = nil) {
+        cancel(at: time)
         isReconnecting = false
         lastReconnectAt = nil
         lastManualRetryAt = nil
@@ -118,14 +138,28 @@ final class LocationLinkRecovery {
     }
 
     private func renewAttempts() {
-        reconnectedForLoss = false
         driftNudges = 0
         lastDriftNudgeAt = nil
     }
 
-    func cancel() {
+    func cancel(at time: LocationEventTime? = nil) {
+        pauseForGuide()
+        cancelLoss(at: time ?? eventTime())
+    }
+
+    func pauseForGuide() {
         cancelSubscriptionWait()
         cancelLockWatch()
+    }
+
+    /// Only a real observation reset (such as a permission change) retires the old attempt.
+    func resumeAfterGuide(at time: LocationEventTime? = nil) {
+        let event = time ?? eventTime()
+        if loss == nil {
+            if status(event).hasLeftTarget { beginLoss(at: event) }
+        } else if !checkLossDeadline(at: event) {
+            watchLock(includeNudges: false, at: event)
+        }
     }
 
     func cancelSubscriptionWait() {
@@ -155,38 +189,193 @@ final class LocationLinkRecovery {
         isReconnecting = false
     }
 
-    // MARK: - Retry limits
-
-    var canReconnect: Bool {
-        lastReconnectAt.map { uptime() - $0 >= Self.reconnectCooldown } ?? true
+    /// The first subscription after our attempt gets a full window. Repeated
+    /// requests and later short outages cannot move this deadline.
+    func subscriptionResumed(at time: LocationEventTime? = nil) {
+        let event = time ?? eventTime()
+        linkRestored()
+        guard let loss else { return }
+        guard loss.phase == .reconnecting else {
+            checkLossDeadline(at: event)
+            return
+        }
+        cancelLockWatch()
+        let current = status(event)
+        guard event.monotonic < loss.deadline else {
+            onUpdate?(timeout(at: event, missingSubscription: true, current: current))
+            return
+        }
+        self.loss?.phase = .verifying
+        self.loss?.usedCandidateGrace = false
+        self.loss?.deadline = event.monotonic + confirmation.filter.confirmationTimeout
+        if !current.isGuideActive { watchLock(at: event) }
     }
 
-    var isManualRetryCoolingDown: Bool {
-        lastManualRetryAt.map { uptime() - $0 < Self.manualRetryCooldown } ?? false
+    func beginLoss(at time: LocationEventTime? = nil) {
+        guard loss == nil else { return }
+        let event = time ?? eventTime()
+        cancelLockWatch()
+        loss = LocationLossRecovery(startedAt: event.monotonic,
+                                    deadline: event.monotonic + confirmation.filter.confirmationTimeout)
+        watchLock(at: event)
+    }
+
+    /// The verification timer belongs to the departure, not the current subscription.
+    func observationInterrupted(softReconnect: Bool, at time: LocationEventTime? = nil) {
+        if softReconnect && loss != nil { return }
+        cancelLockWatch()
+        cancelLoss(at: time ?? eventTime())
+    }
+
+    private func beginAttempt(_ trigger: LocationLossRecovery.Trigger, at event: LocationEventTime) {
+        lastReconnectAt = event.monotonic
+        guard loss?.phase == .reviewing else { return }
+        cancelLockWatch()
+        loss?.trigger = trigger
+        loss?.attemptStartedAt = event.monotonic
+        loss?.phase = .reconnecting
+        loss?.deadline = event.monotonic + confirmation.filter.confirmationTimeout
+        watchLock(includeNudges: false, at: event)
+    }
+
+    /// Check the previous candidate before a reading can consume or replace it.
+    private func grantGraceIfDue(at event: LocationEventTime, guided: Bool) {
+        guard let loss, loss.phase == .reviewing || loss.phase == .verifying,
+              event.monotonic >= loss.deadline, !loss.usedCandidateGrace,
+              let deadline = confirmation.filter.graceDeadline(at: event, acceptedBefore: loss.deadline) else { return }
+        cancelLockWatch()
+        self.loss?.usedCandidateGrace = true
+        self.loss?.deadline = deadline
+        if !guided { watchLock(includeNudges: false, at: event) }
+    }
+
+    /// A timer can wake late. Its only authority is the current phase and absolute deadline.
+    @discardableResult
+    func checkLossDeadline(at time: LocationEventTime? = nil) -> Bool {
+        guard let loss, loss.phase != .failed else { return false }
+        let event = time ?? eventTime()
+        guard event.monotonic >= loss.deadline else { return false }
+        let current = status(event)
+        grantGraceIfDue(at: event, guided: current.isGuideActive)
+        if let update = resolveDeadline(at: event, current: current) { onUpdate?(update) }
+        return true
+    }
+
+    private func resolveDeadline(at event: LocationEventTime, current: Status) -> Update? {
+        guard let loss, loss.phase != .failed, event.monotonic >= loss.deadline,
+              !current.isGuideActive else { return nil }
+        cancelLockWatch()
+        if loss.phase == .reviewing && current.hasLeftTarget && current.isSubscribed
+            && !current.isPreciseLocationUnavailable && canReconnect(at: event) {
+            beginAttempt(.automatic, at: event)
+            isReconnecting = true
+            return Update(time: event, step: .reconnectLock)
+        }
+        return timeout(at: event, missingSubscription: loss.phase == .reconnecting || !current.isSubscribed,
+                       current: current)
+    }
+
+    private func timeout(at event: LocationEventTime, missingSubscription: Bool, current: Status) -> Update {
+        var update = Update(time: event, settlement: endLoss(.timeout, at: event))
+        if !current.isGuideActive && !current.isConfirmed {
+            update.step = .review(reason: missingSubscription ? "subscription_timeout" : "recovery_timeout")
+        }
+        return update
+    }
+
+    private func cancelLoss(at event: LocationEventTime) {
+        if let result = endLoss(.cancelled, at: event) {
+            onUpdate?(Update(time: event, settlement: result))
+        }
+    }
+
+    /// Retain a timeout for presentation. A later confirmation can clear it exactly once.
+    private func endLoss(_ outcome: LocationLossRecovery.Outcome, at event: LocationEventTime) -> Settlement? {
+        guard var final = loss else { return nil }
+        let alreadySettled = final.phase == .failed
+        let expired = outcome == .timeout || (outcome == .confirmed && event.monotonic >= final.deadline)
+        if expired {
+            cancelSubscriptionWait()
+            final.phase = .failed
+        }
+        loss = outcome == .timeout ? final : nil
+        guard !alreadySettled else { return nil }
+        return Settlement(recovery: final, outcome: expired ? .timeout : outcome)
+    }
+
+    // MARK: - Retry limits
+
+    func canReconnect(at event: LocationEventTime) -> Bool {
+        guard loss?.retryBlockedReason == nil else { return false }
+        return lastReconnectAt.map { event.monotonic - $0 >= Self.reconnectCooldown } ?? true
+    }
+
+    func isManualRetryCoolingDown(at event: LocationEventTime) -> Bool {
+        lastManualRetryAt.map { event.monotonic - $0 < Self.manualRetryCooldown } ?? false
     }
 
     /// A manual retry also delays the next automatic reconnect.
-    func noteManualRetry() {
-        let now = uptime()
-        lastManualRetryAt = now
-        lastReconnectAt = now
+    @discardableResult
+    func noteManualRetry(at time: LocationEventTime? = nil) -> Bool {
+        let event = time ?? eventTime()
+        if let loss {
+            guard loss.phase == .reviewing, event.monotonic < loss.deadline,
+                  status(event).isSubscribed else { return false }
+        }
+        lastManualRetryAt = event.monotonic
+        beginAttempt(.manual, at: event)
+        return true
     }
 
     /// A new target may reconnect at once.
-    func allowReconnect() {
+    func allowReconnect(at time: LocationEventTime? = nil) {
+        cancel(at: time)
         lastReconnectAt = nil
         renewAttempts()
     }
 
-    /// The target was confirmed again after a loss, so a later loss gets its own attempts.
-    func lockConfirmed() {
+    /// Decide against the previous candidate, then the new position. The caller
+    /// publishes this update only after the evidence for this sample is committed.
+    func evaluate(_ sample: LocationFixAssessment, measuredAt timestamp: Date,
+                  evidence: LocationEvidence?, at event: LocationEventTime) -> (decision: ConfirmationDecision, update: Update) {
+        let previous = confirmation.state
+        let departed = evidence?.position == "outside_target"
+        let guided = (loss != nil || departed) && status(event).isGuideActive
+        grantGraceIfDue(at: event, guided: guided)
+        confirmation.evaluate(sample, measuredAt: timestamp, at: event,
+                              sustainedDeviation: evidence?.sustainedDeviation == true)
+        let decision = confirmation.filter.decision(at: event)
+        var update = Update(time: event)
+        if decision.state == .confirmed {
+            if previous == .degraded {
+                // A brief quality dip belongs to the same lock and keeps its nudge budget.
+                cancelLockWatch()
+            } else if previous != .confirmed {
+                update.settlement = lockConfirmed(at: event)
+            }
+        } else if departed && !guided && loss == nil {
+            beginLoss(at: event)
+            update.startedLoss = true
+        } else if let loss, event.monotonic >= loss.deadline, loss.phase != .failed {
+            var current = status(event)
+            // The diagnostic store still describes the previous reading.
+            current.hasLeftTarget = departed
+            if let expired = resolveDeadline(at: event, current: current) { update = expired }
+        }
+        return (decision, update)
+    }
+
+    func lockConfirmed(at event: LocationEventTime) -> Settlement? {
+        guard loss == nil || acceptsLocationAcknowledgements else { return nil }
         cancelLockWatch()
+        let result = endLoss(.confirmed, at: event)
         renewAttempts()
+        return result
     }
 
     /// Returns the attempt number when the matching fix may be refreshed without risking the lock.
-    func takeDriftNudge() -> Int? {
-        let now = uptime()
+    func takeDriftNudge(at time: LocationEventTime? = nil) -> Int? {
+        let now = time?.monotonic ?? uptime()
         guard driftNudges < Self.driftNudgeLimit,
               lastDriftNudgeAt.map({ now - $0 >= Self.driftNudgeInterval }) ?? true else { return nil }
         driftNudges += 1
@@ -199,98 +388,110 @@ final class LocationLinkRecovery {
     /// Escalates if `locationd` doesn't dispatch 0xFFFA promptly: two accuracy-tier nudges that keep
     /// the active consumer, one hard pulse, then a cooldown-guarded iAP2 reconnect to clear stale
     /// `iap2d` state. A reconnect that isn't allowed yet asks for a review instead.
-    func waitForSubscription() {
+    func waitForSubscription(at event: LocationEventTime? = nil) {
         cancelSubscriptionWait()
+        guard loss?.phase != .failed else { return }
+        let start = event?.monotonic ?? uptime()
         subscriptionTask = Task { @MainActor [weak self] in
-            for attempt in 1...3 {
-                guard let status = await self?.missingSubscription(after: attempt == 1 ? 1.5 : 2) else { return }
-                // Preserve the listener while the system is still delivering matching fixes.
-                if attempt == 3 && status.isStillMatching { continue }
-                self?.onStep?(.wakeSubscription(attempt: attempt))
+            // A delayed wake skips obsolete attempts instead of replaying them in a burst.
+            let offsets = [1.5, 3.5, 5.5, 8.0]
+            for index in 0..<3 {
+                guard let wake = await self?.missingSubscription(until: start + offsets[index]) else { return }
+                if wake.time.monotonic >= start + offsets[index + 1] { continue }
+                if index == 2 && wake.status.isStillMatching { continue }
+                self?.onUpdate?(Update(time: wake.time, step: .wakeSubscription(attempt: index + 1)))
             }
-            guard let status = await self?.missingSubscription(after: 2.5), let self else { return }
-            if self.canReconnect && !status.isStillMatching {
-                self.lastReconnectAt = self.uptime()
+            guard let wake = await self?.missingSubscription(until: start + offsets[3]), let self else { return }
+            if self.canReconnect(at: wake.time) && !wake.status.isStillMatching {
+                self.beginAttempt(.automatic, at: wake.time)
                 self.isReconnecting = true
-                self.onStep?(.reconnect)
-            } else {
+                self.onUpdate?(Update(time: wake.time, step: .reconnect))
+            } else if self.loss == nil {
                 self.isReconnecting = false
-                self.onStep?(.review(reason: "subscription_timeout"))
+                self.onUpdate?(Update(time: wake.time, step: .review(reason: "subscription_timeout")))
             }
         }
     }
 
-    /// Returns nil when the wait ended or no longer applies.
-    private func missingSubscription(after delay: TimeInterval) async -> Status? {
-        guard let status = await runningStatus(after: delay),
-              !status.isSubscribed, !status.isPreciseLocationUnavailable else { return nil }
-        return status
+    private typealias Wake = (time: LocationEventTime, status: Status)
+
+    private func missingSubscription(until deadline: TimeInterval) async -> Wake? {
+        let cutoff = min(deadline, loss?.deadline ?? deadline)
+        guard let wake = await runningStatus(until: cutoff),
+              !wake.status.isSubscribed, !wake.status.isGuideActive,
+              !wake.status.isPreciseLocationUnavailable, !checkLossDeadline(at: wake.time) else { return nil }
+        return wake
     }
 
-    /// Debounces an unexpected 0xFFFC during a long background session, then wakes 0xFFFA
-    /// without dropping the background location assertion.
-    func recoverFromUnexpectedStop() {
+    /// Debounce a stop without dropping the background location assertion.
+    func recoverFromUnexpectedStop(at event: LocationEventTime? = nil) {
         stopTask?.cancel()
+        let deadline = (event?.monotonic ?? uptime()) + 2
         stopTask = Task { @MainActor [weak self] in
-            guard let status = await self?.runningStatus(after: 2),
-                  !status.isGuideActive, !status.isSubscribed, let self else { return }
+            guard let wake = await self?.runningStatus(until: deadline),
+                  !wake.status.isGuideActive, !wake.status.isSubscribed, let self else { return }
             self.stopTask = nil
-            self.onStep?(.resumeAfterStop)
+            self.onUpdate?(Update(time: wake.time, step: .resumeAfterStop))
         }
     }
 
     // MARK: - Waiting for a lock
 
-    func watchLock() {
-        guard lockTask == nil else { return }
+    func watchLock(includeNudges: Bool = true, at time: LocationEventTime? = nil) {
+        guard lockTask == nil, loss?.phase != .failed else { return }
+        let start = time ?? eventTime()
+        let deadline = loss?.deadline ?? (start.monotonic + confirmation.filter.confirmationTimeout)
         lockTask = Task { @MainActor [weak self] in
-            // Boost the valid NMEA stream first. Void NMEA (quality=0) or a torn-down 0xFFFA endpoint
-            // drops external GPS authority and lets CLNMEAScreener lock onto real Wi-Fi/Cell fixes.
-            guard let early = await self?.runningStatus(after: 2) else { return }
-            if !early.isConfirmed { self?.onStep?(.boostLock) }
-            guard let later = await self?.runningStatus(after: 3) else { return }
-            if !later.isConfirmed { self?.onStep?(.retryLock) }
-
-            await self?.waitForConfirmation(elapsed: 5)
-            guard !Task.isCancelled, let self else { return }
-            let status = self.status()
-            guard status.isRunning else { return }
-            self.lockTask = nil
-            if !status.isConfirmed {
-                // The device already left the target, so a new link has no lock to lose.
-                if status.hasLeftTarget && status.isSubscribed && !status.isGuideActive
-                    && !status.isPreciseLocationUnavailable && !self.reconnectedForLoss && self.canReconnect {
-                    self.reconnectedForLoss = true
-                    self.lastReconnectAt = self.uptime()
-                    self.isReconnecting = true
-                    self.onStep?(.reconnectLock)
-                    return
+            guard !Task.isCancelled, self?.checkLossDeadline() == false else { return }
+            if includeNudges && self?.loss?.phase != .reconnecting {
+                for (offset, step) in [(2.0, Step.boostLock), (5.0, Step.retryLock)] {
+                    let due = min(start.monotonic + offset, deadline)
+                    guard let wake = await self?.runningStatus(until: due),
+                          self?.checkLossDeadline(at: wake.time) == false else { return }
+                    if wake.time.monotonic >= deadline { break }
+                    if step == .boostLock && wake.time.monotonic >= start.monotonic + 5 { break }
+                    if !wake.status.isConfirmed && (wake.status.isSubscribed || self?.loss == nil) {
+                        self?.onUpdate?(Update(time: wake.time, step: step))
+                    }
                 }
-                let isRecovering = self.confirmation.state == .recovering
-                self.onStep?(.review(reason: isRecovering ? "recovery_timeout" : "confirmation_timeout"))
+            }
+            if let activeDeadline = self?.loss?.deadline {
+                guard let wake = await self?.runningStatus(until: activeDeadline),
+                      self?.loss?.deadline == activeDeadline else { return }
+                self?.checkLossDeadline(at: wake.time)
+                return
+            }
+            guard let event = await self?.waitForConfirmation(startedAt: start.monotonic, deadline: deadline),
+                  !Task.isCancelled, let self else { return }
+            self.lockTask = nil
+            if !self.status(event).isConfirmed {
+                let reason = self.confirmation.state == .recovering ? "recovery_timeout" : "confirmation_timeout"
+                self.onUpdate?(Update(time: event, step: .review(reason: reason)))
             }
         }
     }
 
-    /// Wait once for a second good fix if the first one arrived near the deadline.
-    /// Further callbacks cannot keep moving a pending refresh into the future.
-    func waitForConfirmation(elapsed: TimeInterval, minimumWait: TimeInterval = 0) async {
-        let remaining = max(minimumWait, confirmation.filter.confirmationTimeout - elapsed)
-        guard let status = await runningStatus(after: remaining), !status.isConfirmed else { return }
-        // PiP can start before the first subscription announces a slower cadence.
-        // Adjust the original deadline once without restarting the recovery cycle.
-        let adjustment = confirmation.filter.confirmationTimeout - elapsed - remaining
-        if adjustment > 0 {
-            guard let status = await runningStatus(after: adjustment), !status.isConfirmed else { return }
+    /// A slow subscription can adjust the initial wait once. A candidate must have
+    /// been accepted before that cutoff, even if the task resumes much later.
+    func waitForConfirmation(startedAt: TimeInterval, deadline: TimeInterval) async -> LocationEventTime? {
+        guard var wake = await runningStatus(until: deadline) else { return nil }
+        if wake.status.isConfirmed { return wake.time }
+        let cutoff = max(deadline, startedAt + confirmation.filter.confirmationTimeout)
+        if cutoff > deadline {
+            guard let adjusted = await runningStatus(until: cutoff) else { return nil }
+            wake = adjusted
         }
-        let grace = confirmation.filter.candidateGraceRemaining()
-        if grace > 0 { await sleep(grace) }
+        if !wake.status.isConfirmed,
+           let grace = confirmation.filter.graceDeadline(at: wake.time, acceptedBefore: cutoff) {
+            return await runningStatus(until: grace)?.time
+        }
+        return wake.time
     }
 
-    private func runningStatus(after delay: TimeInterval) async -> Status? {
-        await sleep(delay)
-        guard !Task.isCancelled else { return nil }
-        let status = status()
-        return status.isRunning ? status : nil
+    private func runningStatus(until deadline: TimeInterval) async -> Wake? {
+        guard let event = await LocationEventTime.wait(until: deadline, uptime: uptime, sleep: sleep),
+              !Task.isCancelled else { return nil }
+        let current = status(event)
+        return current.isRunning ? (event, current) : nil
     }
 }
