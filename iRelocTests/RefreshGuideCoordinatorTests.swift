@@ -149,6 +149,20 @@ final class RefreshGuideCoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testDelayedCountdownSkipsExpiredSeconds() async {
+        let display = TestRefreshGuideDisplay()
+        let guide = RefreshGuideCoordinator(display: display)
+        defer { guide.teardown() }
+        guide.startLocationRefreshGuide(id: UUID(), countdownSeconds: 7, isDistant: false)
+        let done = expectation(description: "countdown already elapsed")
+        guide.startCountdown(from: 7, startedAt: LocationDiagnosticClock.now - 8, headline: "Wait", subtitle: "") {
+            done.fulfill()
+        }
+        await fulfillment(of: [done], timeout: 2)
+        XCTAssertTrue(display.countdowns.isEmpty)
+    }
+
+    @MainActor
     func testCountdownReportsEachSecondThenCompletes() async {
         let display = TestRefreshGuideDisplay()
         let guide = RefreshGuideCoordinator(display: display)

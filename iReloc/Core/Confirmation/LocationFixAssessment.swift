@@ -1,5 +1,32 @@
 import Foundation
 
+/// Captured when an event enters the main actor. Only the wall clock is comparable
+/// to a Core Location timestamp. Elapsed time includes suspension of the app.
+struct LocationEventTime: Equatable, Sendable {
+    let wall: Date
+    let monotonic: TimeInterval
+
+    static var now: Self {
+        Self(wall: Date(), monotonic: LocationDiagnosticClock.now)
+    }
+
+    /// An early wake only changes the remaining wait. Capture the event on the
+    /// main actor so a queued callback and its effects agree on the time.
+    @MainActor
+    static func wait(
+        until deadline: TimeInterval,
+        uptime: () -> TimeInterval = { LocationDiagnosticClock.now },
+        sleep: @MainActor @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+    ) async -> Self? {
+        while !Task.isCancelled {
+            let now = uptime()
+            if now >= deadline { return Self(wall: Date(), monotonic: now) }
+            await sleep(deadline - now)
+        }
+        return nil
+    }
+}
+
 /// The distance band is an app policy, not a claim about system location thresholds.
 enum LocationTargetRange: String {
     case unknown, near, far

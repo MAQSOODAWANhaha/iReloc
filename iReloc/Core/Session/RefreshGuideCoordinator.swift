@@ -76,15 +76,21 @@ final class RefreshGuideCoordinator {
         work[kind] = nil
     }
 
-    func startCountdown(from seconds: Int, headline: String, subtitle: String, completed: @escaping @MainActor () -> Void) {
+    func startCountdown(from seconds: Int, startedAt: TimeInterval = LocationDiagnosticClock.now,
+                        headline: String, subtitle: String, completed: @escaping @MainActor () -> Void) {
+        let deadline = startedAt + TimeInterval(seconds)
         run(.countdown) { [weak self] in
-            for remaining in stride(from: seconds, through: 1, by: -1) {
-                guard !Task.isCancelled, let self else { return }
+            while !Task.isCancelled {
+                guard let self else { return }
+                let remaining = Int(ceil(deadline - LocationDiagnosticClock.now))
+                if remaining <= 0 {
+                    completed()
+                    return
+                }
                 self.updateLocationRefresh(step: 2, headline: headline, subtitle: subtitle, countdown: remaining)
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                let nextTick = deadline - TimeInterval(remaining - 1)
+                guard await LocationEventTime.wait(until: nextTick) != nil else { return }
             }
-            guard !Task.isCancelled else { return }
-            completed()
         }
     }
 
