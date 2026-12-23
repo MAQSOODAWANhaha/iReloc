@@ -147,5 +147,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.ireloc.ios.tests
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/iReloc.app/iReloc"
         BUNDLE_LOADER: "$(TEST_HOST)"
+        # The app stays on the project deployment target (iOS 16.0).
+        # Xcode ships XCTest and libXCTestSwiftSupport with a minimum of iOS 17.0.
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     dependencies:
       - target: iReloc

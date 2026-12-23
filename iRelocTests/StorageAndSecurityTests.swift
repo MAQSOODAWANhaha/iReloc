@@ -375,10 +375,15 @@ final class StorageAndSecurityTests: XCTestCase {
             return try JSONEncoder().encode(routes)
         }
         // Pause after the queue has claimed its snapshot but before it can update the file.
+        // Wait on the same utility QoS as the route writer so the test thread does not invert priority.
         let inFlight = makeRoute(index: 1)
         writer.saveSavedRoutes([inFlight])
-        do {
-            defer { resume.signal() }
+        let pausedChecks = expectation(description: "paused route encoding checks")
+        DispatchQueue.global(qos: .utility).async {
+            defer {
+                resume.signal()
+                pausedChecks.fulfill()
+            }
             XCTAssertEqual(encoding.wait(timeout: .now() + 5), .success)
             XCTAssertEqual(writer.loadSavedRoutes().map(\.id), [inFlight.id])
             XCTAssertEqual(reader.loadSavedRoutes().map(\.id), [inFlight.id])
@@ -395,9 +400,14 @@ final class StorageAndSecurityTests: XCTestCase {
             AppDataStore(defaults: suite, savedRoutesFileURL: routesURL).saveSavedRoutes([])
             XCTAssertTrue(reader.loadSavedRoutes().isEmpty)
             XCTAssertTrue(writer.loadSavedRoutes().isEmpty)
-            let onDisk = try JSONDecoder().decode([SavedRoute].self, from: Data(contentsOf: routesURL))
-            XCTAssertEqual(onDisk.map(\.id), [initial.id])
+            do {
+                let onDisk = try JSONDecoder().decode([SavedRoute].self, from: Data(contentsOf: routesURL))
+                XCTAssertEqual(onDisk.map(\.id), [initial.id])
+            } catch {
+                XCTFail("Failed to read paused route file: \(error)")
+            }
         }
+        wait(for: [pausedChecks], timeout: 15)
 
         reader.flushSavedRoutesSync()
         let onDisk = try JSONDecoder().decode([SavedRoute].self, from: Data(contentsOf: routesURL))
