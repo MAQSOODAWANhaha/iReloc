@@ -64,6 +64,7 @@ struct FixedLocationPresentation: Equatable, Sendable {
     var notice: LocationNotice? = nil
     var action: Action = .none
     var recovery: LocationLossRecovery? = nil
+    var recoveryHint: LocationLossRecovery.FailureReason? = nil
 }
 
 /// Snapshot of system-reported measurement vs target for fixed-target UI.

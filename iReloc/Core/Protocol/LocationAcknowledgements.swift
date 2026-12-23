@@ -3,11 +3,32 @@ import Foundation
 /// The UI receives throttled cumulative counts. Confirmation instead requires two
 /// acknowledged location messages from the current subscription, target and authorization.
 final class LocationAcknowledgements: @unchecked Sendable {
+    /// A pending recovery can retain this generation until its deadline. The ledger
+    /// writes the second ACK time once, under the same lock used by the reader.
+    final class Generation: @unchecked Sendable {
+        private let lock: NSLock
+        fileprivate var secondAckAt: TimeInterval?
+
+        fileprivate init(lock: NSLock) { self.lock = lock }
+
+        var readyAt: TimeInterval? { lock.withLock { secondAckAt } }
+    }
+
+    struct Status {
+        let total: Int
+        let readyAt: TimeInterval?
+        let generation: Generation?
+
+        var ready: Bool { readyAt != nil }
+    }
+
     private let lock = NSLock()
     private var subscriptionID: UUID?
-    private var generation: UInt64 = 0
+    private var generation: Generation
     private var generationCount = 0
     private var runCount = 0
+
+    init() { generation = Generation(lock: lock) }
 
     var total: Int {
         lock.lock()
@@ -45,11 +66,11 @@ final class LocationAcknowledgements: @unchecked Sendable {
     }
 
     private func advanceGeneration() {
-        generation &+= 1
+        generation = Generation(lock: lock)
         generationCount = 0
     }
 
-    func generationForPacket() -> UInt64 {
+    func generationForPacket() -> Generation {
         lock.lock()
         defer { lock.unlock() }
         return generation
@@ -57,12 +78,13 @@ final class LocationAcknowledgements: @unchecked Sendable {
 
     /// An in-flight ACK still counts for the run even if its target changed.
     @discardableResult
-    func acknowledge(_ packetGeneration: UInt64) -> Int {
+    func acknowledge(_ packetGeneration: Generation, at time: TimeInterval? = nil) -> Int {
         lock.lock()
         defer { lock.unlock() }
         runCount += 1
-        if subscriptionID != nil, packetGeneration == generation {
-            generationCount = min(generationCount + 1, 2)
+        if subscriptionID != nil, packetGeneration === generation, generationCount < 2 {
+            generationCount += 1
+            if generationCount == 2 { generation.secondAckAt = time ?? LocationDiagnosticClock.now }
         }
         return runCount
     }
@@ -72,9 +94,10 @@ final class LocationAcknowledgements: @unchecked Sendable {
     }
 
     /// Count and eligibility must describe the same instant even under concurrent ACKs.
-    func status(for id: UUID?) -> (total: Int, ready: Bool) {
+    func status(for id: UUID?) -> Status {
         lock.lock()
         defer { lock.unlock() }
-        return (runCount, id != nil && id == subscriptionID && generationCount >= 2)
+        let current = id != nil && id == subscriptionID ? generation : nil
+        return Status(total: runCount, readyAt: current?.secondAckAt, generation: current)
     }
 }

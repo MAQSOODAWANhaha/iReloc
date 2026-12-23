@@ -45,6 +45,8 @@
 "settings.duration.hours" = "%d hr";
 "settings.gcj02" = "Mainland China GCJ-02 Offset";
 "settings.micro_jitter" = "Micro-Jitter (±0.6m GPS Drift)";
+"settings.drift_nudges.title" = "Refresh fixed-location accuracy";
+"settings.drift_nudges.hint" = "Request navigation accuracy again if the position still matches but accuracy keeps declining. Applies to the next session.";
 "settings.dynamic_island.title" = "Dynamic Island Indicator";
 "settings.dynamic_island.on_hint" = "Shows blue location pill in Dynamic Island / status bar";
 "settings.dynamic_island.off_ready" = "Hide requested. iOS controls visibility.";
@@ -632,4 +634,12 @@
 "map.fixed.recovery.reviewing" = "Checking the position again. About %d s remaining.";
 "map.fixed.recovery.verifying" = "Reconnected. Checking new positions for up to %d s.";
 "map.fixed.recovery.failed" = "The target is still unconfirmed. Check Location Services.";
+"map.fixed.recovery.subscription_timeout" = "Waiting for the location subscription to resume.";
+"map.fixed.recovery.awaiting_ack" = "Waiting for location message acknowledgements.";
+"map.fixed.recovery.no_usable_fix" = "Waiting for a new usable location.";
+"map.fixed.recovery.unknown_source" = "The location source is currently unknown.";
+"map.fixed.recovery.non_accessory" = "The latest location came from a non-accessory source.";
+"map.fixed.recovery.low_accuracy" = "Horizontal accuracy is currently insufficient.";
+"map.fixed.recovery.outside_target" = "The accessory location is still off target.";
+"map.fixed.recovery.incomplete_confirmation" = "A reading matched. The target still needs confirmation.";
 "notification.location_lost.body" = "The last reported position was off target. Open iReloc to check recovery.";

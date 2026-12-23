@@ -24,6 +24,24 @@ enum DiagnosticNetwork: String, Sendable {
     }
 }
 
+/// A fixed sample selects its detail once, before either live delivery or history buffering.
+enum LocationDiagnosticDetail {
+    case heartbeat, sample, transition, recovery, lifecycle, action, full
+
+    static func event(_ name: String, fixed: Bool, hasRecoveryResult: Bool) -> Self {
+        guard fixed else { return .full }
+        switch name {
+        case "location_recovery_result", "auto_lock_reconnect": return .recovery
+        case "app_foreground", "app_background", "session_ended", "session_stop_requested": return .lifecycle
+        case "location_loss_notified": return .action
+        case "refresh_required", "location_observation_advisory": return hasRecoveryResult ? .action : .full
+        case "accessory_location_confirmed", "accessory_lock_lost", "location_quality_degraded",
+             "location_quality_recovered", "location_update_silent": return .transition
+        default: return .full
+        }
+    }
+}
+
 extension LocationFixAssessment {
     var sourceLabel: String {
         if simulated == true { return "simulated" }
@@ -36,17 +54,29 @@ extension LocationFixAssessment {
         return frozen ? "vertical_trend" : "nominal"
     }
 
-    var fields: [String: Any] {
+    var fields: [String: Any] { measurementFields(detail: fixed ? .transition : .full) }
+
+    func measurementFields(detail: LocationDiagnosticDetail) -> [String: Any] {
         var result: [String: Any] = [
-            "target_range": range.rawValue,
             "is_accessory": accessory as Any? ?? NSNull(),
-            "is_simulated": simulated as Any? ?? NSNull(),
-            "is_subscribed": subscribed, "has_ack": hasAcknowledgement, "is_fresh": fresh,
-            "is_frozen": frozen, "vert_increases": increases, "is_low_accuracy": lowAccuracy
+            "is_subscribed": subscribed, "has_ack": hasAcknowledgement
         ]
+        if detail != .heartbeat || simulated != false {
+            result["is_simulated"] = simulated as Any? ?? NSNull()
+        }
+        if detail == .full || detail == .transition {
+            result["is_fresh"] = fresh
+            result["target_range"] = range.rawValue
+            if detail == .full { result["is_frozen"] = frozen }
+            if detail == .full || increases > 0 { result["vert_increases"] = increases }
+        }
+        if detail == .full || lowAccuracy { result["is_low_accuracy"] = lowAccuracy }
+        if tolerance.isFinite, detail == .full || lowAccuracy || distance >= tolerance {
+            result["max_distance_m"] = (tolerance * 100).rounded() / 100
+        }
         for (key, value) in [
             ("accuracy_m", horizontal), ("vert_acc_m", vertical), ("fix_age_s", age),
-            ("distance_m", distance), ("max_distance_m", tolerance)
+            ("distance_m", distance)
         ] where value.isFinite {
             result[key] = (value * 100).rounded() / 100
         }
@@ -62,6 +92,15 @@ struct LocationSessionDiagnostics {
         let processedAt: TimeInterval
     }
 
+    private struct SourceSpan {
+        let accessory: Bool
+        let start: TimeInterval
+        let last: TimeInterval
+        let deadline: TimeInterval
+
+        var duration: Double { ((last - start) * 1000).rounded() / 1000 }
+    }
+
     private(set) var network: DiagnosticNetwork = .unknown
     private(set) var sessionID: UUID?
     private(set) var recoverySessionID: UUID?
@@ -70,6 +109,10 @@ struct LocationSessionDiagnostics {
     private var subscribedAt: TimeInterval?
     private var firstAccessoryAt: TimeInterval?
     private var confirmedAt: TimeInterval?
+    private var targetChangedAt: TimeInterval?
+    private var sourceSpan: SourceSpan?
+    private var bestHorizontal: Double?
+    private var bestVertical: Double?
     private var lastCallback: TimeInterval?
     private var lastAccepted: SampleTiming?
     private var lastMatch: SampleTiming?
@@ -95,6 +138,7 @@ struct LocationSessionDiagnostics {
     private var stoppedAt: TimeInterval?
     private var lastSubscriptionGap: TimeInterval?
     private var lastSample: TimeInterval?
+    private var lastReportedCadence: (interval: TimeInterval?, threshold: TimeInterval)?
     private var awaitingForegroundFixSince: TimeInterval?
     private var lastReason: LocationFixAssessment.Reason?
     private var lastAccessory: Bool?
@@ -194,6 +238,7 @@ struct LocationSessionDiagnostics {
 
     mutating func targetChanged(now: TimeInterval = LocationDiagnosticClock.now) {
         revision += 1
+        targetChangedAt = now
         stallWatch = nil
         resetWindow(changingTarget: true, now: now)
     }
@@ -229,11 +274,14 @@ struct LocationSessionDiagnostics {
         movement = "unknown"
         lastSubscriptionGap = nil
         lastVerticalRisk = false
-        if discardReference { referenceExpiresAt = nil }
+        if discardReference {
+            referenceExpiresAt = nil
+            servicesRestoredAt = nil
+            sourceSpan = nil
+        }
         if changingTarget || discardReference {
             firstAccessoryAt = nil
             confirmedAt = nil
-            if discardReference { servicesRestoredAt = nil }
             hasHistoricalConfirmation = false
             lastHistoricalMatchAt = nil
             lastHistoricalDistanceMeters = nil
@@ -323,7 +371,8 @@ struct LocationSessionDiagnostics {
         return "quality_timeout"
     }
 
-    func context(now: TimeInterval = LocationDiagnosticClock.now, incomingBatch: Bool = false) -> [String: Any] {
+    func context(now: TimeInterval = LocationDiagnosticClock.now, incomingBatch: Bool = false,
+                 detail: LocationDiagnosticDetail = .full, includesMeasurement: Bool = false) -> [String: Any] {
         var fields: [String: Any] = ["network": network.rawValue]
         guard sessionID != nil else { return fields }
         fields["elapsed_s"] = (max(0, now - startedAt) * 1000).rounded() / 1000
@@ -332,16 +381,20 @@ struct LocationSessionDiagnostics {
         // The previous fix may expire between the summary and the final sample.
         // Only a processed callback advances the count.
         fields["callback_count"] = callbackCount
+        if detail == .action { return fields }
         if incomingBatch { fields["batch_callback_index"] = callbackCount + 1 }
         fields["sample_count"] = samples
         if !incomingBatch, let deliveryDelay {
-            fields["delivery_delay_ms"] = (deliveryDelay * 1000).rounded()
-            fields["batch_count"] = deliveryCount
+            let milliseconds = (deliveryDelay * 1000).rounded()
+            if detail == .full || milliseconds > 0 { fields["delivery_delay_ms"] = milliseconds }
+            if detail == .full || deliveryCount != 1 { fields["batch_count"] = deliveryCount }
         }
+        if detail == .heartbeat || detail == .sample { return fields }
         if !ignored.isEmpty {
             fields["ignored_samples"] = ignored.values.reduce(0, +)
             for (reason, count) in ignored { fields[reason.rawValue] = count }
         }
+        if includesMeasurement || detail == .lifecycle { return fields }
         if !incomingBatch, let lastCallback {
             fields["last_callback_s"] = (max(0, now - lastCallback) * 1000).rounded() / 1000
         }
@@ -434,76 +487,145 @@ struct LocationSessionDiagnostics {
         }
     }
 
+    private mutating func observeSource(_ fix: LocationFixAssessment, arrival: TimeInterval,
+                                        silenceLimit: TimeInterval) -> SourceSpan? {
+        let previous = sourceSpan
+        guard fix.fresh, fix.simulated != true, let accessory = fix.accessory else {
+            sourceSpan = nil
+            return previous
+        }
+        if accessory {
+            if fix.horizontal.isFinite, fix.horizontal >= 0 {
+                bestHorizontal = min(bestHorizontal ?? fix.horizontal, fix.horizontal)
+            }
+            if fix.vertical.isFinite, fix.vertical > 0 {
+                bestVertical = min(bestVertical ?? fix.vertical, fix.vertical)
+            }
+        }
+        // An interval learned from this reading only applies to the next receipt.
+        var start = arrival
+        if let previous, previous.accessory == accessory,
+           arrival >= previous.last, arrival < previous.deadline {
+            start = previous.start
+        }
+        sourceSpan = SourceSpan(accessory: accessory, start: start, last: arrival, deadline: arrival + silenceLimit)
+        return previous?.accessory == accessory ? nil : previous
+    }
+
+    private func timingFields(at now: TimeInterval) -> [String: Any] {
+        var fields: [String: Any] = [:]
+        func elapsed(_ origin: TimeInterval?) -> Double? {
+            origin.map { (max(0, now - $0) * 1000).rounded() / 1000 }
+        }
+        fields["since_services_restored_s"] = elapsed(servicesRestoredAt)
+        fields["since_subscription_s"] = elapsed(subscribedAt)
+        fields["since_first_accessory_fix_s"] = elapsed(firstAccessoryAt)
+        fields["since_confirmation_s"] = elapsed(confirmedAt)
+        return fields
+    }
+
+    func sessionSummary(at now: TimeInterval, listenerStartedAt: TimeInterval?) -> [String: Any] {
+        guard fixed, sessionID != nil else { return [:] }
+        var fields = timingFields(at: now)
+        if let sourceSpan, now < sourceSpan.deadline {
+            fields["source_span_s"] = sourceSpan.duration
+        }
+        fields["session_best_horizontal_accuracy_m"] = bestHorizontal.flatMap(Self.roundedAccuracy)
+        fields["session_best_vertical_accuracy_m"] = bestVertical.flatMap(Self.roundedAccuracy)
+        fields["since_target_changed_s"] = targetChangedAt.map { (max(0, now - $0) * 1000).rounded() / 1000 }
+        if let listenerStartedAt, listenerStartedAt <= now {
+            fields["since_listener_started_s"] = ((now - listenerStartedAt) * 1000).rounded() / 1000
+        }
+        return fields
+    }
+
+    private static func roundedAccuracy(_ meters: Double) -> Double? {
+        let scaled = meters * 100
+        return scaled.isFinite ? scaled.rounded() / 100 : nil
+    }
+
+    private func addDecisionFields(_ decision: ConfirmationDecision, to fields: inout [String: Any],
+                                   detail: LocationDiagnosticDetail) {
+        fields["vertical_risk"] = decision.verticalRiskActive
+        if detail == .full || detail == .transition || decision.observedInterval != lastReportedCadence?.interval
+            || decision.awaitingUpdateThreshold != lastReportedCadence?.threshold {
+            fields["observed_interval_s"] = decision.observedInterval.map { ($0 * 1000).rounded() / 1000 }
+            fields["awaiting_update_s"] = (decision.awaitingUpdateThreshold * 1000).rounded() / 1000
+        }
+        if detail == .heartbeat { return }
+        if detail == .full || decision.validSampleCount > 0 || decision.candidateExpired {
+            fields["valid_sample_count"] = decision.validSampleCount
+            fields["required_fixes"] = decision.requiredFixes
+        }
+        if detail == .full || decision.isWaitingForEvidence || decision.candidateExpired {
+            fields["pairing_window_s"] = (decision.candidatePairingWindow * 1000).rounded() / 1000
+        }
+        fields["candidate_remaining_s"] = decision.candidateRemainingSeconds.map { ($0 * 1000).rounded() / 1000 }
+        fields["dwell_remaining_s"] = decision.dwellRemainingSeconds.map { ($0 * 1000).rounded() / 1000 }
+        fields["candidate_reset_reason"] = decision.candidateResetReason
+        if detail == .full || decision.requiresStrictReconfirmation {
+            fields["requires_strict_reconfirmation"] = decision.requiresStrictReconfirmation
+        }
+        if detail == .full {
+            fields["awaiting_recovery_dwell"] = decision.awaitingRecoveryDwell
+            fields["stall_threshold_s"] = (decision.prolongedSilenceThreshold * 1000).rounded() / 1000
+        }
+    }
+
     func evidenceFields(silenceLimit: TimeInterval, now: TimeInterval = LocationDiagnosticClock.now,
-                        decision: ConfirmationDecision? = nil) -> [String: Any] {
+                        decision: ConfirmationDecision? = nil, detail: LocationDiagnosticDetail = .full,
+                        includesMeasurement: Bool = false) -> [String: Any] {
         let status = callbackStatus(silenceLimit, now)
         let current = status == "recent"
-        var fields: [String: Any] = [
-            "callback_status": status,
-            "position_status": current ? evidence.position : "unknown",
-            "quality_status": current ? lastFix?.qualityLabel ?? "unknown" : "unknown",
-            "awaiting_second_fix": decision?.awaitingSecondFix ?? false,
-            "candidate_expired": decision?.candidateExpired ?? false
-        ]
-        if let initialReason { fields["initial_reason"] = initialReason }
+        var fields: [String: Any] = ["position_status": current ? evidence.position : "unknown"]
+        if !includesMeasurement { fields["last_fix_source"] = lastFix?.sourceLabel }
+        if let notice = notice(silenceLimit: silenceLimit, now: now, decision: decision) {
+            fields["notice"] = notice.rawValue
+        }
+        if detail == .action {
+            fields["since_confirmation_s"] = confirmedAt.map { (max(0, now - $0) * 1000).rounded() / 1000 }
+            return fields
+        }
+        fields["callback_status"] = status
+        fields["quality_status"] = current ? lastFix?.qualityLabel ?? "unknown" : "unknown"
+        if detail == .full || decision?.awaitingSecondFix == true {
+            fields["awaiting_second_fix"] = decision?.awaitingSecondFix ?? false
+        }
+        if detail == .full || decision?.candidateExpired == true {
+            fields["candidate_expired"] = decision?.candidateExpired ?? false
+        }
         if fixed {
-            func elapsed(_ origin: TimeInterval?) -> Double? {
-                origin.map { (max(0, now - $0) * 1000).rounded() / 1000 }
+            if detail == .full {
+                fields.merge(timingFields(at: now)) { _, new in new }
+                fields["has_historical_confirmation"] = hasHistoricalConfirmation
+                fields["last_historical_match_s"] = lastHistoricalMatchAt.map { (max(0, now - $0) * 1000).rounded() / 1000 }
             }
-            fields["since_services_restored_s"] = elapsed(servicesRestoredAt)
-            fields["since_subscription_s"] = elapsed(subscribedAt)
-            fields["since_first_accessory_fix_s"] = elapsed(firstAccessoryAt)
-            fields["since_confirmation_s"] = elapsed(confirmedAt)
-            fields["reference_status"] = (referenceExpiresAt.map { now >= $0 } == true) ? "expired" : evidence.referenceStatus
-            fields["has_historical_confirmation"] = hasHistoricalConfirmation
-            if let histAt = lastHistoricalMatchAt {
-                fields["last_historical_match_s"] = (max(0, now - histAt) * 1000).rounded() / 1000
+            if detail != .lifecycle {
+                fields["reference_status"] = (referenceExpiresAt.map { now >= $0 } == true) ? "expired" : evidence.referenceStatus
             }
         }
-        if let d = decision {
-            fields["awaiting_recovery_dwell"] = d.awaitingRecoveryDwell
-            fields["requires_strict_reconfirmation"] = d.requiresStrictReconfirmation
-            if let remaining = d.dwellRemainingSeconds {
-                fields["dwell_remaining_s"] = (remaining * 1000).rounded() / 1000
-            }
-            fields["valid_sample_count"] = d.validSampleCount
-            fields["required_fixes"] = d.requiredFixes
-            fields["vertical_risk"] = d.verticalRiskActive
-            fields["awaiting_update_s"] = (d.awaitingUpdateThreshold * 1000).rounded() / 1000
-            fields["pairing_window_s"] = (d.candidatePairingWindow * 1000).rounded() / 1000
-            fields["stall_threshold_s"] = (d.prolongedSilenceThreshold * 1000).rounded() / 1000
-            if let obs = d.observedInterval {
-                fields["observed_interval_s"] = (obs * 1000).rounded() / 1000
-            }
-            if let remaining = d.candidateRemainingSeconds {
-                fields["candidate_remaining_s"] = (remaining * 1000).rounded() / 1000
-            }
-            if let resetReason = d.candidateResetReason {
-                fields["candidate_reset_reason"] = resetReason
-            }
+        if let initialReason { fields["initial_reason"] = initialReason }
+        if let decision, detail != .lifecycle {
+            addDecisionFields(decision, to: &fields, detail: detail)
         }
-        if let lastAccepted, let fix = lastFix {
-            fields["last_fix_source"] = fix.sourceLabel
+        if !includesMeasurement, let lastAccepted, let fix = lastFix {
             fields["last_fix_age_s"] = ((max(0, now - lastAccepted.processedAt) + fix.age) * 1000).rounded() / 1000
             if fix.distance.isFinite { fields["last_fix_distance_m"] = (fix.distance * 100).rounded() / 100 }
             if fix.horizontal.isFinite { fields["last_fix_accuracy_m"] = (fix.horizontal * 100).rounded() / 100 }
             if fix.vertical.isFinite, fix.vertical >= 0 {
                 fields["last_fix_vert_acc_m"] = (fix.vertical * 100).rounded() / 100
             }
-            if current {
-                fields["movement_band"] = movement
-                if fixed {
-                    fields["baseline_relation"] = evidence.baselineRelation
-                    fields["device_streak"] = evidence.deviceStreak
-                    fields["outside_streak"] = evidence.outsideStreak
-                    if evidence.farNonAccessoryStreak > 0 {
-                        fields["far_non_accessory_streak"] = evidence.farNonAccessoryStreak
-                    }
+        }
+        if current && detail != .lifecycle {
+            fields["movement_band"] = movement
+            if fixed {
+                fields["baseline_relation"] = evidence.baselineRelation
+                if detail == .full || evidence.deviceStreak > 0 { fields["device_streak"] = evidence.deviceStreak }
+                if detail == .full || evidence.outsideStreak > 0 { fields["outside_streak"] = evidence.outsideStreak }
+                if evidence.farNonAccessoryStreak > 0 {
+                    fields["far_non_accessory_streak"] = evidence.farNonAccessoryStreak
                 }
             }
-        }
-        if let notice = notice(silenceLimit: silenceLimit, now: now, decision: decision) {
-            fields["notice"] = notice.rawValue
         }
         return fields
     }
@@ -525,6 +647,7 @@ struct LocationSessionDiagnostics {
         reducedAccuracy: Bool,
         authenticated: Bool,
         subscribed: Bool,
+        acknowledged: Bool = true,
         reconnecting: Bool,
         silenceLimit: TimeInterval,
         refreshRequested: Bool = false,
@@ -536,18 +659,29 @@ struct LocationSessionDiagnostics {
         guard !permissionBlocked, !reducedAccuracy else { return Presentation(detail: .serviceFault) }
         let waiting: FixedLocationDetail = hasHistoricalConfirmation || decision.hasConfirmedTarget
             ? .awaitingUpdate : .waitingInitialConfirmation
+        let freshness = callbackStatus(silenceLimit, now)
+        func currentRecoveryHint() -> LocationLossRecovery.FailureReason? {
+            guard subscribed else { return .subscriptionTimeout }
+            guard authenticated, !reconnecting else { return nil }
+            guard acknowledged else { return .awaitingAck }
+            guard freshness == "recent", let fix = lastFix, fix.subscribed, fix.hasAcknowledgement else {
+                return .noUsableFix
+            }
+            return .init(fix.reason)
+        }
         func result(_ detail: FixedLocationDetail, _ action: Presentation.Action,
                     notice: LocationNotice? = nil) -> Presentation {
             guard let recovery, !guideActive, decision.state != .confirmed else {
                 return Presentation(detail: detail, notice: notice, action: guideActive ? .none : action)
             }
-            // A current quality advisory takes precedence over the previous attempt's failure.
-            if recovery.phase == .failed, notice?.isQualityWarning == true, !refreshRequested {
+            // A single miss can explain the timeout before the evidence proves a departure.
+            if recovery.phase == .failed,
+               detail == .reviewingDeviation || (notice?.isQualityWarning == true && !refreshRequested) {
                 return Presentation(detail: detail, notice: notice, action: .manualRefresh)
             }
             let canRetry = recovery.phase == .reviewing && detail.status == .deviated
             return Presentation(detail: detail, notice: notice, action: canRetry ? .recommendRecovery : .manualRefresh,
-                                recovery: recovery)
+                                recovery: recovery, recoveryHint: recovery.phase == .failed ? currentRecoveryHint() : nil)
         }
         // A failed recovery describes the previous attempt. Current measurements still count.
         if !subscribed, recovery != nil || (authenticated && !reconnecting),
@@ -569,7 +703,7 @@ struct LocationSessionDiagnostics {
         if decision.awaitingRecoveryDwell { return Presentation(detail: waiting, progress: .awaitingDwell) }
         if decision.awaitingSecondFix { return Presentation(detail: waiting, progress: .waitingForSecond) }
 
-        switch callbackStatus(silenceLimit, now) {
+        switch freshness {
         case "recent":
             if evidence.notice == .nearBaseline {
                 return result(.suspectedSnapback, .recommendRecovery, notice: .nearBaseline)
@@ -650,15 +784,19 @@ struct LocationSessionDiagnostics {
         location: LiveLocationTelemetry? = nil,
         delivery: LocationDelivery? = nil,
         ackCountAtProcessing: Int? = nil,
-        movementBand: String = "unknown",
+        trend: LocationVerticalTrend? = nil,
         now: TimeInterval = LocationDiagnosticClock.now,
         wallTime: Date = Date(),
         decision: ConfirmationDecision? = nil,
-        positionEvidence: LocationEvidence? = nil
+        positionEvidence: LocationEvidence? = nil,
+        recovery: LocationLossRecovery? = nil,
+        listenerStartedAt: TimeInterval? = nil
     ) -> [String: Any]? {
         guard sessionID != nil else { return nil }
         samples += 1
         let arrival = min(now, delivery?.receivedAt ?? now)
+        let spanExpired = sourceSpan.map { arrival >= $0.deadline } ?? false
+        let previousSpan = fixed ? observeSource(fix, arrival: arrival, silenceLimit: silenceLimit) : nil
         if fixed, firstAccessoryAt == nil, fix.accessory == true, fix.simulated != true, fix.fresh {
             firstAccessoryAt = arrival
         }
@@ -680,7 +818,7 @@ struct LocationSessionDiagnostics {
         recordCallback(delivery, now: now)
         lastAccepted = SampleTiming(callback: callbackCount, receivedAt: arrival, processedAt: now)
         lastFix = fix
-        movement = movementBand
+        movement = trend?.movementBand ?? "unknown"
         let awaitingSecond = decision?.awaitingSecondFix ?? (!fixed && fix.reason == .matched && state != .confirmed)
         let previousPosition = evidence.position
         let previouslySustained = evidence.sustainedDeviation
@@ -715,22 +853,62 @@ struct LocationSessionDiagnostics {
         let repeatedUnlinkedDeparture = (!fix.subscribed || !fix.hasAcknowledgement)
             && (evidence.farNonAccessoryStreak == 2 || (!previouslySustained && evidence.sustainedDeviation))
         let baselineChanged = previousBaseline != evidence.baselineRelation || wasNearBaseline != (evidence.notice == .nearBaseline)
-        let report = firstForegroundFix || afterStallRequest != nil || sourceChanged || verticalRiskChanged
-            || departure || repeatedUnlinkedDeparture || baselineChanged || lastSample == nil
-            || now - (lastSample ?? now) >= interval || (acceptedGap ?? 0) >= silenceLimit
+        let transition = firstForegroundFix || afterStallRequest != nil || sourceChanged || verticalRiskChanged
+            || departure || repeatedUnlinkedDeparture || baselineChanged || spanExpired
+            || lastSample == nil || (acceptedGap ?? 0) >= silenceLimit
+        let report = transition || now - (lastSample ?? now) >= interval
         guard report || history.canBuffer(at: now) else { return nil }
-        var fields = fix.fields
-        delivery?.addDiagnosticFields(to: &fields, includeTiming: true)
+        let detail: LocationDiagnosticDetail
+        if !fixed { detail = .full }
+        else if transition { detail = .transition }
+        else if report && state == .confirmed && fix.reason == .matched && decision?.requiredFixes == 1 {
+            detail = .heartbeat
+        } else { detail = .sample }
+        var fields = fix.measurementFields(detail: detail)
+        delivery?.addDiagnosticFields(to: &fields, includeTiming: detail == .full || detail == .transition || !report)
+        if fixed {
+            fields.merge(context(now: now, detail: detail, includesMeasurement: true)) { current, _ in current }
+            if detail == .transition {
+                fields.merge(evidenceFields(silenceLimit: silenceLimit, now: now, decision: decision,
+                                            detail: detail, includesMeasurement: true)) { _, updated in updated }
+                if verticalRiskChanged, let trend {
+                    fields.merge(trend.accuracyFields) { _, updated in updated }
+                }
+                if let recovery { fields.merge(recovery.fields(at: now)) { _, updated in updated } }
+                if sourceChanged || spanExpired || previousSpan != nil {
+                    fields.merge(sessionSummary(at: now, listenerStartedAt: listenerStartedAt)) { _, updated in updated }
+                }
+            }
+            if let previousSpan {
+                fields["previous_source_span_s"] = previousSpan.duration
+                fields["previous_fix_source"] = previousSpan.accessory ? "accessory" : "non_accessory"
+                fields["source_change_gap_s"] = (max(0, arrival - previousSpan.last) * 1000).rounded() / 1000
+            }
+            if delivery?.networkAtProcessing == delivery?.networkAtReceipt {
+                fields.removeValue(forKey: "network_at_processing")
+            }
+        }
         // has_ack is evaluated at processing time. Preserve the receipt count even for backfilled rows.
         if let receipt = delivery?.activity, let ackCountAtProcessing, receipt.ackCount != ackCountAtProcessing {
             fields["ack_count_at_processing"] = ackCountAtProcessing
         }
         fields["reason"] = decision?.awaitingRecoveryDwell == true ? "awaiting_dwell"
             : (awaitingSecond ? "awaiting_stability" : fix.reason.rawValue)
-        fields["confirmed"] = state == .confirmed
         fields["state"] = state.rawValue
-        fields["has_lock"] = state.hasLock
-        if let decision {
+        if detail != .heartbeat {
+            fields["confirmed"] = state == .confirmed
+            fields["has_lock"] = state.hasLock
+        }
+        if let decision, fixed {
+            if detail != .transition { addDecisionFields(decision, to: &fields, detail: detail) }
+            if detail == .sample && state != .confirmed {
+                fields["position_status"] = evidence.position
+                if decision.candidateExpired { fields["candidate_expired"] = true }
+                if evidence.outsideStreak > 0 { fields["outside_streak"] = evidence.outsideStreak }
+                if evidence.farNonAccessoryStreak > 0 { fields["far_non_accessory_streak"] = evidence.farNonAccessoryStreak }
+                fields["notice"] = notice(silenceLimit: silenceLimit, now: now, decision: decision)?.rawValue
+            }
+        } else if let decision {
             fields["vertical_risk"] = decision.verticalRiskActive
             fields["valid_sample_count"] = decision.validSampleCount
             fields["required_fixes"] = decision.requiredFixes
@@ -738,12 +916,18 @@ struct LocationSessionDiagnostics {
             fields["vertical_risk"] = true
         }
         if let gap { fields["callback_gap_s"] = (gap * 1000).rounded() / 1000 }
-        if let acceptedGap { fields["accepted_gap_s"] = (acceptedGap * 1000).rounded() / 1000 }
+        if let acceptedGap {
+            let rounded = (acceptedGap * 1000).rounded() / 1000
+            if detail == .full || detail == .transition || rounded != fields["callback_gap_s"] as? Double {
+                fields["accepted_gap_s"] = rounded
+            }
+        }
         // The preceding accepted fix can be older than the ten-second history buffer.
         if let previousFix, let previousTiming, previousFix.sourceLabel != fix.sourceLabel {
-            let arrivalGap = max(0, arrival - previousTiming.receivedAt)
-            fields["previous_fix_source"] = previousFix.sourceLabel
-            fields["source_change_gap_s"] = (arrivalGap * 1000).rounded() / 1000
+            if previousSpan == nil {
+                fields["previous_fix_source"] = previousFix.sourceLabel
+                fields["source_change_gap_s"] = (max(0, arrival - previousTiming.receivedAt) * 1000).rounded() / 1000
+            }
             for (key, value) in [("previous_fix_distance_m", previousFix.distance),
                                  ("previous_fix_accuracy_m", previousFix.horizontal),
                                  ("previous_fix_vert_acc_m", previousFix.vertical)] where value.isFinite && value >= 0 {
@@ -752,12 +936,15 @@ struct LocationSessionDiagnostics {
         }
         if let afterStallRequest { fields["after_stall_request_s"] = (afterStallRequest * 1000).rounded() / 1000 }
         if !report {
-            fields.merge(context(now: now)) { current, _ in current }
-            fields.merge(evidenceFields(silenceLimit: silenceLimit, now: now, decision: decision)) { current, _ in current }
+            if !fixed { fields.merge(context(now: now)) { current, _ in current } }
+            if !fixed || decision == nil {
+                fields.merge(evidenceFields(silenceLimit: silenceLimit, now: now, decision: decision)) { current, _ in current }
+            }
             history.buffer(fields, at: now, wallTime: wallTime)
             return nil
         }
         lastSample = now
+        lastReportedCadence = decision.map { ($0.observedInterval, $0.awaitingUpdateThreshold) }
         lastVerticalRisk = verticalRiskNow
         lastAccessory = fix.accessory
         lastSimulated = fix.simulated

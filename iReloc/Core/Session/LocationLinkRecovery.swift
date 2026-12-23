@@ -5,6 +5,29 @@ struct LocationLossRecovery: Equatable, Sendable {
     enum Phase: Sendable { case reviewing, reconnecting, verifying, failed }
     enum Trigger: String, Sendable { case automatic, manual }
     enum Outcome: String, Sendable { case confirmed, timeout, cancelled }
+    enum FailureReason: String, Sendable, CaseIterable {
+        case subscriptionTimeout = "subscription_timeout"
+        case awaitingAck = "awaiting_ack"
+        case noUsableFix = "no_usable_fix"
+        case unknownSource = "unknown_source"
+        case nonAccessory = "non_accessory"
+        case lowAccuracy = "low_accuracy"
+        case outsideTarget = "outside_target"
+        case incompleteConfirmation = "incomplete_confirmation"
+
+        init(_ reason: LocationFixAssessment.Reason) {
+            switch reason {
+            case .noSubscription: self = .subscriptionTimeout
+            case .staleFix: self = .noUsableFix
+            case .awaitingAck: self = .awaitingAck
+            case .unknownSource: self = .unknownSource
+            case .nonAccessory: self = .nonAccessory
+            case .lowAccuracy, .qualityDegraded: self = .lowAccuracy
+            case .outsideTarget: self = .outsideTarget
+            case .matched: self = .incompleteConfirmation
+            }
+        }
+    }
 
     let startedAt: TimeInterval
     var deadline: TimeInterval
@@ -12,6 +35,8 @@ struct LocationLossRecovery: Equatable, Sendable {
     var trigger: Trigger?
     var attemptStartedAt: TimeInterval?
     var usedCandidateGrace = false
+    /// Historical result at the cutoff. The map evaluates the live link and fix separately.
+    var failureReason: FailureReason?
 
     var retryBlockedReason: String? {
         switch phase {
@@ -74,6 +99,17 @@ final class LocationLinkRecovery {
     struct Settlement {
         let recovery: LocationLossRecovery
         let outcome: LocationLossRecovery.Outcome
+        let accessoryCount: Int
+        let nonAccessoryCount: Int
+
+        func fields(at now: TimeInterval) -> [String: Any] {
+            var fields = recovery.fields(at: now)
+            fields["recovery_outcome"] = outcome.rawValue
+            fields["recovery_accessory_fix_count"] = accessoryCount
+            fields["recovery_non_accessory_fix_count"] = nonAccessoryCount
+            fields["recovery_failure_reason"] = recovery.failureReason?.rawValue
+            return fields
+        }
     }
 
     /// All effects of a recovery decision have the time of the input that caused it.
@@ -89,6 +125,10 @@ final class LocationLinkRecovery {
 
     private(set) var isReconnecting = false
     private(set) var loss: LocationLossRecovery?
+    private var accessoryCount = 0
+    private var nonAccessoryCount = 0
+    private var lastFailure: LocationLossRecovery.FailureReason = .noUsableFix
+    private var pendingAckGeneration: LocationAcknowledgements.Generation?
     // A reconnect request can precede the transport's disconnect callback.
     // Authentication alone also doesn't establish a new location subscription.
     var acceptsLocationAcknowledgements: Bool { !isReconnecting && loss?.phase != .reconnecting }
@@ -196,16 +236,20 @@ final class LocationLinkRecovery {
         linkRestored()
         guard let loss else { return }
         guard loss.phase == .reconnecting else {
+            if loss.phase != .failed, event.monotonic < loss.deadline, lastFailure == .subscriptionTimeout {
+                lastFailure = .noUsableFix
+            }
             checkLossDeadline(at: event)
             return
         }
         cancelLockWatch()
         let current = status(event)
         guard event.monotonic < loss.deadline else {
-            onUpdate?(timeout(at: event, missingSubscription: true, current: current))
+            onUpdate?(timeout(at: event, current: current))
             return
         }
         self.loss?.phase = .verifying
+        lastFailure = .noUsableFix
         self.loss?.usedCandidateGrace = false
         self.loss?.deadline = event.monotonic + confirmation.filter.confirmationTimeout
         if !current.isGuideActive { watchLock(at: event) }
@@ -215,6 +259,9 @@ final class LocationLinkRecovery {
         guard loss == nil else { return }
         let event = time ?? eventTime()
         cancelLockWatch()
+        accessoryCount = 0
+        nonAccessoryCount = 0
+        lastFailure = status(event).isSubscribed ? .noUsableFix : .subscriptionTimeout
         loss = LocationLossRecovery(startedAt: event.monotonic,
                                     deadline: event.monotonic + confirmation.filter.confirmationTimeout)
         watchLock(at: event)
@@ -222,9 +269,17 @@ final class LocationLinkRecovery {
 
     /// The verification timer belongs to the departure, not the current subscription.
     func observationInterrupted(softReconnect: Bool, at time: LocationEventTime? = nil) {
-        if softReconnect && loss != nil { return }
+        let event = time ?? eventTime()
+        if softReconnect && loss != nil {
+            // The old candidate can still grant grace. Resolve it before its window is cleared.
+            checkLossDeadline(at: event)
+            if let loss, loss.phase != .failed, event.monotonic < loss.deadline {
+                lastFailure = .subscriptionTimeout
+            }
+            return
+        }
         cancelLockWatch()
-        cancelLoss(at: time ?? eventTime())
+        cancelLoss(at: event)
     }
 
     private func beginAttempt(_ trigger: LocationLossRecovery.Trigger, at event: LocationEventTime) {
@@ -234,6 +289,7 @@ final class LocationLinkRecovery {
         loss?.trigger = trigger
         loss?.attemptStartedAt = event.monotonic
         loss?.phase = .reconnecting
+        lastFailure = .subscriptionTimeout
         loss?.deadline = event.monotonic + confirmation.filter.confirmationTimeout
         watchLock(includeNudges: false, at: event)
     }
@@ -271,13 +327,13 @@ final class LocationLinkRecovery {
             isReconnecting = true
             return Update(time: event, step: .reconnectLock)
         }
-        return timeout(at: event, missingSubscription: loss.phase == .reconnecting || !current.isSubscribed,
-                       current: current)
+        return timeout(at: event, current: current)
     }
 
-    private func timeout(at event: LocationEventTime, missingSubscription: Bool, current: Status) -> Update {
+    private func timeout(at event: LocationEventTime, current: Status) -> Update {
         var update = Update(time: event, settlement: endLoss(.timeout, at: event))
         if !current.isGuideActive && !current.isConfirmed {
+            let missingSubscription = update.settlement?.recovery.failureReason == .subscriptionTimeout
             update.step = .review(reason: missingSubscription ? "subscription_timeout" : "recovery_timeout")
         }
         return update
@@ -297,10 +353,18 @@ final class LocationLinkRecovery {
         if expired {
             cancelSubscriptionWait()
             final.phase = .failed
+            final.failureReason = lastFailure
+            // A timely second ACK still requires another reading. A later stop
+            // may already have retired this generation on the transport queue.
+            if lastFailure == .awaitingAck, let readyAt = pendingAckGeneration?.readyAt, readyAt < final.deadline {
+                final.failureReason = .noUsableFix
+            }
         }
+        pendingAckGeneration = nil
         loss = outcome == .timeout ? final : nil
         guard !alreadySettled else { return nil }
-        return Settlement(recovery: final, outcome: expired ? .timeout : outcome)
+        return Settlement(recovery: final, outcome: expired ? .timeout : outcome,
+                          accessoryCount: accessoryCount, nonAccessoryCount: nonAccessoryCount)
     }
 
     // MARK: - Retry limits
@@ -334,14 +398,27 @@ final class LocationLinkRecovery {
         renewAttempts()
     }
 
+    private func recordRecoverySample(_ sample: LocationFixAssessment,
+                                      ackGeneration: LocationAcknowledgements.Generation?, at now: TimeInterval) {
+        guard let loss, loss.phase != .failed, now < loss.deadline, sample.fresh else { return }
+        if sample.simulated != true, let accessory = sample.accessory {
+            if accessory { accessoryCount += 1 } else { nonAccessoryCount += 1 }
+        }
+        guard loss.phase != .reconnecting else { return }
+        lastFailure = .init(sample.reason)
+        pendingAckGeneration = lastFailure == .awaitingAck ? ackGeneration : nil
+    }
+
     /// Decide against the previous candidate, then the new position. The caller
     /// publishes this update only after the evidence for this sample is committed.
     func evaluate(_ sample: LocationFixAssessment, measuredAt timestamp: Date,
-                  evidence: LocationEvidence?, at event: LocationEventTime) -> (decision: ConfirmationDecision, update: Update) {
+                  evidence: LocationEvidence?, ackGeneration: LocationAcknowledgements.Generation? = nil,
+                  at event: LocationEventTime) -> (decision: ConfirmationDecision, update: Update) {
         let previous = confirmation.state
         let departed = evidence?.position == "outside_target"
         let guided = (loss != nil || departed) && status(event).isGuideActive
         grantGraceIfDue(at: event, guided: guided)
+        recordRecoverySample(sample, ackGeneration: ackGeneration, at: event.monotonic)
         confirmation.evaluate(sample, measuredAt: timestamp, at: event,
                               sustainedDeviation: evidence?.sustainedDeviation == true)
         let decision = confirmation.filter.decision(at: event)

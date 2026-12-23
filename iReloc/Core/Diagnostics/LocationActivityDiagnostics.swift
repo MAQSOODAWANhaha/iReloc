@@ -48,8 +48,9 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
         fileprivate let timings: [Signal: Timing]
         fileprivate let sent: SentFix?
 
-        var fields: [String: Any] {
-            func seconds(_ value: TimeInterval) -> Double { (max(0, value) * 1000).rounded() / 1000 }
+        private func seconds(_ value: TimeInterval) -> Double { (max(0, value) * 1000).rounded() / 1000 }
+
+        var communicationFields: [String: Any] {
             var fields: [String: Any] = ["is_background": isBackground, "ack_count": ackCount]
             for signal in [Signal.send, .ack] {
                 if let last = timings[signal]?.last { fields["last_\(signal.rawValue)_s"] = seconds(time - last) }
@@ -60,6 +61,11 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
                 fields["sent_sats"] = sent.satellites
                 if sent.offsetMeters.isFinite { fields["sent_offset_m"] = (sent.offsetMeters * 100).rounded() / 100 }
             }
+            return fields
+        }
+
+        var fields: [String: Any] {
+            var fields = communicationFields
             if let foregroundStart { fields["since_foreground_s"] = seconds(time - foregroundStart) }
             if let start = backgroundStart {
                 fields["background_duration_s"] = seconds(time - start)

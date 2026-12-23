@@ -196,6 +196,26 @@ struct ConfigurationView: View {
 
                 rowDivider
 
+                Toggle(isOn: $viewModel.driftNudgesEnabled) {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemName: "scope", color: iRelocTheme.primary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(strings.tr("settings.drift_nudges.title"))
+                                .font(.subheadline)
+                                .foregroundStyle(iRelocTheme.onSurface)
+                            Text(strings.tr("settings.drift_nudges.hint"))
+                                .font(.caption)
+                                .foregroundStyle(iRelocTheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                .disabled(!iRelocViewModel.allowsDriftNudges)
+                .tint(iRelocTheme.routeGreen)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                rowDivider
+
                 Toggle(isOn: $viewModel.backgroundLocationIndicatorEnabled) {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "iphone.gen3", color: iRelocTheme.primary)

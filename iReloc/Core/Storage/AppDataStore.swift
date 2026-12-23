@@ -46,6 +46,7 @@ public final class AppDataStore {
         static let duration = "ireloc.duration"
         static let gcj02Correction = "ireloc.gcj02Correction"
         static let microJitter = "ireloc.microJitter"
+        static let driftNudges = "ireloc.driftNudges"
         static let backgroundLocationIndicator = "ireloc.backgroundLocationIndicator"
         static let appearance = "ireloc.appearance"
         static let language = L10n.languageDefaultsKey
@@ -98,6 +99,11 @@ public final class AppDataStore {
     public var microJitterEnabled: Bool {
         get { defaults.bool(forKey: Keys.microJitter) }
         set { defaults.set(newValue, forKey: Keys.microJitter) }
+    }
+
+    var driftNudgesEnabled: Bool {
+        get { defaults.object(forKey: Keys.driftNudges) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.driftNudges) }
     }
 
     public var backgroundLocationIndicatorEnabled: Bool {

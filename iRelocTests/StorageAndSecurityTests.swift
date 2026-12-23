@@ -122,6 +122,17 @@ final class StorageAndSecurityTests: XCTestCase {
                    speedMetersPerSecond: 1.5, loopMode: .once, totalDistanceMeters: 0)
     }
 
+    func testDriftNudgePreferenceDefaultsOnAndPersistsInItsOwnSuite() throws {
+        let (suite, routes) = try makeStoreLocation()
+        let store = AppDataStore(defaults: suite, savedRoutesFileURL: routes)
+        XCTAssertTrue(store.driftNudgesEnabled)
+        store.driftNudgesEnabled = false
+        XCTAssertFalse(AppDataStore(defaults: suite, savedRoutesFileURL: routes).driftNudgesEnabled)
+        XCTAssertFalse(store.microJitterEnabled)
+        store.driftNudgesEnabled = true
+        XCTAssertTrue(AppDataStore(defaults: suite, savedRoutesFileURL: routes).driftNudgesEnabled)
+    }
+
     func testUnreadableFavoritesAreBackedUpBeforeTheNextSave() throws {
         let (suite, routes) = try makeStoreLocation()
         let backup = routes.deletingLastPathComponent().appendingPathComponent("favorites.corrupt.json")

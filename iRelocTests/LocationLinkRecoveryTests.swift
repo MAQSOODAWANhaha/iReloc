@@ -47,6 +47,7 @@ private final class RecoveryFixture {
     var status = LocationLinkRecovery.Status(isRunning: true)
     private(set) var steps: [LocationLinkRecovery.Step] = []
     private(set) var outcomes: [LocationLossRecovery.Outcome] = []
+    private(set) var lastSettlement: LocationLinkRecovery.Settlement?
 
     init() {
         let clock = clock
@@ -59,7 +60,10 @@ private final class RecoveryFixture {
 
     func record(_ update: LocationLinkRecovery.Update) {
         if let step = update.step { steps.append(step) }
-        if let result = update.settlement { outcomes.append(result.outcome) }
+        if let result = update.settlement {
+            lastSettlement = result
+            outcomes.append(result.outcome)
+        }
     }
 
     func confirm() {
@@ -236,6 +240,200 @@ final class LocationLinkRecoveryTests: XCTestCase {
         XCTAssertEqual(fixture.steps.last, .reconnectLock, "A later loss gets its own attempt")
         fixture.recovery.reset()
         await fixture.clock.release()
+    }
+
+    @MainActor
+    func testBuild20RecoveryCountsFreshSourcesAcrossReconnectAndSettlesOnce() async throws {
+        let fixture = RecoveryFixture()
+        let recovery = fixture.recovery
+        fixture.status.isSubscribed = true
+        fixture.status.hasLeftTarget = true
+        fixture.confirmation.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil),
+                                   now: fixture.clock.event.wall)
+        recovery.beginLoss()
+        func devicePoint(_ seconds: TimeInterval, acknowledged: Bool = true) {
+            fixture.clock.now = 1000 + seconds
+            let sample = LocationFixAssessment(range: .far, accessory: false, simulated: false,
+                horizontal: 38, vertical: 300, age: 0.01, distance: 10_957_000, tolerance: 80, increases: 0,
+                subscribed: true, hasAcknowledgement: acknowledged, frozen: false, fixed: true)
+            let event = fixture.clock.event
+            fixture.record(recovery.evaluate(sample, measuredAt: event.wall.addingTimeInterval(-sample.age),
+                                             evidence: nil, at: event).update)
+        }
+        for second in [4.308, 10.331, 16.314] { devicePoint(second) }
+        fixture.clock.now = 1020.678
+        XCTAssertTrue(recovery.checkLossDeadline())
+        XCTAssertEqual(fixture.steps, [.reconnectLock])
+        recovery.observationInterrupted(softReconnect: true)
+        fixture.clock.now = 1021.191
+        recovery.subscriptionResumed()
+        devicePoint(21.29, acknowledged: false)
+        devicePoint(27.288)
+        devicePoint(32.285)
+        fixture.clock.now = 1041.555
+        XCTAssertTrue(recovery.checkLossDeadline())
+        let result = try XCTUnwrap(fixture.lastSettlement)
+        XCTAssertEqual(result.outcome, .timeout)
+        XCTAssertEqual(result.recovery.failureReason, .nonAccessory)
+        XCTAssertEqual(result.accessoryCount, 0)
+        XCTAssertEqual(result.nonAccessoryCount, 6)
+        XCTAssertEqual(result.fields(at: fixture.clock.now)["recovery_elapsed_s"] as? Double, 20.513)
+        devicePoint(45.269)
+        recovery.reset()
+        await fixture.clock.release()
+        XCTAssertEqual(fixture.outcomes, [.timeout])
+    }
+
+    @MainActor
+    func testInterruptionAfterCutoffCannotEraseTheLastVerificationSample() async throws {
+        for timerFirst in [true, false] {
+            let fixture = RecoveryFixture()
+            let recovery = fixture.recovery
+            fixture.status.isSubscribed = true
+            fixture.confirmation.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil),
+                                       now: fixture.clock.event.wall)
+            recovery.beginLoss()
+            XCTAssertTrue(recovery.noteManualRetry())
+            fixture.clock.now += 1
+            recovery.subscriptionResumed()
+            let cutoff = try XCTUnwrap(recovery.loss?.deadline)
+            let away = LocationFixAssessment(range: .far, accessory: false, simulated: false,
+                horizontal: 5, vertical: 10, age: 0, distance: 1_000, tolerance: 80, increases: 0,
+                subscribed: true, hasAcknowledgement: true, frozen: false, fixed: true)
+            fixture.clock.now = cutoff - 2
+            let event = fixture.clock.event
+            fixture.record(recovery.evaluate(away, measuredAt: event.wall, evidence: nil, at: event).update)
+            fixture.clock.now = cutoff
+            if timerFirst { recovery.checkLossDeadline() }
+            fixture.clock.now += 0.02
+            fixture.status.isSubscribed = false
+            recovery.observationInterrupted(softReconnect: true)
+            fixture.clock.now += 0.08
+            fixture.status.isSubscribed = true
+            recovery.subscriptionResumed()
+            recovery.checkLossDeadline()
+            XCTAssertEqual(fixture.outcomes, [.timeout])
+            XCTAssertEqual(fixture.steps, [.review(reason: "recovery_timeout")])
+            XCTAssertEqual(fixture.lastSettlement?.recovery.failureReason, .nonAccessory)
+            XCTAssertEqual(fixture.lastSettlement?.nonAccessoryCount, 1)
+            recovery.reset()
+            await fixture.clock.release()
+        }
+    }
+
+    @MainActor
+    func testRecoveryUsesTheAckTimeEvenWhenTheWatchdogWakesLate() async throws {
+        for offset in [-0.1, 0, 0.1] {
+            let fixture = RecoveryFixture()
+            let recovery = fixture.recovery
+            let acknowledgements = LocationAcknowledgements()
+            let id = acknowledgements.setSubscribed(true)
+            let generation = acknowledgements.generationForPacket()
+            acknowledgements.acknowledge(generation, at: fixture.clock.now)
+            fixture.status.isSubscribed = true
+            fixture.confirmation.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil),
+                                       now: fixture.clock.event.wall)
+            recovery.beginLoss()
+            let cutoff = try XCTUnwrap(recovery.loss?.deadline)
+            let point = LocationFixAssessment(range: .far, accessory: true, simulated: false,
+                horizontal: 5, vertical: 10, age: 0, distance: 1, tolerance: 80, increases: 0,
+                subscribed: true, hasAcknowledgement: false, frozen: false, fixed: true)
+            fixture.clock.now += 1
+            let event = fixture.clock.event
+            let pending = acknowledgements.status(for: id)
+            fixture.record(recovery.evaluate(point, measuredAt: event.wall, evidence: nil,
+                                              ackGeneration: pending.generation, at: event).update)
+            // The worker processes the ACK and the stop before the main actor wakes.
+            acknowledgements.acknowledge(generation, at: cutoff + offset)
+            acknowledgements.setSubscribed(false)
+            XCTAssertFalse(pending.ready)
+            XCTAssertFalse(acknowledgements.hasAcknowledgements(for: id))
+            fixture.clock.now = cutoff + 1
+            fixture.status.isSubscribed = false
+            recovery.observationInterrupted(softReconnect: true)
+            recovery.checkLossDeadline()
+            let expected: LocationLossRecovery.FailureReason = offset < 0 ? .noUsableFix : .awaitingAck
+            XCTAssertEqual(fixture.lastSettlement?.recovery.failureReason, expected)
+            XCTAssertEqual(fixture.outcomes, [.timeout])
+            XCTAssertFalse(fixture.confirmation.isConfirmed)
+            recovery.reset()
+            await fixture.clock.release()
+        }
+    }
+
+    @MainActor
+    func testRecoveryCountsEndWithTheirOwnerAndVerificationStartsWithNewEvidence() async throws {
+        let fixture = RecoveryFixture()
+        let recovery = fixture.recovery
+        fixture.status.isSubscribed = true
+        fixture.confirmation.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil),
+                                   now: fixture.clock.event.wall)
+        let point = LocationFixAssessment(range: .far, accessory: true, simulated: false,
+            horizontal: 5, vertical: 10, age: 0, distance: 1, tolerance: 80, increases: 0,
+            subscribed: true, hasAcknowledgement: true, frozen: false, fixed: true)
+        func accept() {
+            fixture.clock.now += 2
+            let event = fixture.clock.event
+            fixture.record(recovery.evaluate(point, measuredAt: event.wall, evidence: nil, at: event).update)
+        }
+        recovery.beginLoss()
+        accept()
+        XCTAssertTrue(recovery.noteManualRetry())
+        fixture.confirmation.reset(.interrupted(.softReconnect), now: fixture.clock.event.wall)
+        recovery.subscriptionResumed()
+        fixture.clock.now += 20
+        XCTAssertTrue(recovery.checkLossDeadline())
+        let timeout = try XCTUnwrap(fixture.lastSettlement)
+        XCTAssertEqual(timeout.accessoryCount, 1)
+        XCTAssertEqual(timeout.recovery.failureReason, .noUsableFix)
+        recovery.reset()
+        recovery.beginLoss()
+        recovery.allowReconnect()
+        XCTAssertEqual(fixture.lastSettlement?.accessoryCount, 0)
+        XCTAssertNil(fixture.lastSettlement?.recovery.failureReason)
+        recovery.beginLoss()
+        accept()
+        accept()
+        let success = try XCTUnwrap(fixture.lastSettlement)
+        XCTAssertEqual(success.accessoryCount, 2)
+        XCTAssertNil(success.fields(at: fixture.clock.now)["recovery_failure_reason"])
+        XCTAssertEqual(fixture.outcomes, [.timeout, .cancelled, .confirmed])
+        recovery.reset()
+        await fixture.clock.release()
+    }
+
+    @MainActor
+    func testRecoveryReasonUsesTheCurrentWindowAndExcludesUnattributedSamples() async throws {
+        let cases: [(Bool?, Bool, Double, Double, Bool, LocationLossRecovery.FailureReason)] = [
+            (nil, false, 5, 1, true, .unknownSource),
+            (true, true, 5, 1, true, .unknownSource),
+            (true, false, 5, 1, false, .awaitingAck),
+            (true, false, 110, 1, true, .lowAccuracy),
+            (true, false, 5, 500, true, .outsideTarget),
+            (true, false, 5, 1, true, .incompleteConfirmation)
+        ]
+        for (source, simulated, horizontal, distance, ack, expected) in cases {
+            let fixture = RecoveryFixture()
+            let recovery = fixture.recovery
+            fixture.status.isSubscribed = true
+            fixture.confirmation.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil),
+                                       now: fixture.clock.event.wall)
+            recovery.beginLoss()
+            let sample = LocationFixAssessment(range: .far, accessory: source, simulated: simulated,
+                horizontal: horizontal, vertical: 10, age: 0, distance: distance, tolerance: 80, increases: 0,
+                subscribed: true, hasAcknowledgement: ack, frozen: false, fixed: true)
+            fixture.clock.now += 1
+            let event = fixture.clock.event
+            fixture.record(recovery.evaluate(sample, measuredAt: event.wall, evidence: nil, at: event).update)
+            fixture.clock.now += 30
+            XCTAssertTrue(recovery.checkLossDeadline())
+            let result = try XCTUnwrap(fixture.lastSettlement)
+            XCTAssertEqual(result.recovery.failureReason, expected)
+            XCTAssertEqual(result.accessoryCount, source == true && !simulated ? 1 : 0)
+            XCTAssertEqual(result.nonAccessoryCount, 0)
+            recovery.reset()
+            await fixture.clock.release()
+        }
     }
 
     @MainActor
@@ -457,6 +655,7 @@ final class LocationLinkRecoveryTests: XCTestCase {
         fixture.confirm()
         await fixture.clock.release()
         XCTAssertEqual(fixture.outcomes, [.timeout])
+        XCTAssertEqual(fixture.lastSettlement?.recovery.failureReason, .subscriptionTimeout)
         XCTAssertEqual(fixture.steps, [.review(reason: "subscription_timeout")])
     }
 
@@ -528,6 +727,8 @@ final class LocationLinkRecoveryTests: XCTestCase {
         let first = recovery.evaluate(fix, measuredAt: fixture.clock.event.wall, evidence: nil, at: fixture.clock.event)
         XCTAssertTrue(first.decision.awaitingSecondFix)
         XCTAssertEqual(first.update.settlement?.outcome, .timeout)
+        XCTAssertEqual(first.update.settlement?.recovery.failureReason, .noUsableFix)
+        XCTAssertEqual(first.update.settlement?.accessoryCount, 0)
         XCTAssertEqual(first.update.step, .review(reason: "recovery_timeout"))
         XCTAssertFalse(recovery.isReconnecting)
         XCTAssertTrue(fixture.outcomes.isEmpty, "A sample returns its decision before effects are published")

@@ -197,6 +197,56 @@ final class LocationLossTests: XCTestCase {
         XCTAssertEqual(view(63).detail, .confirmed)
     }
 
+    func testFailedReviewHintFollowsTheCurrentLinkAndReadings() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        let filter = LocationConfirmationFilter(fixed: true)
+        let loss = LocationLossRecovery(startedAt: 0, deadline: 20, phase: .failed,
+                                        failureReason: .subscriptionTimeout)
+        func view(_ t: Double, subscribed: Bool = true, acknowledged: Bool = true) -> FixedLocationPresentation {
+            log.fixedPresentation(decision: filter.decision(at: time(t)), permissionBlocked: false,
+                                  reducedAccuracy: false, authenticated: true, subscribed: subscribed,
+                                  acknowledged: acknowledged, reconnecting: false, silenceLimit: 20,
+                                  refreshRequested: true, recovery: loss, now: t)
+        }
+        XCTAssertEqual(view(20, subscribed: false).recoveryHint, .subscriptionTimeout)
+        XCTAssertEqual(view(21, acknowledged: false).recoveryHint, .awaitingAck)
+        XCTAssertEqual(view(22).recoveryHint, .noUsableFix)
+        _ = log.observe(fix(distance: 1_000, accessory: false), state: .recovering,
+                        location: reading(23, device: true), now: 23)
+        XCTAssertEqual(view(23).recoveryHint, .nonAccessory)
+        XCTAssertEqual(view(23).recovery?.failureReason, .subscriptionTimeout)
+        _ = log.observe(fix(horizontal: 120), state: .recovering, location: reading(24), now: 24)
+        XCTAssertEqual(view(24).recoveryHint, .lowAccuracy)
+        XCTAssertEqual(view(45).recoveryHint, .noUsableFix)
+    }
+
+    func testFailedRecoveryWaitsForSustainedEvidenceBeforeShowingOffTarget() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        _ = log.observe(fix(), state: .confirmed, location: reading(1), now: 1)
+        let filter = LocationConfirmationFilter(fixed: true)
+        let loss = LocationLossRecovery(startedAt: 2, deadline: 22, phase: .failed,
+                                        failureReason: .outsideTarget)
+        func present(_ t: Double, distance: Double) -> FixedLocationPresentation {
+            _ = log.observe(fix(distance: distance, horizontal: 20), state: .recovering,
+                            location: reading(t, horizontal: 20), now: t)
+            return log.fixedPresentation(decision: filter.decision(at: time(t)), permissionBlocked: false,
+                                         reducedAccuracy: false, authenticated: true, subscribed: true,
+                                         reconnecting: false, silenceLimit: 20, refreshRequested: true,
+                                         recovery: loss, now: t)
+        }
+        for view in [present(23, distance: 90), present(24, distance: 1_000)] {
+            XCTAssertEqual(view.detail, .reviewingDeviation)
+            XCTAssertNil(view.recoveryHint)
+            XCTAssertNil(view.recovery)
+            XCTAssertEqual(view.action, .manualRefresh)
+        }
+        let sustained = present(26, distance: 1_000)
+        XCTAssertEqual(sustained.detail, .sustainedDeviation)
+        XCTAssertEqual(sustained.recoveryHint, .outsideTarget)
+    }
+
     func testFreshUnsubscribedMatchTakesPriorityOverRecoveryFailureUntilItExpires() {
         var log = LocationSessionDiagnostics()
         var filter = LocationConfirmationFilter(fixed: true)
@@ -291,6 +341,173 @@ final class LocationLossTests: XCTestCase {
         XCTAssertNil(seconds("since_services_restored_s", at: 22))
     }
 
+    func testFixedHeartbeatKeepsMeasurementAndProgressWithoutRepeatingTheSessionSummary() throws {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        var filter = LocationConfirmationFilter(fixed: true)
+        let activity = LocationActivityDiagnostics()
+        let point = fix()
+        func observe(_ now: Double) -> [String: Any]? {
+            filter.evaluate(point, at: time(now))
+            let delivery = LocationDelivery(receivedAt: now, batchCount: 1, activity: activity.recordCallback(at: now),
+                                            networkAtReceipt: .wifi, networkAtProcessing: .wifi)
+            return log.observe(point, state: filter.state, silenceLimit: filter.silenceLimit, location: reading(now),
+                               delivery: delivery, now: now, decision: filter.decision(at: time(now)))
+        }
+        let first = try XCTUnwrap(observe(1))
+        XCTAssertNotNil(first["candidate_remaining_s"])
+        XCTAssertEqual(first["required_fixes"] as? Int, 2)
+        for second in [16.0, 31, 46] { _ = observe(second) }
+        let heartbeat = try XCTUnwrap(observe(61))
+        XCTAssertEqual(heartbeat["reason"] as? String, "matched")
+        XCTAssertEqual(heartbeat["is_accessory"] as? Bool, true)
+        XCTAssertEqual(heartbeat["accuracy_m"] as? Double, 12)
+        XCTAssertEqual(heartbeat["callback_gap_s"] as? Double, 15)
+        XCTAssertEqual(heartbeat["state"] as? String, "confirmed")
+        XCTAssertNil(heartbeat["required_fixes"])
+        XCTAssertNil(heartbeat["valid_sample_count"])
+        XCTAssertNil(heartbeat["has_lock"])
+        XCTAssertNil(heartbeat["confirmed"])
+        XCTAssertEqual(heartbeat["has_ack"] as? Bool, true)
+        XCTAssertEqual(heartbeat["is_background"] as? Bool, false)
+        XCTAssertNil(heartbeat["network_at_processing"])
+        XCTAssertNil(heartbeat["last_fix_distance_m"])
+        XCTAssertNil(heartbeat["pairing_window_s"])
+        XCTAssertNil(heartbeat["accepted_gap_s"])
+        XCTAssertNil(heartbeat["is_frozen"])
+        XCTAssertNil(heartbeat["last_match_s"])
+        XCTAssertEqual(heartbeat["callback_count"] as? Int, 5)
+    }
+
+    func testSourceSpanUsesThePreviousReceiptDeadlineWhenCadenceSlows() throws {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        for t in [1.0, 2] {
+            _ = log.observe(fix(), state: .confirmed, silenceLimit: 20, now: t)
+        }
+        XCTAssertNil(log.sessionSummary(at: 22, listenerStartedAt: nil)["source_span_s"])
+        let next = try XCTUnwrap(log.observe(fix(), state: .confirmed, silenceLimit: 31.35, now: 23))
+        XCTAssertEqual(next["callback_gap_s"] as? Double, 21)
+        XCTAssertEqual(log.sessionSummary(at: 23, listenerStartedAt: nil)["source_span_s"] as? Double, 0)
+        _ = log.observe(fix(), state: .confirmed, silenceLimit: 20, now: 45)
+        XCTAssertEqual(log.sessionSummary(at: 45, listenerStartedAt: nil)["source_span_s"] as? Double, 22)
+    }
+
+    func testVerticalRiskTransitionsExportGrowthEvenWithoutANudge() throws {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        var trend = LocationVerticalTrend()
+        var filter = LocationConfirmationFilter(fixed: true)
+        func sample(_ t: Double, horizontal: Double, vertical: Double) -> [String: Any]? {
+            observe(&trend, t, h: horizontal, v: vertical)
+            let point = fix(horizontal: horizontal, vertical: vertical, frozen: trend.frozen)
+            filter.evaluate(point, at: time(t))
+            return log.observe(point, state: filter.state, silenceLimit: filter.silenceLimit,
+                               location: reading(t, horizontal: horizontal, vertical: vertical),
+                               trend: trend, now: t, decision: filter.decision(at: time(t)))
+        }
+        for index in 0..<6 {
+            _ = sample(Double(index) * 15, horizontal: 5, vertical: 10 + Double(index) * 2)
+        }
+        let risk = try XCTUnwrap(sample(90, horizontal: 12, vertical: 22))
+        XCTAssertFalse(trend.degrading)
+        let data = try JSONSerialization.data(withJSONObject: risk)
+        let row = try export("location_sample", String(decoding: data, as: UTF8.self))
+        XCTAssertNil(row["redacted"])
+        XCTAssertEqual(row["vertical_risk"] as? Bool, true)
+        XCTAssertEqual(row["horizontal_growth_m"] as? Double, 7)
+        XCTAssertEqual(row["vertical_growth_m"] as? Double, 12)
+        let clear = try XCTUnwrap(sample(105, horizontal: 6, vertical: 10))
+        XCTAssertEqual(clear["vertical_risk"] as? Bool, false)
+        XCTAssertEqual(clear["vertical_growth_m"] as? Double, 0)
+        XCTAssertNil(sample(120, horizontal: 6, vertical: 10))
+    }
+
+    func testSnapbackTransitionRetainsReferenceEvidenceAfterSilence() throws {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true, reference: reading(0, device: true), at: time(0))
+        let filter = LocationConfirmationFilter(fixed: true)
+        _ = log.observe(fix(), state: .confirmed, location: reading(1), now: 1)
+        let device = fix(distance: 10_000, accessory: false)
+        _ = log.observe(device, state: .recovering, silenceLimit: 20,
+                        location: reading(51, device: true), now: 51)
+        let loss = LocationLossRecovery(startedAt: 53, deadline: 73)
+        let fields = try XCTUnwrap(log.observe(device, state: .recovering, silenceLimit: 20,
+            location: reading(53, device: true), now: 53, decision: filter.decision(at: time(53)), recovery: loss))
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        let row = try export("location_sample", String(decoding: data, as: UTF8.self))
+        XCTAssertNil(row["redacted"])
+        XCTAssertEqual(row["notice"] as? String, "near_baseline")
+        XCTAssertEqual(row["reference_status"] as? String, "valid")
+        XCTAssertEqual(row["baseline_relation"] as? String, "near")
+        XCTAssertEqual(row["callback_status"] as? String, "recent")
+        XCTAssertEqual(row["outside_streak"] as? Int, 2)
+        XCTAssertEqual(row["since_loss_s"] as? Double, 0)
+        XCTAssertNil(row["last_fix_distance_m"])
+    }
+
+    func testSourceContinuityAndBestAccuracyOutliveTargetAndUseUnsampledReceipts() throws {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        _ = log.observe(fix(horizontal: 5, vertical: 9.5), state: .confirmed, silenceLimit: 20, now: 1)
+        XCTAssertNil(log.observe(fix(horizontal: 3.55, vertical: 10.27), state: .confirmed,
+                                 silenceLimit: 20, now: 12))
+        log.targetChanged(now: 15)
+        _ = log.observe(fix(horizontal: 14.69, vertical: 54.72), state: .pending, silenceLimit: 20, now: 25)
+        let delivery = LocationDelivery(receivedAt: 40, batchCount: 1)
+        _ = log.observe(fix(horizontal: 18.98, vertical: 92.59), state: .confirmed, silenceLimit: 20,
+                        delivery: delivery, now: 40.1)
+        let before = log.sessionSummary(at: 40.1, listenerStartedAt: 0.5)
+        XCTAssertEqual(before["source_span_s"] as? Double, 39)
+        XCTAssertEqual(before["since_target_changed_s"] as? Double, 25.1)
+        XCTAssertEqual(before["since_listener_started_s"] as? Double, 39.6)
+        let change = try XCTUnwrap(log.observe(fix(distance: 10_957_000, accessory: false, horizontal: 1, vertical: 1),
+                                              state: .degraded, silenceLimit: 20, now: 55.45))
+        XCTAssertEqual(change["previous_source_span_s"] as? Double, 39)
+        XCTAssertEqual(change["source_change_gap_s"] as? Double, 15.45)
+        let after = log.sessionSummary(at: 55.45, listenerStartedAt: nil)
+        XCTAssertEqual(after["source_span_s"] as? Double, 0)
+        XCTAssertNil(after["since_listener_started_s"])
+        XCTAssertEqual(after["session_best_horizontal_accuracy_m"] as? Double, 3.55)
+        XCTAssertEqual(after["session_best_vertical_accuracy_m"] as? Double, 9.5)
+        log.resetWindow(now: 56)
+        _ = log.observe(fix(accessory: false), state: .recovering, silenceLimit: 20, now: 62)
+        XCTAssertEqual(log.sessionSummary(at: 62, listenerStartedAt: nil)["source_span_s"] as? Double, 6.55)
+        log.resetWindow(discardReference: true, now: 63)
+        let reset = log.sessionSummary(at: 63, listenerStartedAt: nil)
+        XCTAssertNil(reset["source_span_s"])
+        XCTAssertEqual(reset["session_best_horizontal_accuracy_m"] as? Double, 3.55)
+        log.start(UUID(), now: 64, fixed: true)
+        XCTAssertTrue(log.sessionSummary(at: 64, listenerStartedAt: nil).isEmpty)
+    }
+
+    func testSourceStatisticsRejectGapsInvalidMeasurementsAndUnknownOrSimulatedReadings() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        func record(_ point: LocationFixAssessment, at now: TimeInterval) {
+            _ = log.observe(point, state: .pending, silenceLimit: 20, now: now)
+        }
+        record(fix(horizontal: -1, vertical: 0), at: 1)
+        record(fix(horizontal: .nan, vertical: .infinity), at: 2)
+        let initial = log.sessionSummary(at: 2, listenerStartedAt: 3)
+        XCTAssertEqual(Set(initial.keys), ["source_span_s", "since_first_accessory_fix_s"])
+        XCTAssertEqual(initial["since_first_accessory_fix_s"] as? Double, 1)
+        for simulated in [true, false] {
+            record(LocationFixAssessment(range: .far, accessory: simulated ? true : nil, simulated: simulated,
+                                         horizontal: 1, vertical: 1, age: 0, distance: 1, tolerance: 80, increases: 0,
+                                         subscribed: true, hasAcknowledgement: true, frozen: false, fixed: true), at: 3)
+            let summary = log.sessionSummary(at: 3, listenerStartedAt: nil)
+            XCTAssertEqual(Set(summary.keys), ["since_first_accessory_fix_s"])
+            XCTAssertEqual(summary["since_first_accessory_fix_s"] as? Double, 2)
+        }
+        record(fix(), at: 4)
+        record(fix(), at: 24)
+        XCTAssertEqual(log.sessionSummary(at: 24, listenerStartedAt: nil)["source_span_s"] as? Double, 0)
+        log.start(UUID(), now: 25, fixed: false)
+        record(fix(), at: 26)
+        XCTAssertTrue(log.sessionSummary(at: 26, listenerStartedAt: 25).isEmpty)
+    }
+
     func testReconnectKeepsAnEstablishedDepartureUntilTheTargetReturns() {
         var evidence = LocationEvidence()
         let device = fix(distance: 10_957_000, accessory: false)
@@ -379,7 +596,9 @@ final class LocationLossTests: XCTestCase {
         }
         alert.resolve()
         XCTAssertEqual(notifier.clears, 0, "Nothing was shown")
+        XCTAssertTrue(alert.shouldReportLoss(inForeground: false, at: now))
         lose()
+        XCTAssertFalse(alert.shouldReportLoss(inForeground: false, at: now))
         lose()
         await alert.deliveryTask?.value
         XCTAssertEqual(outcomes, [.scheduled])
@@ -388,9 +607,12 @@ final class LocationLossTests: XCTestCase {
 
         now = 10
         lose()
+        XCTAssertFalse(alert.shouldReportLoss(inForeground: false, at: now))
+        XCTAssertTrue(alert.shouldReportLoss(inForeground: true, at: now))
         lose()
         XCTAssertEqual(outcomes, [.scheduled, .cooldown])
         now = LocationLossAlert.cooldown
+        XCTAssertTrue(alert.shouldReportLoss(inForeground: false, at: now))
         lose()
         await alert.deliveryTask?.value
         alert.resolve()
@@ -500,10 +722,14 @@ final class LocationLossTests: XCTestCase {
         XCTAssertEqual(outcomes, [.cooldown])
     }
 
-    func testNotificationTextExistsInEveryLanguage() {
+    func testNotificationAndRecoveryTextExistsInEveryLanguage() {
         for language in AppLanguage.allCases where language != .system {
-            XCTAssertNotEqual(L10n.resources(for: language).tr("notification.location_lost.body"),
-                              "notification.location_lost.body")
+            let strings = L10n.resources(for: language)
+            let keys = ["notification.location_lost.body", "settings.drift_nudges.title", "settings.drift_nudges.hint"]
+                + LocationLossRecovery.FailureReason.allCases.map { "map.fixed.recovery.\($0.rawValue)" }
+            for key in keys {
+                XCTAssertNotEqual(strings.tr(key), key)
+            }
         }
     }
 
@@ -543,6 +769,58 @@ final class LocationLossTests: XCTestCase {
         XCTAssertEqual(try export("iap2_link_reset_sent", #"{"reason":"lock_recovery"}"#)["reason"] as? String, "lock_recovery")
         for name in ["auto_lock_reconnect", "location_loss_notified"] {
             XCTAssertEqual(try export(name, "{}")["event"] as? String, name)
+        }
+    }
+
+    func testQualityTransitionKeepsReceiptTimingWhenSampleIsSuppressed() throws {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        let activity = LocationActivityDiagnostics()
+        activity.beginBackground(at: 0)
+        _ = log.observe(fix(), state: .confirmed, location: reading(1), now: 1)
+        _ = log.captureHistory(now: 1)
+        activity.recordSent(.init(hdop: 0.7, satellites: 9, offsetMeters: 1.6))
+        activity.record(.send, at: 1.1)
+        activity.record(.ack, at: 1.15, acknowledged: 3)
+        let receipt = activity.recordCallback(at: 1.2)
+        let delivery = LocationDelivery(receivedAt: 1.2, batchCount: 1, activity: receipt)
+        activity.recordSent(.init(hdop: 0.4, satellites: 12, offsetMeters: 0))
+        activity.record(.ack, at: 1.3, acknowledged: 4)
+        XCTAssertNil(log.observe(fix(horizontal: 150), state: .degraded, location: reading(1.2, horizontal: 150),
+                                 delivery: delivery, now: 1.4))
+        let data = try JSONSerialization.data(withJSONObject: receipt.communicationFields)
+        for name in ["accessory_location_confirmed", "location_quality_degraded",
+                     "location_quality_recovered", "accessory_lock_lost", "location_update_silent"] {
+            let row = try export(name, String(decoding: data, as: UTF8.self))
+            XCTAssertNil(row["redacted"])
+            XCTAssertEqual(row["ack_count"] as? Int, 3)
+            XCTAssertEqual(row["last_ack_s"] as? Double, 0.05)
+            XCTAssertEqual(row["last_send_s"] as? Double, 0.1)
+            XCTAssertEqual(row["sent_sats"] as? Int, 9)
+            XCTAssertEqual(row["sent_offset_m"] as? Double, 1.6)
+            XCTAssertNil(row["background_duration_s"])
+        }
+    }
+
+    func testDelayedRefreshKeepsRejectionEvidenceAfterSettlement() throws {
+        for reason in [LocationObservationWindow.Rejection.stale, .future] {
+            var log = LocationSessionDiagnostics()
+            log.start(UUID(), now: 0, fixed: true)
+            _ = log.observe(fix(horizontal: 120), state: .recovering, location: reading(21), now: 21)
+            let sameDecision = LocationDiagnosticDetail.event("location_observation_advisory",
+                                                              fixed: true, hasRecoveryResult: true)
+            XCTAssertNil(log.context(now: 24, detail: sameDecision)["last_accepted_s"])
+            log.recordIgnoredSample(reason, now: 41.1)
+            let delayed = LocationDiagnosticDetail.event("refresh_required", fixed: true, hasRecoveryResult: false)
+            var fields = log.context(now: 41.1, detail: delayed)
+            fields.merge(log.evidenceFields(silenceLimit: 20, now: 41.1, detail: delayed)) { _, new in new }
+            let data = try JSONSerialization.data(withJSONObject: fields)
+            let row = try export("refresh_required", String(decoding: data, as: UTF8.self))
+            XCTAssertNil(row["redacted"])
+            XCTAssertEqual(row[reason.rawValue] as? Int, 1)
+            XCTAssertEqual(row["last_accepted_s"] as? Double, 20.1)
+            XCTAssertEqual(row["last_callback_s"] as? Double, 0)
+            XCTAssertEqual(row["callback_status"] as? String, "unusable")
         }
     }
 }

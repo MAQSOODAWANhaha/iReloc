@@ -68,7 +68,14 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     private var subscriptionGeneration: UInt64 = 0
     private var isActive = false
     private var locationSubscriptionActive = false
-    private var isLocationUpdating = false
+    private(set) var listenerStartedAt: TimeInterval?
+    private var isLocationUpdating = false {
+        didSet {
+            if oldValue != isLocationUpdating {
+                listenerStartedAt = isLocationUpdating ? LocationDiagnosticClock.now : nil
+            }
+        }
+    }
     private var keepTransientTaskActive = false
     private var observersInstalled = false
     private var hasRequestedAlwaysUpgrade = false
@@ -184,8 +191,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         emitStatus("keepalive_location_activated", forcedRestart: safeForceRestart)
     }
 
-    /// Gently nudges `locationd` to re-evaluate the external MFi GPS provider without stopping
-    /// updates or invalidating `CLBackgroundActivitySession` (prevents spurious `0xFFFC` drops).
+    /// Reapplies the accuracy request while the existing listener remains active.
     public func nudgeLocationSubscription() {
         nudgeLocationSubscription(onApplied: nil)
     }

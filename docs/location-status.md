@@ -143,9 +143,9 @@ flowchart TD
     Check -->|"达到严格确认条件"| OK["记录恢复成功，结束本轮"]
     Check -->|"手动重试，或等待到期仍偏离"| Gate{"本轮还有重连机会且满足条件？"}
     Gate -->|"是"| Link["使用唯一一次重连机会"]
-    Gate -->|"否，复核已到期"| Fail["记录本轮超时，核对最新读数"]
+    Gate -->|"否，复核已到期"| Cause["按截止前的订阅、回执和读数确定原因"]
     Link -->|"截止前收到首份有效订阅快照"| Verify["核对新订阅的 ACK 和新窗口的位置读数"]
-    Link -->|"通信恢复超时"| Fail
+    Link -->|"通信恢复超时"| Cause
     Verify -->|"严格重新确认"| OK
     Verify -->|"仍有远点"| Far["保持偏离提示，等待本轮复核结束"]
     Far -->|"收到合格候选"| Pair["等到当前候选或稳定期的截止时间"]
@@ -153,10 +153,11 @@ flowchart TD
     Verify -->|"到期时已有合格候选"| Pair
     Pair -->|"严格重新确认"| OK
     Pair -->|"宽限结束，仍偏离且尚未重连"| Gate
-    Pair -->|"宽限结束，重连后仍未确认"| Fail
-    Check -->|"到期，偏离证据已过期且未确认"| Fail
-    Verify -->|"到期仍无合格证据"| Fail
-    Far -->|"到期仍偏离"| Fail
+    Pair -->|"宽限结束，重连后仍未确认"| Cause
+    Check -->|"到期，偏离证据已过期且未确认"| Cause
+    Verify -->|"到期仍无合格证据"| Cause
+    Cause --> Fail["一次性记录本轮超时，地图按当前证据更新提示"]
+    Far -->|"到期仍偏离"| Cause
     Fail -->|"后续新读数满足确认条件"| Confirm["恢复正常展示，开始新的确认周期"]
     Fail -->|"订阅中断但仍有近期外设匹配点"| Observe["定位待复核，保留手动刷新入口"]
     Fail -->|"近期读数仅精度不足，建议继续观察"| Observe
@@ -166,7 +167,7 @@ flowchart TD
 
 - **重试与计时**。手动重试和自动重连共用一次机会。自动重连遵守 90 秒冷却。首次偏离复核、等待重连恢复订阅、恢复订阅后核对位置各有一个窗口，回调间隔约 15 秒时每个窗口约为 23.25 秒。应用收到首份有效订阅快照时，按该快照的更新间隔启动位置验证。后续订阅通知、连续点击和短暂断链都沿用当前阶段的截止时间。只有截止前已接纳且仍有效的候选或稳定期能获得一次宽限，更换候选不能再次延期。后台恢复时先核对期限，跳过已过期的干预。
 - **判断结果**。发起重连后，须等新订阅的 ACK 和新观察窗口内的读数通过严格确认。新链路上的首个新鲜非外设远点可延续 60 秒内已成立的偏离。地图显示最近的实测距离，疑似回弹时还会提示接近启动前位置。每轮恢复只结算一次，超时后重新确认只记录正常确认事件。
-- **超时后的提示**。订阅中断时若仍有近期外设匹配点，地图显示「定位待复核」，等待重新认证期间也可手动刷新。近期读数精度不足且日志建议观察时，地图显示精度原因和普通手动刷新入口。证据过期仍未确认或需要检查服务时，再突出显示刷新提示。
+- **超时后的提示**。地图按当前订阅、回执和最近的有效测量更新。订阅恢复后若回执不足，提示等待回执。回执齐备但缺少之后的有效定位时，提示等待新读数。新候选优先显示配对或稳定进度。单点未匹配且偏离证据不足时，显示正在复核并保留手动刷新入口。订阅中断时若仍有近期外设匹配点，显示「定位待复核」，等待重新认证期间也可手动刷新。近期读数精度不足且日志建议观察时，显示精度原因和普通手动刷新入口。证据过期仍未确认或需要检查服务时，再突出显示刷新提示。
 - **画中画引导**。打开引导会暂停自动重连和提示，保留已开始的复核计时和单次候选宽限。宽限内确认成功时，本轮记录恢复成功。引导启动失败或直接关闭时，沿用原来的截止时间和已使用的重试次数。引导期间首次出现持续偏离，退出时若证据仍有效，会启动复核。切换目标、停止会话、权限或时钟重置时结束旧轮次。停止后的本机位置验证使用独立的恢复流程。
 - **通知**。首次在前台确认时申请通知权限。持续偏离成立时若仍在后台，检查当前权限并尝试提交本地通知。前台已看到的偏离由界面提示。两次成功提交至少间隔 5 分钟。`location_loss_notified` 的 `notification_outcome` 区分 `foreground`、`permission_denied`、`cooldown`、`scheduled` 和 `failed`。其中 `scheduled` 只代表系统接受了请求。切回前台时会清理通知，系统已接受的请求仍计入冷却时间。
 
@@ -174,18 +175,34 @@ flowchart TD
 
 | 观察点 | 日志字段与判定 |
 | --- | --- |
-| 对齐时间 | `since_services_restored_s`、`since_subscription_s`、`since_first_accessory_fix_s`、`since_confirmation_s` 分别从服务恢复、当前订阅、首次外设读数和确认开始计算。缺少起点时省略。 |
+| 对齐时间 | `since_services_restored_s` 从应用观察到授权或精确位置恢复时算起，`since_subscription_s` 从当前订阅开始算起。`since_listener_started_s` 从本次实际启动监听算起，重复启动请求沿用原起点。`since_target_changed_s` 从最近一次换目标算起。`since_first_accessory_fix_s` 和 `since_confirmation_s` 属于当前目标。缺少起点时省略。 |
+| 来源观测跨度 | `source_span_s` 统计同一已知来源首末两条新鲜批末读数的接收时间跨度。每条读数确定下一次接收的截止时间。到达该期限、来源未知、模拟、授权或时钟中断时重新计时。换目标或软重连时可以延续观测。来源切换行用 `previous_fix_source`、`previous_source_span_s` 和 `source_change_gap_s` 记录原来源、前一段跨度和相邻读数间隔。上一窗口的距离与精度只归属原窗口。 |
 | 本次偏离 | `since_loss_s` 跨软重连累计。`recovery_trigger`、`recovery_attempt`、`recovery_elapsed_s`、`recovery_remaining_s` 表示触发方式、次数、从重连开始的耗时和当前阶段剩余时间。`location_recovery_result` 的 `recovery_outcome` 为 `confirmed`、`timeout` 或 `cancelled`。重试被拦截时，`recovery_in_progress` 表示正在复核，`recovery_exhausted` 表示本轮已结束。 |
-| 误差趋势 | `best_horizontal_accuracy_m`、`horizontal_growth_m`、`vertical_growth_m` 记录本轮精度变化。`drift_nudge_count` 表示本轮轻推次数。 |
+| 恢复期间的读数 | `location_recovery_result` 记录 `recovery_accessory_fix_count` 和 `recovery_non_accessory_fix_count`。从持续偏离成立后的下一条读数开始，按主线程接纳时间统计本轮截止前的新鲜、来源明确且未标记为模拟的批末点，包含等待 ACK 的读数和成功确认点，跨软重连累计。精度、距离和回执仍须分别核对。`valid_sample_count` 只表示当前确认进度。 |
+| 误差趋势 | `best_horizontal_accuracy_m`、`horizontal_growth_m`、`vertical_growth_m` 记录本轮精度变化。`drift_nudge_count` 表示本轮轻推次数。`session_best_horizontal_accuracy_m` 和 `session_best_vertical_accuracy_m` 分别记录本会话新鲜外设读数的最佳有效水平、垂直精度，跨目标保留，仅供诊断。 |
 | 轻推结果 | `location_drift_nudge` 与 `location_drift_result` 使用同一轮确认内的 `attempt` 编号。60 秒内，取监听调整完成后测得的前两个有效外设点。两个点相对起点均有一项误差下降超过 10% 且另一项没有反向变化超过 10%，记为 `improved`，反向为 `worsened`。变化小或相互矛盾为 `unchanged`。来源切换记为 `source_changed`，在样本收齐前超时、失锁或窗口中断记为 `insufficient_samples`。结果见 `drift_nudge_outcome`。 |
+
+超时结算时，`recovery_failure_reason` 记录截止前的证据。先核对候选宽限，截止时刻及之后的断订阅、恢复和读数无法改写已到期的原因。订阅未恢复记为 `subscription_timeout`。位置验证阶段从新订阅重新取证。最后一次评估缺少回执时，核对该读数所属订阅、目标和授权代次的第二次有效 ACK 到达时间。截止前仍未满足回执条件时记为 `awaiting_ack`。没有可用读数，或回执已补齐但缺少后续合格读数时记为 `no_usable_fix`。其余按最后一次评估记录 `unknown_source`、`non_accessory`、`low_accuracy`、`outside_target` 或 `incomplete_confirmation`。其中 `outside_target` 表示该读数超出匹配范围，持续偏离需核对 `position_status`。`incomplete_confirmation` 表示已有匹配读数，仍待配对或稳定。每轮只保存一次结果。`has_ack` 和 `is_subscribed` 描述记录事件时的链路。
 
 `improved` 只描述系统报告的误差估计下降。即使两个外设点都更精确，也可能已经远离目标。判断轻推后是否仍在目标附近，请同时核对 `position_status`、`distance_m`、`confirmed` 和 `has_lock`。
 
 ### 真机对照
 
-同一设备和目标下，分别测试 Wi-Fi 全程前台、Wi-Fi 确认后持续后台、蜂窝网络全程前台。另在相同条件下对比启用和关闭精度轻推的效果。Debug 构建可用启动参数 `-iRelocDisableDriftNudges` 关闭轻推，通过 `session_started.drift_nudges_enabled` 核对。建议每组重复 3 次，每次至少 25 分钟。偏离后预留至少 90 秒观察自动恢复，再进行手动操作。
+同一设备、系统版本和测试地点下，固定目标、精度授权、微漂移与网络条件，每次只改一个因素。每组建议重复 3 次，确认后每次至少观察 25 分钟。偏离后预留至少 90 秒观察自动恢复，再进行手动操作。未能首次确认的场次单独记录。
 
-比较订阅恢复后最后一个匹配点和首个偏离点的时间区间。约 15 分钟的现象仅用于对照分析。后台测试另需在设备上核实通知是否可见。回到前台后检查偏离证据、恢复结果与界面是否一致。
+| 场景 | 与基准的差异 | 核对内容 |
+| --- | --- | --- |
+| A | Wi-Fi、全程前台、同一目标 | 首次确认、最后匹配、首个非外设远点、恢复结算 |
+| B | 确认后持续后台 | 前后台统计、通知可见性、返回时实测 |
+| C | 蜂窝网络全程前台 | 网络路径和来源变化的先后顺序 |
+| D | 中途更新一次目标 | 目标复核从头开始，会话精度历史延续 |
+| E | 定位授权已稳定开启后再启动会话 | 记录授权恢复与订阅建立实际间隔。早于会话的授权变化需单独记时 |
+| F | 使用实体外接 GPS 和独立的系统定位观察应用 | 核对同一设备、相同时长下的来源及精度，单独标注观察应用与配件 |
+| G | 分别开启和关闭「设置」中的固定定位精度轻推 | 会话开始前切换，用 `session_started.drift_nudges_enabled` 核对。比较首次偏离时间、轻推后读数和恢复结果 |
+
+从授权恢复、监听启动和订阅建立分别计算最后匹配至首次偏离的区间。约 15 分钟仅作为观测点。Debug 构建也可用启动参数 `-iRelocDisableDriftNudges` 关闭轻推。记录自动重连后首次外设读数与重新确认的时刻，区分仅恢复订阅、自动恢复定位、超时后自然恢复和手动刷新后恢复。
+
+若可稳定复现，在真机上按 [Apple Profiles and Logs](https://developer.apple.com/feedback-assistant/profiles-and-logs/) 当前的 Location Services、iAP 和 Sysdiagnose 说明采集系统诊断。记下系统版本、复现时刻及其时区，用对应的 UTC 时间对齐应用日志。系统诊断只在设备或受控环境内分析，应用导出仅包含白名单内的脱敏数据。
 
 ## 怎样从日志还原一次变化
 
@@ -193,11 +210,17 @@ flowchart TD
 
 用 `session_id`、`target_revision` 定位同一会话和目标，再用 `window_revision` 区分观察窗口。检查第一条记录的 `dropped_events` 可判断是否有旧记录被移除。`location_sample` 会抽样记录，`backfilled=true` 表示补录先前的样本。日志行数不能代替 `callback_count` 或 `sample_count`。
 
+固定定位的稳定心跳保留事件标识、测量值、来源、通信和状态。`state=confirmed` 时可按上表还原省略的 `confirmed` 和 `has_lock`。稳定心跳可省略正常的 1/1 确认进度、`is_fresh=true`、`is_simulated=false` 和重复的回调节奏。未知来源或模拟标志保留为 `null`。单点批次、零排队延迟、与接收时相同的处理网络和与回调间隔相同的接纳间隔也可省略。
+
+来源切换、偏离、疑似回弹、垂直风险变化和回前台首点按变化记录相应证据。垂直风险出现或解除时，样本会附上可用的水平和垂直精度增长量。确认、质量变化和失锁事件优先采用本次回调接收时的发送参数与通信时序，即使对应样本被抽样省略也可单独核对。疑似回弹可直接核对 `reference_status`、`baseline_relation`、`outside_streak` 和 `callback_status`。时间基准和会话精度摘要见来源切换、确认变化、恢复结算和会话结束。恢复结算始终记录 `is_guide_active`，方便判断是否正在使用画中画引导。
+
+用 `session_id`、`target_revision`、`window_revision`、`callback_count` 和 `elapsed_s` 关联同一次决定。测量行使用 `distance_m` 和 `accuracy_m`，缺少当次测量的事件可用 `last_fix_*` 回看上次读数。与恢复结算同时产生的刷新建议共用结算证据，后续独立触发的提示保留回调鲜度与拒收统计。通知结果只附带相关状态与动作信息。前后台统计以 `app_foreground` 为准。旧版日志仍可按原字段解读。
+
 | 现象 | 应查的证据 |
 | --- | --- |
 | 应用没有新位置 | `callback_timeout` 表示回调不及时，`fix_timeout` 表示有回调但没有新的可用点。`last_callback_s`、`last_accepted_s`、`last_match_s` 分别记录距上次回调、接纳样本、单点达标的秒数。拒收原因见 `ignored_*`。长静默可记录 `location_update_silent`。 |
 | 订阅停止，实测仍距目标 0.04 米 | 若 `is_subscribed=false`、`is_accessory=true`，先看读数年龄和水平精度。符合观察条件时显示待复核。`accessory_lock_lost` 只说明确认被撤销。 |
-| ACK 在增加，系统位置已远离目标 | 核对 `is_accessory`、`is_simulated`、`distance_m`、`accuracy_m` 和 `outside_streak`。来源标志缺失时，该信息未知。 |
+| ACK 在增加，系统位置已远离目标 | 核对 `is_accessory`、`is_simulated`、`distance_m`、`accuracy_m` 和 `outside_streak`。当 `is_accessory` 缺失或为 `null` 时，来源未知。 |
 | 锁屏后或切网时异常 | 在 `app_foreground` 中查看 `background_duration_s`，比较 `background_max_send_gap_s`、`background_max_ack_gap_s` 和 `background_max_callback_gap_s`。若只有回调间隔变长，就不能据此认定应用已被挂起。`network` 和 `network_at_processing` 分别描述接收及处理读数时的网络路径。 |
 | 误差上升或丢失前后实际发送了什么 | `sent_hdop`、`sent_sats` 是最近一次发送的精度参数，`sent_offset_m` 是发送坐标与目标的偏移。`session_started` 的 `micro_jitter` 表示启动时是否开启微漂移。开启时偏移会变化，关闭时应为 0。 |
 | 距离为什么是整数 | 导出时，100 米以上的距离取整到 100 米，1 公里以上取整到 1 公里，避免由精确距离反推本机位置。100 米以内保留原值。 |

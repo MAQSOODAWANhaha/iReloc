@@ -45,6 +45,8 @@
 "settings.duration.hours" = "%d ساعة";
 "settings.gcj02" = "إزاحة GCJ-02 للصين البرية";
 "settings.micro_jitter" = "الاهتزاز الدقيق (±0.6 متر انجراف GPS)";
+"settings.drift_nudges.title" = "إعادة طلب دقة الموقع الثابت";
+"settings.drift_nudges.hint" = "يُطلب مستوى دقة الملاحة مجددًا إذا استمر تراجع الدقة مع بقاء الموقع مطابقًا. يسري من الجلسة التالية.";
 "settings.dynamic_island.title" = "مؤشر الجزيرة الديناميكية";
 "settings.dynamic_island.on_hint" = "يعرض شريط الموقع الأزرق في الجزيرة الديناميكية / شريط الحالة";
 "settings.dynamic_island.off_ready" = "طُلب الإخفاء. يحدد iOS ما يظهر";
@@ -632,4 +634,12 @@
 "map.fixed.recovery.reviewing" = "جارٍ التحقق من الموقع مجددًا. يتبقى نحو %d ثانية.";
 "map.fixed.recovery.verifying" = "عاد الاتصال. جارٍ التحقق من القراءات الجديدة. يتبقى نحو %d ثانية.";
 "map.fixed.recovery.failed" = "تعذّر تأكيد الموقع المستهدف مجددًا. تحقّق من خدمات الموقع.";
+"map.fixed.recovery.subscription_timeout" = "بانتظار استئناف اشتراك الموقع.";
+"map.fixed.recovery.awaiting_ack" = "بانتظار تأكيد استلام رسائل الموقع.";
+"map.fixed.recovery.no_usable_fix" = "بانتظار قراءة موقع جديدة صالحة.";
+"map.fixed.recovery.unknown_source" = "يتعذّر حاليًا تحديد مصدر الموقع.";
+"map.fixed.recovery.non_accessory" = "وردت أحدث قراءة من مصدر آخر غير الملحق.";
+"map.fixed.recovery.low_accuracy" = "الدقة الأفقية الحالية غير كافية.";
+"map.fixed.recovery.outside_target" = "ما زال موقع الملحق بعيدًا عن الهدف.";
+"map.fixed.recovery.incomplete_confirmation" = "وصلت قراءة مطابقة ولا يزال الموقع المستهدف قيد التحقق.";
 "notification.location_lost.body" = "آخر قراءة للموقع بعيدة عن الهدف. افتح iReloc للتحقق من حالة الاستعادة.";

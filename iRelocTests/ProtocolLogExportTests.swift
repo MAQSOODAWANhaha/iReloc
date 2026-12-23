@@ -362,7 +362,7 @@ final class ProtocolLogExportTests: XCTestCase {
     func testAccuracyFlagAppearsOnlyOnLocationQualityEvents() throws {
         let names = [
             "location_sample", "accessory_location_confirmed", "accessory_lock_lost",
-            "accessory_screening_blocked", "location_quality_degraded", "location_quality_recovered"
+            "accessory_screening_blocked", "location_quality_degraded", "location_quality_recovered", "location_update_silent"
         ]
         let result = try rows((names + ["message"]).map {
             ProtocolEvent(name: $0, detail: #"{"is_low_accuracy":false}"#)
@@ -371,6 +371,8 @@ final class ProtocolLogExportTests: XCTestCase {
             XCTAssertEqual(row["is_low_accuracy"] as? Bool, false)
         }
         XCTAssertNil(result.last?["is_low_accuracy"])
+        let numeric = ProtocolEvent(name: "location_update_silent", detail: #"{"is_low_accuracy":1}"#)
+        XCTAssertNil(try rows([numeric])[0]["is_low_accuracy"])
     }
 
     func testRecoveryTimelinePreservesTransitionReasonsAndCounts() throws {
@@ -684,6 +686,29 @@ final class ProtocolLogExportTests: XCTestCase {
             ProtocolEvent(name: "message", detail: #"{"recovery_trigger":"manual","since_subscription_s":1,"drift_nudges_enabled":true}"#)
         ]
         for row in try rows(invalid) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
+    }
+
+    func testSessionSummaryAndRecoveryCountsAreScopedToTypedEvents() throws {
+        let results = try rows([
+            ProtocolEvent(name: "location_sample", detail: #"{"previous_source_span_s":896.2,"source_span_s":0,"since_listener_started_s":911.6,"since_target_changed_s":380,"session_best_horizontal_accuracy_m":3.55,"session_best_vertical_accuracy_m":9.5}"#),
+            ProtocolEvent(name: "location_recovery_result", detail: #"{"recovery_outcome":"timeout","recovery_failure_reason":"non_accessory","recovery_accessory_fix_count":0,"recovery_non_accessory_fix_count":7}"#),
+            ProtocolEvent(name: "location_recovery_result", detail: #"{"recovery_failure_reason":"PRIVATE","recovery_accessory_fix_count":true,"recovery_non_accessory_fix_count":-1,"latitude":1,"longitude":2}"#),
+            ProtocolEvent(name: "location_recovery_result", detail: #"{"previous_source_span_s":1,"recovery_accessory_fix_count":1.5,"session_best_horizontal_accuracy_m":-1,"session_best_vertical_accuracy_m":"PRIVATE"}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"source_span_s":false,"since_listener_started_s":-1,"recovery_failure_reason":"low_accuracy","recovery_accessory_fix_count":1}"#),
+            ProtocolEvent(name: "message", detail: #"{"source_span_s":10,"since_target_changed_s":1,"session_best_horizontal_accuracy_m":2,"recovery_non_accessory_fix_count":4}"#)
+        ])
+        XCTAssertNil(results[0]["redacted"])
+        XCTAssertEqual(results[0]["previous_source_span_s"] as? Double, 896.2)
+        XCTAssertNil(results[1]["redacted"])
+        XCTAssertEqual(results[1]["recovery_failure_reason"] as? String, "non_accessory")
+        XCTAssertEqual(results[1]["recovery_accessory_fix_count"] as? Int, 0)
+        XCTAssertEqual(results[1]["recovery_non_accessory_fix_count"] as? Int, 7)
+        for row in results.dropFirst(2) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
+        let success = ProtocolEvent(name: "location_recovery_result",
+                                    detail: #"{"recovery_outcome":"confirmed","recovery_failure_reason":"non_accessory"}"#)
+        let confirmed = try rows([success])[0]
+        XCTAssertNil(confirmed["recovery_failure_reason"])
+        XCTAssertEqual(confirmed["recovery_outcome"] as? String, "confirmed")
     }
 
     func testNewDecisionAndRetryFieldsAreAllowlistedWithStrictTypes() throws {

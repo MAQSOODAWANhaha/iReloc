@@ -4,6 +4,44 @@ import XCTest
 @testable import iReloc
 
 final class LocationAcknowledgementsTests: XCTestCase {
+    func testReadyTimeFollowsTheSecondCurrentAcknowledgementOnly() {
+        let acknowledgements = LocationAcknowledgements()
+        let id = acknowledgements.setSubscribed(true)
+        let generation = acknowledgements.generationForPacket()
+        acknowledgements.acknowledge(generation, at: 1)
+        XCTAssertNil(acknowledgements.status(for: id).readyAt)
+        acknowledgements.acknowledge(generation, at: 2)
+        acknowledgements.acknowledge(generation, at: 3)
+        XCTAssertEqual(acknowledgements.status(for: id).readyAt, 2)
+        XCTAssertNil(acknowledgements.status(for: UUID()).readyAt)
+        acknowledgements.reset()
+        acknowledgements.acknowledge(generation, at: 4)
+        XCTAssertNil(acknowledgements.status(for: id).readyAt)
+    }
+
+    func testPendingGenerationCannotBorrowAcksFromAnotherTargetOrSubscription() throws {
+        let acknowledgements = LocationAcknowledgements()
+        let id = acknowledgements.setSubscribed(true)
+        let original = acknowledgements.generationForPacket()
+        acknowledgements.acknowledge(original, at: 1)
+        let pending = try XCTUnwrap(acknowledgements.status(for: id).generation)
+        acknowledgements.reset()
+        acknowledgements.acknowledge(original, at: 2)
+        let next = acknowledgements.generationForPacket()
+        acknowledgements.acknowledge(next, at: 3)
+        acknowledgements.acknowledge(next, at: 4)
+        acknowledgements.setSubscribed(false)
+        let newID = acknowledgements.setSubscribed(true)
+        let restarted = acknowledgements.generationForPacket()
+        acknowledgements.acknowledge(restarted, at: 5)
+        acknowledgements.acknowledge(restarted, at: 6)
+
+        XCTAssertNil(pending.readyAt)
+        XCTAssertEqual(next.readyAt, 4)
+        XCTAssertNil(acknowledgements.status(for: id).generation)
+        XCTAssertEqual(acknowledgements.status(for: newID).readyAt, 6)
+    }
+
     func testMinimumUpdateIntervalFollowsOnlyRequestedSentences() {
         let acknowledgements = LocationAcknowledgements()
         var snapshot = SessionSnapshot()

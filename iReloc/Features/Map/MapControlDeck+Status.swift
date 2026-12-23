@@ -247,7 +247,8 @@ extension MapControlDeck {
                                 measured: FixedMeasuredSummary?) -> some View {
         let evidence = recoveryEvidence(presentation, measured: measured)
         if recovery.phase == .failed {
-            let key = presentation.detail == .serviceFault ? "map.fixed.service_fault.detail" : "map.fixed.recovery.failed"
+            let fallback = presentation.detail == .serviceFault ? "map.fixed.service_fault.detail" : "map.fixed.recovery.failed"
+            let key = presentation.recoveryHint.map { "map.fixed.recovery.\($0.rawValue)" } ?? fallback
             locationRefreshBanner(evidence + strings.tr(key), allowRetry: false)
         } else if let progress = presentation.progress {
             locationProgressBanner(progress.detail(in: strings), allowRefresh: presentation.action == .manualRefresh)

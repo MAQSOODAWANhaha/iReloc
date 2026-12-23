@@ -45,6 +45,8 @@
 "settings.duration.hours" = "%d 小时";
 "settings.gcj02" = "中国大陆地图 GCJ-02 纠偏";
 "settings.micro_jitter" = "自然微漂移（±0.6m GPS 抖动）";
+"settings.drift_nudges.title" = "固定定位精度轻推";
+"settings.drift_nudges.hint" = "位置仍匹配但精度持续下降时，重新请求导航级精度。下次启动定位时生效。";
 "settings.dynamic_island.title" = "灵动岛后台提示";
 "settings.dynamic_island.on_hint" = "后台运行时在灵动岛 / 状态栏显示蓝色定位提示";
 "settings.dynamic_island.off_ready" = "已请求隐藏，实际显示由系统决定";
@@ -632,4 +634,12 @@
 "map.fixed.recovery.reviewing" = "正在复核位置，预计还需 %d 秒。";
 "map.fixed.recovery.verifying" = "连接已恢复，正在核对新的定位结果，预计还需 %d 秒。";
 "map.fixed.recovery.failed" = "目标位置尚未重新确认，请检查定位服务。";
+"map.fixed.recovery.subscription_timeout" = "定位订阅已中断，正在等待恢复。";
+"map.fixed.recovery.awaiting_ack" = "正在等待定位消息回执。";
+"map.fixed.recovery.no_usable_fix" = "正在等待新的有效定位。";
+"map.fixed.recovery.unknown_source" = "暂时无法确认定位来源。";
+"map.fixed.recovery.non_accessory" = "最新位置来自非外设来源。";
+"map.fixed.recovery.low_accuracy" = "当前水平精度不足。";
+"map.fixed.recovery.outside_target" = "外设位置仍偏离目标。";
+"map.fixed.recovery.incomplete_confirmation" = "已收到匹配点，目标位置仍待确认。";
 "notification.location_lost.body" = "最近的系统定位已偏离目标。请打开 iReloc 查看恢复进度。";

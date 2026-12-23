@@ -370,7 +370,7 @@ public final class AccessoryLocationSession: @unchecked Sendable {
 
     var acknowledgedPacketCount: Int { locationAcknowledgements.total }
 
-    func locationAcknowledgementStatus(for snapshot: SessionSnapshot) -> (total: Int, ready: Bool) {
+    func locationAcknowledgementStatus(for snapshot: SessionSnapshot) -> LocationAcknowledgements.Status {
         locationAcknowledgements.status(for: snapshot.activeSentences.isEmpty ? nil : snapshot.locationSubscriptionID)
     }
 

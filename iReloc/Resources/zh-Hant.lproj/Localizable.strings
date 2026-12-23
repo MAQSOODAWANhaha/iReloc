@@ -45,6 +45,8 @@
 "settings.duration.hours" = "%d 小時";
 "settings.gcj02" = "中國大陸地圖 GCJ-02 糾偏";
 "settings.micro_jitter" = "自然微漂移（±0.6m GPS 抖動）";
+"settings.drift_nudges.title" = "固定定位精度輕推";
+"settings.drift_nudges.hint" = "位置仍符合目標但精度持續下降時，重新要求導航級精度。下次啟動定位時生效。";
 "settings.dynamic_island.title" = "動態島背景提示";
 "settings.dynamic_island.on_hint" = "背景執行時在動態島 / 狀態列顯示藍色定位提示";
 "settings.dynamic_island.off_ready" = "已要求隱藏，實際顯示由系統決定";
@@ -632,4 +634,12 @@
 "map.fixed.recovery.reviewing" = "正在重新確認位置，預計還需 %d 秒。";
 "map.fixed.recovery.verifying" = "連線已恢復，正在核對新的定位結果，預計還需 %d 秒。";
 "map.fixed.recovery.failed" = "尚未重新確認目標位置，請檢查定位服務。";
+"map.fixed.recovery.subscription_timeout" = "定位訂閱已中斷，正在等待恢復。";
+"map.fixed.recovery.awaiting_ack" = "正在等待定位訊息回執。";
+"map.fixed.recovery.no_usable_fix" = "正在等待新的有效定位。";
+"map.fixed.recovery.unknown_source" = "暫時無法確認定位來源。";
+"map.fixed.recovery.non_accessory" = "最新位置來自非配件來源。";
+"map.fixed.recovery.low_accuracy" = "目前水平精度不足。";
+"map.fixed.recovery.outside_target" = "配件位置仍偏離目標。";
+"map.fixed.recovery.incomplete_confirmation" = "已收到符合的定位點，目標位置仍待確認。";
 "notification.location_lost.body" = "最近的系統定位已偏離目標。請開啟 iReloc 查看恢復進度。";

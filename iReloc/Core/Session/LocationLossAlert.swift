@@ -78,17 +78,23 @@ final class LocationLossAlert {
 
     deinit { deliveryTask?.cancel() }
 
+    /// Skip constructing a diagnostic snapshot when this loss already has its outcome.
+    func shouldReportLoss(inForeground: Bool, at eventTime: TimeInterval) -> Bool {
+        !isHandled && (inForeground || !reportedCooldown || !isCoolingDown(at: eventTime))
+    }
+
     func locationLost(inForeground: Bool, title: String, body: String, at eventTime: TimeInterval? = nil,
                       onOutcome: @escaping (LocationNotificationOutcome) -> Void) {
-        guard !isHandled else { return }
+        let time = eventTime ?? now()
+        guard shouldReportLoss(inForeground: inForeground, at: time) else { return }
         if inForeground {
             isHandled = true
             onOutcome(.foreground)
             return
         }
-        if isCoolingDown(at: eventTime ?? now()) {
-            if !reportedCooldown { onOutcome(.cooldown) }
+        if isCoolingDown(at: time) {
             reportedCooldown = true
+            onOutcome(.cooldown)
             return
         }
         isHandled = true
