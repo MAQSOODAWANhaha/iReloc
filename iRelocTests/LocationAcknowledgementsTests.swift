@@ -211,7 +211,7 @@ final class LocationAcknowledgementsTests: XCTestCase {
             },
             onSnapshot: { _ in }
         )
-        weak let releasedSession = session
+        weak var releasedSession = session
         let handler = try XCTUnwrap(session?.transportEventHandler)
         session = nil
         XCTAssertNil(releasedSession)
