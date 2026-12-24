@@ -611,6 +611,7 @@
 "map.fixed.reconnecting.detail" = "正在重新连接外设，等待系统恢复定位订阅。";
 "map.fixed.awaiting_dwell.title" = "等待定位稳定…";
 "map.fixed.awaiting_dwell.detail" = "最新定位符合要求，正在复核定位是否稳定。";
+"map.fixed.restoring_updates.detail" = "正在恢复定位更新…";
 "map.fixed.measured.last_report" = "上次回传距目标 %@";
 "map.fixed.awaiting_update.historical_detail" = "上次确认时距目标 %@，距今 %d 秒。等待新的系统定位。";
 "map.fixed.target_line" = "目标 %.4f, %.4f · %.0fm";
@@ -643,3 +644,5 @@
 "map.fixed.recovery.outside_target" = "外设位置仍偏离目标。";
 "map.fixed.recovery.incomplete_confirmation" = "已收到匹配点，目标位置仍待确认。";
 "notification.location_lost.body" = "最近的系统定位已偏离目标。请打开 iReloc 查看恢复进度。";
+"notification.location_silent.title" = "定位更新已中断";
+"notification.location_silent.body" = "已有 2 分钟未收到新的有效定位。请打开 iReloc 检查定位状态。";

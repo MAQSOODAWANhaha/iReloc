@@ -611,6 +611,7 @@
 "map.fixed.reconnecting.detail" = "アクセサリに再接続し、位置情報の更新再開を待っています。";
 "map.fixed.awaiting_dwell.title" = "測位の安定を待機中…";
 "map.fixed.awaiting_dwell.detail" = "最新の測位結果が目標に一致しました。位置が安定しているか確認しています。";
+"map.fixed.restoring_updates.detail" = "位置情報の更新を再開しています…";
 "map.fixed.measured.last_report" = "前回の測位は目標から %@";
 "map.fixed.awaiting_update.historical_detail" = "前回の確認時は目標から %@（%d秒前）。次の測位を待っています。";
 "map.fixed.target_line" = "目標 %.4f, %.4f · %.0fm";
@@ -643,3 +644,5 @@
 "map.fixed.recovery.outside_target" = "アクセサリの位置はまだ目標から外れています。";
 "map.fixed.recovery.incomplete_confirmation" = "一致する測位結果を受信しました。目標位置を確認中です。";
 "notification.location_lost.body" = "直近の測位結果は目標から離れています。iReloc を開いて復旧状況を確認してください。";
+"notification.location_silent.title" = "位置情報の更新が途絶えました";
+"notification.location_silent.body" = "2分間、新しい有効な位置情報を受信していません。iReloc を開いて測位状況を確認してください。";

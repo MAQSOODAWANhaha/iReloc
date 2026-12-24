@@ -50,7 +50,7 @@ enum FixedLocationDetail: String, Sendable, CaseIterable {
 /// Temporary work that takes precedence over the last fixed-position result.
 /// While it is in flight the map shows progress without offering another retry.
 enum FixedLocationProgress: String, Sendable {
-    case connecting, reconnecting, waitingSubscription, waitingForSecond, awaitingDwell
+    case connecting, reconnecting, waitingSubscription, waitingForSecond, awaitingDwell, restoringUpdates
 }
 
 /// Publish controls together. A measurement alone must not redraw the map.

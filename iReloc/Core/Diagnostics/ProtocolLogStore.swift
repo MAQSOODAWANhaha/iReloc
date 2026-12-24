@@ -26,7 +26,7 @@ public final class ProtocolLogStore: ObservableObject {
     // Reserve space for decisions, measurements and user actions. Repeated transport
     // errors and reconnect handshakes use the transport budget even in the Diagnostics tab.
     private static let retainedDiagnosticNames = businessEventNames.union([
-        "app_background", "app_foreground",
+        "app_background", "app_foreground", "keepalive_background_session", "location_silence_notified",
         "network_changed", "network_offline_lock_boost", "location_sample", "location_error",
         "location_batch_source_changed", "location_batch_device_observed", "accessory_screening_blocked",
         "refresh_countdown_started", "location_stall_recovery", "location_drift_nudge", "location_drift_result",

@@ -11,11 +11,11 @@ enum LocationRefreshRequest {
         }
     }
 
-    func shouldStart(_ decision: ConfirmationDecision) -> Bool {
+    func shouldStart(_ decision: ConfirmationDecision, recoveringUpdates: Bool = false) -> Bool {
         switch self {
         case .disabled: return false
         case .explicit: return true
-        case .automatic: return decision.state != .confirmed && !decision.isWaitingForEvidence
+        case .automatic: return !recoveringUpdates && decision.state != .confirmed && !decision.isWaitingForEvidence
         }
     }
 }
@@ -41,6 +41,12 @@ struct LocationRefreshReview {
 
     var observingSubscription: Bool {
         pendingReason == "subscription_timeout" && advisorySent
+    }
+
+    /// A deferred PiP review belongs to the authorization cycle, even when
+    /// the link changes while waiting for better quality or foreground access.
+    mutating func subscriptionChanged() {
+        if pendingReason != "post_refresh_timeout" { self = Self() }
     }
 
     mutating func request(_ reason: String) {

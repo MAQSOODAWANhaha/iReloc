@@ -231,7 +231,7 @@ extension MapControlDeck {
                     recoveryBanner(recovery, presentation: presentation, measured: telemetry.measuredSummary)
                 }
             } else if let progress = presentation.progress {
-                locationProgressBanner(progress.detail(in: strings), allowRefresh: false)
+                locationProgressBanner(progress.detail(in: strings), allowRefresh: presentation.action == .manualRefresh)
             } else {
                 TelemetryObserved(telemetryStore: viewModel.telemetryStore) { telemetry in
                     fixedModeStatusBanner(presentation, measured: telemetry.measuredSummary)

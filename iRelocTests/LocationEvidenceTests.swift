@@ -244,6 +244,62 @@ final class LocationEvidenceTests: XCTestCase {
         XCTAssertEqual(filter.state, .recovering)
     }
 
+    func testListenerRestartPreservesDeviationOnlyWithinTheSameEvidenceWindow() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true, reference: reading(-1, device: true), at: time(0))
+        _ = log.observe(fix(), state: .confirmed, location: reading(2), now: 2)
+        let away = fix(distance: 10_000, accessory: false)
+        _ = log.observe(away, state: .degraded, location: reading(3, device: true), now: 3)
+        log.listenerRestarted()
+        log.recordIgnoredSample(.beforeWindow, beforeWindowGap: 0.1, now: 48.1)
+        XCTAssertEqual(log.context(now: 49)["before_window_gap_ms"] as? Int, 100)
+        XCTAssertNil(log.evidenceFields(silenceLimit: 20, now: 49)["last_fix_distance_m"])
+
+        let second = log.positionEvidence(away, location: reading(53, device: true), now: 53)
+        XCTAssertEqual(second.position, "outside_target")
+        XCTAssertEqual(second.outsideStreak, 2)
+        XCTAssertEqual(second.notice, .nearBaseline)
+        // Both measurement and receipt gaps must stay below 60 seconds.
+        for measured in [53.5, 63] {
+            let late = log.positionEvidence(away, location: reading(measured, device: true), now: 63)
+            XCTAssertEqual(late.outsideStreak, 1)
+        }
+        log.resetWindow(now: 49)
+        XCTAssertEqual(log.positionEvidence(away, location: reading(53, device: true), now: 53).outsideStreak, 1)
+        log.resetWindow(discardReference: true, now: 50)
+        XCTAssertEqual(log.positionEvidence(away, location: reading(53, device: true), now: 53).outsideStreak, 0)
+    }
+
+    @MainActor
+    func testFirstDeliveryAfterRestartCanStartTheDepartureWatch() async throws {
+        let tracker = LocationConfirmationTracker()
+        tracker.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil), now: time(0))
+        let link = LocationLinkRecovery(confirmation: tracker)
+        link.status = { _ in .init(isRunning: true, isSubscribed: true) }
+        defer { link.cancel() }
+        func event(_ t: Double) -> LocationEventTime { LocationEventTime(wall: time(t), monotonic: t) }
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        func accept(_ fix: LocationFixAssessment, at t: Double) -> LocationLinkRecovery.Update {
+            let location = reading(t, device: fix.accessory == false)
+            let evidence = log.positionEvidence(fix, location: location, now: t)
+            let result = link.evaluate(fix, measuredAt: location.timestamp, evidence: evidence, at: event(t))
+            _ = log.observe(fix, state: result.decision.state, location: location, now: t, positionEvidence: evidence)
+            return result.update
+        }
+        _ = accept(fix(age: 0, range: .near), at: 2)
+        let away = fix(distance: 10_000, accessory: false, age: 0)
+        XCTAssertFalse(accept(away, at: 3).startedLoss)
+        _ = tracker.checkFreshness(at: event(48))
+        let request = try XCTUnwrap(link.requestStallRecovery(.foreground, at: event(48), active: true, healthy: true))
+        XCTAssertTrue(link.completeStallRestart(request, started: true, at: event(48.25)))
+        log.listenerRestarted()
+        let update = accept(away, at: 53)
+        XCTAssertEqual(update.stallReport?.reason, .sampleReceived)
+        XCTAssertTrue(update.startedLoss)
+        XCTAssertTrue(link.isWatchingLock)
+    }
+
     func testDuplicatesCannotBridgeSilenceBetweenAcceptedDeliveries() {
         var log = LocationSessionDiagnostics()
         log.start(UUID(), now: 0, fixed: true)
@@ -433,27 +489,17 @@ final class LocationEvidenceTests: XCTestCase {
         XCTAssertEqual(filter.state, .confirmed)
     }
 
-    func testStallAfterEarlyCheckIgnoresRejectedCallbacksButRespectsNewReadings() {
+    func testFirstAcceptedReadingAfterRestartIsLoggedEvenWhenWaitingForSecond() {
         var log = LocationSessionDiagnostics()
         log.start(UUID(), now: 0, fixed: true)
         _ = log.observe(fix(), state: .confirmed, now: 1)
-        _ = log.observe(fix(accuracy: 200), state: .recovering, now: 29)
-        XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 31))
-        _ = log.observe(fix(frozen: true), state: .recovering, now: 33)
-        for i in 34...58 {
-            log.recordIgnoredSample(.duplicate, now: Double(i))
-            XCTAssertEqual(log.takeStallRecovery(foreground: true, currentSubscription: true, now: Double(i)), i == 58)
-        }
         var filter = LocationConfirmationFilter(fixed: true)
-        filter.evaluate(fix(), at: time(59))
-        let first = log.observe(fix(), state: filter.state, now: 59, decision: filter.decision(at: time(59)))
+        filter.evaluate(fix(), at: time(2))
+        let first = log.observe(fix(), state: filter.state, now: 2, decision: filter.decision(at: time(2)),
+                                afterStallRequest: 1)
         XCTAssertEqual(first?["after_stall_request_s"] as? Double, 1)
         XCTAssertEqual(first?["reason"] as? String, "awaiting_stability")
         XCTAssertEqual(first?["confirmed"] as? Bool, false)
-        XCTAssertFalse(log.expireStallRecovery(now: 84))
-        XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 84))
-        _ = log.observe(fix(), state: .confirmed, now: 85)
-        XCTAssertTrue(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 110))
     }
 
     func testNearTargetWithVerticalWarningThenSilenceDoesNotReportDeparture() {
@@ -472,44 +518,19 @@ final class LocationEvidenceTests: XCTestCase {
         XCTAssertEqual(log.notice(silenceLimit: 20, now: 60), .noUpdates)
     }
 
-    func testReconnectRestartsOnlyTheUnusedWaitingPeriodAndNeverCarriesEvidence() {
+    func testNewWindowKeepsOnlyItsOwnClosestRejectionGap() {
         var log = LocationSessionDiagnostics()
         log.start(UUID(), now: 0, fixed: true)
         _ = log.observe(fix(), state: .confirmed, location: reading(1), now: 1)
         log.resetWindow(now: 50)
-        log.resetWindow(now: 51)
-        log.recordIgnoredSample(.beforeWindow, now: 75)
-        XCTAssertNil(log.context(now: 75)["last_accepted_s"])
-        XCTAssertNil(log.evidenceFields(silenceLimit: 10, now: 75)["last_fix_distance_m"])
-        XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 75))
-        XCTAssertTrue(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 76))
-        log.resetWindow(now: 77)
-        XCTAssertFalse(log.expireStallRecovery(now: 102))
-        XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 102))
-        let sample = log.observe(fix(), state: .recovering, now: 103)
-        XCTAssertNil(sample?["after_stall_request_s"])
-    }
-
-    func testStallTimeoutReportedOnceAndOnlyNewConfirmationRearms() {
-        var log = LocationSessionDiagnostics()
-        log.start(UUID(), now: 0, fixed: true)
-        _ = log.observe(fix(), state: .confirmed, now: 1)
-        XCTAssertTrue(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 26))
-        log.recordIgnoredSample(.stale, now: 50)
-        XCTAssertFalse(log.expireStallRecovery(now: 50))
-        XCTAssertTrue(log.expireStallRecovery(now: 51))
-        XCTAssertFalse(log.expireStallRecovery(now: 81))
-        XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 81))
-        _ = log.observe(fix(), state: .confirmed, now: 82)
-        var changed = log
-        changed.targetChanged()
-        XCTAssertFalse(changed.takeStallRecovery(foreground: true, currentSubscription: true, now: 120))
-        log.resetWindow(discardReference: true, now: 83)
-        XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 120))
-        _ = log.observe(fix(), state: .confirmed, now: 121)
-        log.end(willRecover: false)
-        log.start(UUID(), now: 122, fixed: true)
-        XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 160))
+        log.recordIgnoredSample(.beforeWindow, beforeWindowGap: 750, now: 51)
+        XCTAssertEqual(log.context(now: 51)["before_window_gap_ms"] as? Int, 60_000)
+        log.recordIgnoredSample(.beforeWindow, beforeWindowGap: 0.014, now: 52)
+        XCTAssertNil(log.context(now: 52)["last_accepted_s"])
+        XCTAssertNil(log.evidenceFields(silenceLimit: 10, now: 52)["last_fix_distance_m"])
+        XCTAssertEqual(log.context(now: 52)["before_window_gap_ms"] as? Int, 14)
+        log.resetWindow(now: 53)
+        XCTAssertNil(log.context(now: 53)["before_window_gap_ms"])
     }
 
     func testRejectedOnlyAndSilentCallbacksDoNotPassAsNewLocations() throws {
@@ -539,22 +560,6 @@ final class LocationEvidenceTests: XCTestCase {
         XCTAssertEqual(details["last_fix_distance_m"] as? Double, 0.12)
         XCTAssertEqual(details["position_status"] as? String, "unknown")
         XCTAssertNil(details["distance_m"])
-    }
-
-    func testOnlyConfirmedStalledFixedSessionCanPulseOnceInForeground() {
-        var log = LocationSessionDiagnostics()
-        for fixed in [false, true] {
-            log.start(UUID(), now: 0, fixed: fixed)
-            XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 30))
-            _ = log.observe(fix(fixed: fixed), state: .confirmed, location: reading(31), now: 31)
-            XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 55.9))
-            XCTAssertFalse(log.takeStallRecovery(foreground: false, currentSubscription: true, now: 56))
-            XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: false, now: 56))
-            XCTAssertEqual(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 56), fixed)
-            XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 70))
-            log.resetWindow()
-            XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, now: 90))
-        }
     }
 
     func testEvidenceDoesNotCrossTargetsOrReconfirmFromLinkActivity() {
@@ -1116,19 +1121,5 @@ final class LocationEvidenceTests: XCTestCase {
         XCTAssertTrue(filter.decision(at: time(deadline + 0.1)).candidateExpired)
         filter.evaluate(fix(), at: time(deadline + 1))
         XCTAssertEqual(filter.state, .pending)
-    }
-
-    func testFixedUnifiedStallRecoveryWaitsForProlongedSilenceThreshold() {
-        var filter = LocationConfirmationFilter(fixed: true)
-        var log = LocationSessionDiagnostics()
-        log.start(UUID(), now: 0, fixed: true)
-        filter.evaluate(fix(), at: time(0))
-        _ = log.observe(fix(), state: .confirmed, silenceLimit: filter.silenceLimit, location: reading(0), now: 0)
-
-        let stall = filter.prolongedSilenceThreshold
-        XCTAssertGreaterThanOrEqual(stall, 45)
-        XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, stallThreshold: stall, now: 25))
-        XCTAssertFalse(log.takeStallRecovery(foreground: true, currentSubscription: true, stallThreshold: stall, now: 30))
-        XCTAssertTrue(log.takeStallRecovery(foreground: true, currentSubscription: true, stallThreshold: stall, now: stall))
     }
 }

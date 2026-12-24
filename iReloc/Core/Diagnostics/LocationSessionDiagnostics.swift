@@ -33,7 +33,7 @@ enum LocationDiagnosticDetail {
         switch name {
         case "location_recovery_result", "auto_lock_reconnect": return .recovery
         case "app_foreground", "app_background", "session_ended", "session_stop_requested": return .lifecycle
-        case "location_loss_notified": return .action
+        case "location_loss_notified", "location_silence_notified", "keepalive_background_session": return .action
         case "refresh_required", "location_observation_advisory": return hasRecoveryResult ? .action : .full
         case "accessory_location_confirmed", "accessory_lock_lost", "location_quality_degraded",
              "location_quality_recovered", "location_update_silent": return .transition
@@ -119,11 +119,7 @@ struct LocationSessionDiagnostics {
     private var lastMatchAge: TimeInterval = 0
     private var lastConfirmedCallback: SampleTiming?
     private var lastFix: LocationFixAssessment?
-    private enum StallWatch {
-        case armed(since: TimeInterval)
-        case requested(at: TimeInterval)
-    }
-    private var stallWatch: StallWatch?
+    private var beforeWindowGapMS: Int?
     private var windowRevision = 0
     private var callbackCount = 0
     private var deliveryDelay: TimeInterval?
@@ -193,7 +189,6 @@ struct LocationSessionDiagnostics {
         sessionID = nil
         evidence = LocationEvidence()
         history = LocationSampleHistory()
-        stallWatch = nil
         fixed = false
     }
 
@@ -239,7 +234,6 @@ struct LocationSessionDiagnostics {
     mutating func targetChanged(now: TimeInterval = LocationDiagnosticClock.now) {
         revision += 1
         targetChangedAt = now
-        stallWatch = nil
         resetWindow(changingTarget: true, now: now)
     }
 
@@ -252,28 +246,13 @@ struct LocationSessionDiagnostics {
                               changingTarget: Bool = false,
                               now: TimeInterval = LocationDiagnosticClock.now) {
         guard sessionID != nil else { return }
-        // A reconnect to the same target can retain an unused restart, never
-        // a past fix, elapsed outage or an outcome from the old subscription.
-        if !discardReference, !changingTarget, case .armed = stallWatch {
-            stallWatch = .armed(since: now)
-        } else {
-            stallWatch = nil
-        }
-        windowRevision += 1
         evidence.resetWindow(discardReference: discardReference,
                              preserveConfirmedTarget: !changingTarget && !discardReference)
-        history = LocationSampleHistory()
-        initialReason = nil
-        lastSample = nil
-        lastCallback = nil
+        listenerRestarted()
         lastAccepted = nil
         lastMatch = nil
         lastConfirmedCallback = nil
-        lastFix = nil
-        deliveryDelay = nil
-        movement = "unknown"
         lastSubscriptionGap = nil
-        lastVerticalRisk = false
         if discardReference {
             referenceExpiresAt = nil
             servicesRestoredAt = nil
@@ -288,6 +267,22 @@ struct LocationSessionDiagnostics {
             lastHistoricalAccuracyMeters = nil
             lastMatchWallClockDate = nil
         }
+    }
+
+    /// The listener has a new admission boundary. Keep the last accepted receipt
+    /// and the measurement streak so both 60 s continuity checks still apply.
+    mutating func listenerRestarted() {
+        guard sessionID != nil else { return }
+        beforeWindowGapMS = nil
+        windowRevision += 1
+        history = LocationSampleHistory()
+        initialReason = nil
+        lastSample = nil
+        lastCallback = nil
+        lastFix = nil
+        deliveryDelay = nil
+        movement = "unknown"
+        lastVerticalRisk = false
     }
 
     // A subscription interruption can also be caused by reconnecting. It doesn't prove
@@ -332,13 +327,18 @@ struct LocationSessionDiagnostics {
 
     mutating func recordIgnoredSample(
         _ reason: LocationObservationWindow.Rejection, delivery: LocationDelivery? = nil,
+        beforeWindowGap: TimeInterval? = nil,
         now: TimeInterval = LocationDiagnosticClock.now
     ) {
         guard sessionID != nil else { return }
         recordCallback(delivery, now: now)
-        // Replaying an already accepted timestamp supplies no new evidence.
-        if reason != .duplicate { evidence.breakStreak() }
+        // Queued pre-restart callbacks and duplicates supply no new evidence.
+        if reason != .duplicate && reason != .beforeWindow { evidence.breakStreak() }
         ignored[reason, default: 0] += 1
+        if reason == .beforeWindow, let gap = beforeWindowGap, gap.isFinite, gap >= 0 {
+            let ms = Int((min(gap, 60) * 1000).rounded())
+            beforeWindowGapMS = min(beforeWindowGapMS ?? ms, ms)
+        }
     }
 
     private mutating func recordCallback(_ delivery: LocationDelivery?, now: TimeInterval) {
@@ -395,6 +395,7 @@ struct LocationSessionDiagnostics {
             for (reason, count) in ignored { fields[reason.rawValue] = count }
         }
         if includesMeasurement || detail == .lifecycle { return fields }
+        if detail == .full, lastFix == nil { fields["before_window_gap_ms"] = beforeWindowGapMS }
         if !incomingBatch, let lastCallback {
             fields["last_callback_s"] = (max(0, now - lastCallback) * 1000).rounded() / 1000
         }
@@ -415,30 +416,6 @@ struct LocationSessionDiagnostics {
     }
 
     mutating func endIncident() { initialReason = nil }
-
-    /// Replayed callbacks do not restart this clock. A fresh but inaccurate
-    /// reading does, because the listener is still delivering new positions.
-    mutating func takeStallRecovery(
-        foreground: Bool,
-        currentSubscription: Bool,
-        stallThreshold: TimeInterval = LocationConfirmationFilter.stallTimeout,
-        now: TimeInterval = LocationDiagnosticClock.now
-    ) -> Bool {
-        guard fixed, foreground, currentSubscription, case let .armed(since) = stallWatch,
-              now - (lastAccepted?.processedAt ?? since) >= stallThreshold else { return false }
-        stallWatch = .requested(at: now)
-        return true
-    }
-
-    mutating func expireStallRecovery(
-        stallThreshold: TimeInterval = LocationConfirmationFilter.stallTimeout,
-        now: TimeInterval = LocationDiagnosticClock.now
-    ) -> Bool {
-        guard case let .requested(at) = stallWatch,
-              now - at >= stallThreshold else { return false }
-        stallWatch = nil
-        return true
-    }
 
     mutating func clearHistory() { history = LocationSampleHistory() }
 
@@ -653,12 +630,17 @@ struct LocationSessionDiagnostics {
         refreshRequested: Bool = false,
         guideActive: Bool = false,
         recovery: LocationLossRecovery? = nil,
+        recoveringUpdates: Bool = false,
+        stallRetryBlocked: Bool = false,
         now: TimeInterval = LocationDiagnosticClock.now
     ) -> FixedLocationPresentation {
         typealias Presentation = FixedLocationPresentation
         guard !permissionBlocked, !reducedAccuracy else { return Presentation(detail: .serviceFault) }
         let waiting: FixedLocationDetail = hasHistoricalConfirmation || decision.hasConfirmedTarget
             ? .awaitingUpdate : .waitingInitialConfirmation
+        if recoveringUpdates {
+            return Presentation(detail: waiting, progress: .restoringUpdates, action: guideActive ? .none : .manualRefresh)
+        }
         let freshness = callbackStatus(silenceLimit, now)
         func currentRecoveryHint() -> LocationLossRecovery.FailureReason? {
             guard subscribed else { return .subscriptionTimeout }
@@ -672,7 +654,8 @@ struct LocationSessionDiagnostics {
         func result(_ detail: FixedLocationDetail, _ action: Presentation.Action,
                     notice: LocationNotice? = nil) -> Presentation {
             guard let recovery, !guideActive, decision.state != .confirmed else {
-                return Presentation(detail: detail, notice: notice, action: guideActive ? .none : action)
+                let available: Presentation.Action = stallRetryBlocked && action != .none ? .manualRefresh : action
+                return Presentation(detail: detail, notice: notice, action: guideActive ? .none : available)
             }
             // A single miss can explain the timeout before the evidence proves a departure.
             if recovery.phase == .failed,
@@ -790,7 +773,8 @@ struct LocationSessionDiagnostics {
         decision: ConfirmationDecision? = nil,
         positionEvidence: LocationEvidence? = nil,
         recovery: LocationLossRecovery? = nil,
-        listenerStartedAt: TimeInterval? = nil
+        listenerStartedAt: TimeInterval? = nil,
+        afterStallRequest: TimeInterval? = nil
     ) -> [String: Any]? {
         guard sessionID != nil else { return nil }
         samples += 1
@@ -810,11 +794,6 @@ struct LocationSessionDiagnostics {
         let nextEvidence = positionEvidence ?? (fixed ? location.map {
             self.positionEvidence(fix, location: $0, delivery: delivery, now: now)
         } : nil)
-        var afterStallRequest: TimeInterval?
-        if case let .requested(at) = stallWatch {
-            afterStallRequest = max(0, now - at)
-            stallWatch = nil
-        }
         recordCallback(delivery, now: now)
         lastAccepted = SampleTiming(callback: callbackCount, receivedAt: arrival, processedAt: now)
         lastFix = fix
@@ -834,7 +813,6 @@ struct LocationSessionDiagnostics {
             if state == .confirmed {
                 lastConfirmedCallback = lastAccepted
                 if fixed {
-                    stallWatch = .armed(since: now)
                     hasHistoricalConfirmation = true
                     lastHistoricalMatchAt = now - fix.age
                     lastHistoricalDistanceMeters = fix.distance.isFinite ? fix.distance : nil

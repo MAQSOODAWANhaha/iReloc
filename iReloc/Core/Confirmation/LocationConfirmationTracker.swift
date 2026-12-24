@@ -36,7 +36,11 @@ final class LocationConfirmationTracker {
 
     func reset(_ reset: Reset, now: Date) {
         cancelExpiry()
-        clearReview()
+        if case .interrupted(.softReconnect) = reset {
+            review.subscriptionChanged()
+        } else {
+            clearReview()
+        }
         window = LocationObservationWindow(start: now)
         trend = LocationVerticalTrend()
         switch reset {
@@ -61,7 +65,7 @@ final class LocationConfirmationTracker {
         window = LocationObservationWindow(start: event.wall)
         trend = LocationVerticalTrend()
         filter.noteCadenceBreak()
-        clearReview()
+        review.subscriptionChanged()
     }
 
     func noteCadenceBreak() {
@@ -85,6 +89,10 @@ final class LocationConfirmationTracker {
 
     func restartWindow(at now: Date) {
         window = LocationObservationWindow(start: now)
+    }
+
+    func gapBeforeWindow(_ timestamp: Date) -> TimeInterval? {
+        window.gapBeforeStart(timestamp)
     }
 
     func admit(

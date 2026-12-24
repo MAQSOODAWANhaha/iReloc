@@ -18,6 +18,7 @@ extension FixedLocationProgress {
         case .waitingSubscription: return strings.tr("map.live.waking_sub")
         case .waitingForSecond: return LocationNotice.waitingForSecond.title(in: strings)
         case .awaitingDwell: return strings.tr("map.fixed.awaiting_dwell.detail")
+        case .restoringUpdates: return strings.tr("map.fixed.restoring_updates.detail")
         }
     }
 }

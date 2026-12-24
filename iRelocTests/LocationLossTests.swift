@@ -628,6 +628,24 @@ final class LocationLossTests: XCTestCase {
     }
 
     @MainActor
+    func testSilenceDoesNotConsumeTheNextDepartureNotification() async {
+        let notifier = Notifier()
+        var now: TimeInterval = 120
+        let silence = LocationLossAlert(notifier: notifier, now: { now })
+        let departure = LocationLossAlert(notifier: notifier, now: { now })
+        var outcomes: [LocationNotificationOutcome] = []
+        silence.locationLost(inForeground: false, title: "", body: "") { outcomes.append($0) }
+        await silence.deliveryTask?.value
+        XCTAssertFalse(silence.shouldReportLoss(inForeground: false, at: 121))
+        silence.resolve()
+        now = 122
+        departure.locationLost(inForeground: false, title: "", body: "") { outcomes.append($0) }
+        await departure.deliveryTask?.value
+        XCTAssertEqual(outcomes, [.scheduled, .scheduled])
+        XCTAssertEqual(notifier.clears, 1)
+    }
+
+    @MainActor
     func testCooldownChecksTheLossTimeEvenWhenPublishingIsDelayed() async {
         let notifier = Notifier()
         var now: TimeInterval = 5
@@ -725,7 +743,9 @@ final class LocationLossTests: XCTestCase {
     func testNotificationAndRecoveryTextExistsInEveryLanguage() {
         for language in AppLanguage.allCases where language != .system {
             let strings = L10n.resources(for: language)
-            let keys = ["notification.location_lost.body", "settings.drift_nudges.title", "settings.drift_nudges.hint"]
+            let keys = ["notification.location_lost.body", "notification.location_silent.title",
+                        "notification.location_silent.body", "map.fixed.restoring_updates.detail",
+                        "settings.drift_nudges.title", "settings.drift_nudges.hint"]
                 + LocationLossRecovery.FailureReason.allCases.map { "map.fixed.recovery.\($0.rawValue)" }
             for key in keys {
                 XCTAssertNotEqual(strings.tr(key), key)

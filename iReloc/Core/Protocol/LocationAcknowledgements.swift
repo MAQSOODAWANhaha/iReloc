@@ -18,14 +18,24 @@ final class LocationAcknowledgements: @unchecked Sendable {
         let total: Int
         let readyAt: TimeInterval?
         let generation: Generation?
+        let lastAckAt: TimeInterval?
 
         var ready: Bool { readyAt != nil }
+
+        /// Both directions must be current. The older one expires first.
+        func trafficDeadline(lastSendAt: TimeInterval?, at now: TimeInterval,
+                             within limit: TimeInterval) -> TimeInterval? {
+            guard ready, let lastAckAt, let lastSendAt, now >= lastAckAt, now >= lastSendAt else { return nil }
+            let deadline = min(lastAckAt, lastSendAt) + limit
+            return now < deadline ? deadline : nil
+        }
     }
 
     private let lock = NSLock()
     private var subscriptionID: UUID?
     private var generation: Generation
     private var generationCount = 0
+    private var lastAckAt: TimeInterval?
     private var runCount = 0
 
     init() { generation = Generation(lock: lock) }
@@ -68,6 +78,7 @@ final class LocationAcknowledgements: @unchecked Sendable {
     private func advanceGeneration() {
         generation = Generation(lock: lock)
         generationCount = 0
+        lastAckAt = nil
     }
 
     func generationForPacket() -> Generation {
@@ -82,9 +93,12 @@ final class LocationAcknowledgements: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         runCount += 1
-        if subscriptionID != nil, packetGeneration === generation, generationCount < 2 {
-            generationCount += 1
-            if generationCount == 2 { generation.secondAckAt = time ?? LocationDiagnosticClock.now }
+        if subscriptionID != nil, packetGeneration === generation {
+            lastAckAt = time ?? LocationDiagnosticClock.now
+            if generationCount < 2 {
+                generationCount += 1
+                if generationCount == 2 { generation.secondAckAt = lastAckAt }
+            }
         }
         return runCount
     }
@@ -98,6 +112,7 @@ final class LocationAcknowledgements: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let current = id != nil && id == subscriptionID ? generation : nil
-        return Status(total: runCount, readyAt: current?.secondAckAt, generation: current)
+        return Status(total: runCount, readyAt: current?.secondAckAt, generation: current,
+                      lastAckAt: current == nil ? nil : lastAckAt)
     }
 }

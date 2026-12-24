@@ -4,6 +4,34 @@ import XCTest
 @testable import iReloc
 
 final class LocationAcknowledgementsTests: XCTestCase {
+    func testReadinessSurvivesSilenceButRecoveryRequiresRecentCurrentTraffic() {
+        let ledger = LocationAcknowledgements()
+        let activity = LocationActivityDiagnostics()
+        let id = ledger.setSubscribed(true)
+        let generation = ledger.generationForPacket()
+        func deadline(_ now: TimeInterval) -> TimeInterval? {
+            ledger.status(for: id).trafficDeadline(lastSendAt: activity.lastSendAt, at: now, within: 20)
+        }
+        activity.record(.send, at: 1)
+        ledger.acknowledge(generation, at: 1)
+        XCTAssertNil(deadline(1))
+        ledger.acknowledge(generation, at: 2)
+        XCTAssertTrue(ledger.status(for: id).ready)
+        XCTAssertEqual(deadline(2), 21)
+        XCTAssertNil(deadline(21))
+        ledger.acknowledge(generation, at: 300)
+        XCTAssertEqual(ledger.status(for: id).readyAt, 2)
+        XCTAssertNil(deadline(300))
+        activity.record(.send, at: 301)
+        XCTAssertNil(deadline(300))
+        XCTAssertEqual(deadline(301), 320)
+        XCTAssertNil(deadline(320))
+        ledger.reset()
+        ledger.acknowledge(generation, at: 302)
+        XCTAssertNil(ledger.status(for: id).lastAckAt)
+        XCTAssertNil(deadline(302))
+    }
+
     func testReadyTimeFollowsTheSecondCurrentAcknowledgementOnly() {
         let acknowledgements = LocationAcknowledgements()
         let id = acknowledgements.setSubscribed(true)

@@ -78,6 +78,34 @@ final class FixedLocationReviewTests: XCTestCase {
         }
     }
 
+    func testRestoringUpdatesSuppressesRetryAndAutomaticGuideButAllowsExplicitRefresh() {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        var filter = LocationConfirmationFilter(fixed: true)
+        for t in [1.0, 2] { filter.evaluate(sample(), at: date(t)) }
+        _ = filter.checkFreshness(at: date(50))
+        let decision = filter.decision(at: date(50))
+        func presentation(restarting: Bool, guide: Bool = false, blocked: Bool = false,
+                          healthy: Bool = true) -> FixedLocationPresentation {
+            log.fixedPresentation(decision: decision, permissionBlocked: blocked, reducedAccuracy: false,
+                                  authenticated: true, subscribed: true, reconnecting: false, silenceLimit: 20,
+                                  refreshRequested: true, guideActive: guide, recoveringUpdates: restarting,
+                                  stallRetryBlocked: !restarting && healthy, now: 50)
+        }
+        let active = presentation(restarting: true)
+        XCTAssertEqual(active.detail, .awaitingUpdate)
+        XCTAssertEqual(active.progress, .restoringUpdates)
+        XCTAssertEqual(active.action, .manualRefresh)
+        XCTAssertEqual(presentation(restarting: true, guide: true).action, .none)
+        XCTAssertEqual(presentation(restarting: true, blocked: true).detail, .serviceFault)
+        XCTAssertNil(presentation(restarting: false).progress)
+        XCTAssertEqual(presentation(restarting: false).action, .manualRefresh)
+        XCTAssertEqual(presentation(restarting: false, healthy: false).action, .optionalRecovery)
+        XCTAssertEqual(presentation(restarting: false, guide: true, healthy: false).action, .none)
+        XCTAssertFalse(LocationRefreshRequest.automatic.shouldStart(decision, recoveringUpdates: true))
+        XCTAssertTrue(LocationRefreshRequest.explicit.shouldStart(decision, recoveringUpdates: true))
+    }
+
     func testReducedAccuracyCannotConsumeAFixOrReuseTheOldLock() {
         var window = LocationObservationWindow(start: date(0))
         var log = LocationSessionDiagnostics()

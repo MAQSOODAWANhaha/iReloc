@@ -611,6 +611,7 @@
 "map.fixed.reconnecting.detail" = "액세서리에 다시 연결하고 위치 업데이트가 재개되기를 기다리는 중입니다.";
 "map.fixed.awaiting_dwell.title" = "위치 안정화 대기 중…";
 "map.fixed.awaiting_dwell.detail" = "최근 위치가 목표와 일치합니다. 위치가 안정적인지 확인하고 있습니다.";
+"map.fixed.restoring_updates.detail" = "위치 업데이트 복구 중…";
 "map.fixed.measured.last_report" = "마지막 수신 위치는 목표에서 %@";
 "map.fixed.awaiting_update.historical_detail" = "마지막 확인 위치는 목표에서 %@ 떨어져 있습니다(%d초 전). 새 위치를 기다리는 중입니다.";
 "map.fixed.target_line" = "목표 %.4f, %.4f · %.0fm";
@@ -643,3 +644,5 @@
 "map.fixed.recovery.outside_target" = "액세서리 위치가 여전히 목표를 벗어나 있습니다.";
 "map.fixed.recovery.incomplete_confirmation" = "일치하는 위치를 받았습니다. 목표 위치를 확인 중입니다.";
 "notification.location_lost.body" = "최근 측정한 위치가 목표에서 벗어났습니다. iReloc을 열어 복구 상태를 확인하세요.";
+"notification.location_silent.title" = "위치 업데이트 중단";
+"notification.location_silent.body" = "2분 동안 새로운 유효 위치가 수신되지 않았습니다. iReloc을 열어 위치 상태를 확인하세요.";

@@ -99,6 +99,49 @@ final class LocationLinkRecoveryTests: XCTestCase {
     }
 
     @MainActor
+    func testSubscriptionPulseSharesListenerObservationButKeepsEightSecondReconnect() async throws {
+        for regained in [false, true] {
+            let fixture = RecoveryFixture()
+            let link = fixture.recovery
+            let clock = fixture.clock
+            fixture.confirmation.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil),
+                                       now: clock.event.wall)
+            let fix = LocationFixAssessment(range: .near, accessory: true, simulated: false, horizontal: 3,
+                                           vertical: 5, age: 0, distance: 0, tolerance: 80, increases: 0,
+                                           subscribed: true, hasAcknowledgement: true, frozen: false, fixed: true)
+            _ = link.evaluate(fix, measuredAt: clock.event.wall, evidence: nil, at: clock.event)
+            clock.now += 42
+            fixture.confirmation.reset(.interrupted(.softReconnect), now: clock.event.wall)
+            link.observationInterrupted(softReconnect: true, at: clock.event)
+            link.waitForSubscription(at: clock.event)
+            for _ in 0..<3 { await clock.advanceToWake() }
+            XCTAssertEqual(fixture.steps, wakes)
+            let request = try XCTUnwrap(link.requestSubscriptionRestart(at: clock.event))
+            clock.now += 0.25
+            XCTAssertTrue(link.completeStallRestart(request, started: true, at: clock.event))
+            XCTAssertTrue(link.isWaitingForSubscription)
+            if regained {
+                fixture.status.isSubscribed = true
+                clock.now += 0.05
+                link.subscriptionResumed(at: clock.event)
+                clock.now += 0.3
+                XCTAssertNil(link.requestStallRecovery(.watchdog, at: clock.event, active: true, healthy: true))
+                XCTAssertTrue(link.stall.isRecovering)
+                let result = link.evaluate(fix, measuredAt: clock.event.wall, evidence: nil, at: clock.event)
+                XCTAssertEqual(result.update.stallReport?.reason, .sampleReceived)
+                XCTAssertEqual(result.decision.state, .confirmed)
+            } else {
+                clock.now = 1050
+                await clock.release()
+                XCTAssertEqual(fixture.steps, wakes + [.reconnect])
+            }
+            XCTAssertFalse(link.isWaitingForSubscription)
+            link.reset()
+            await clock.release()
+        }
+    }
+
+    @MainActor
     func testEarlyWakeCannotSpendAnAttemptOrFinishAReview() async {
         let fixture = RecoveryFixture()
         fixture.recovery.watchLock()

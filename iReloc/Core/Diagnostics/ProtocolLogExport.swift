@@ -86,7 +86,7 @@ enum ProtocolLogExport {
         "network_offline_lock_boost", "real_location_recovery_started", "real_location_restored", "real_location_recovery_ended",
         "auto_subscription_pulse", "auto_subscription_reconnect", "auto_subscription_recovery_after_stop",
         "auto_lock_nudge", "auto_lock_reconnect", "location_drift_nudge", "location_loss_notified",
-        "location_drift_result", "location_recovery_result",
+        "location_silence_notified", "location_drift_result", "location_recovery_result",
         "reduced_accuracy_detected", "accessory_location_confirmed",
         "accessory_lock_lost", "accessory_screening_blocked", "post_refresh_wake_subscription",
         "post_refresh_soft_reconnect", "settings_url_opened", "trajectory_lock_released",
@@ -97,7 +97,7 @@ enum ProtocolLogExport {
         "iap2_link_reset_sent", "message", "identification_accepted", "authentication_succeeded",
         "location_requested", "location_stopped", "kalman_reset_void_sent", "location_link_acknowledged",
         "finished", "stopped", "error", "location_void_sent", "link_ready", "retransmit",
-        "keepalive_prepared", "keepalive_location_activated", "keepalive_location_nudged",
+        "keepalive_prepared", "keepalive_background_session", "keepalive_location_activated", "keepalive_location_nudged",
         "keepalive_location_pulsed", "keepalive_bridge_armed", "keepalive_refreshed",
         "keepalive_indicator_updated", "keepalive_location_restarted", "keepalive_location_stalled_nudged",
         "keepalive_location_resumed_after_pause", "app_background", "app_foreground"
@@ -135,7 +135,7 @@ enum ProtocolLogExport {
         "app_background", "app_foreground",
         "refresh_required", "network_changed", "manual_retry", "manual_retry_blocked", "session_ended", "session_stop_requested",
         "location_stall_recovery", "location_drift_nudge", "auto_lock_reconnect", "location_loss_notified",
-        "location_drift_result", "location_recovery_result",
+        "location_silence_notified", "location_drift_result", "location_recovery_result",
         "keepalive_location_pulsed", "location_observation_advisory"
     ])
     private static let evidenceChoices: [String: Set<String>] = [
@@ -213,7 +213,6 @@ enum ProtocolLogExport {
         "location_quality_degraded": fixReasons.union([
             "callback_timeout", "fix_timeout", "quality_timeout", "deviation", "interrupted"
         ]),
-        "location_stall_recovery": ["requested", "no_sample"],
         "session_stop_requested": ["user_stop", "switch"],
         "session_ended": ["user_stop", "switch", "completed", "error"],
         "refresh_required": refreshReasons,
@@ -223,6 +222,13 @@ enum ProtocolLogExport {
     ]
 
     private static func safeValue(_ value: Any, for key: String, event: String) -> Any? {
+        if event == "keepalive_background_session", key == "background_session_status", let status = value as? String {
+            return BackgroundSessionStatus(rawValue: status)?.rawValue
+        }
+        if event == "location_stall_recovery", let text = value as? String {
+            if key == "reason" { return LocationStallRecovery.Reason(rawValue: text)?.rawValue }
+            if key == "stall_trigger" { return LocationStallRecovery.Trigger(rawValue: text)?.rawValue }
+        }
         if event == "location_recovery_result" {
             if key == "recovery_failure_reason", let text = value as? String {
                 return LocationLossRecovery.FailureReason(rawValue: text)?.rawValue
@@ -247,7 +253,8 @@ enum ProtocolLogExport {
             if key == "drift_nudge_outcome", event == "location_drift_result", let text = value as? String {
                 return LocationDriftObservation.Outcome(rawValue: text)?.rawValue
             }
-            if key == "notification_outcome", event == "location_loss_notified", let text = value as? String {
+            if key == "notification_outcome", event == "location_loss_notified" || event == "location_silence_notified",
+               let text = value as? String {
                 return LocationNotificationOutcome(rawValue: text)?.rawValue
             }
             if key == "recovery_attempt" || key == "drift_nudge_count" {
@@ -285,6 +292,10 @@ enum ProtocolLogExport {
             || event == "refresh_started" || event == "refresh_countdown_started" || event == "auto_lock_nudge"
             || event.hasPrefix("keepalive_")
             || event.hasPrefix("location_batch_")
+        if diagnostic, key == "before_window_gap_ms", let number = value as? NSNumber,
+           CFGetTypeID(number) != CFBooleanGetTypeID(), let gap = value as? Int, (0...60_000).contains(gap) {
+            return gap
+        }
         if (diagnostic && ["window_revision", "callback_count", "ack_count", "delivery_delay_ms", "since_confirmed_callback_s"].contains(key))
             || ((event == "location_sample" || sessionSummaryEvents.contains(event)) && sessionMeasurements.contains(key))
             || (event.hasPrefix("location_batch_") && key == "batch_callback_index")

@@ -7,6 +7,17 @@ enum LocationDiagnosticClock {
     static var now: TimeInterval { origin.duration(to: .now) / .seconds(1) }
 }
 
+/// Lifecycle and system diagnostics of the background activity, independent of location delivery.
+enum BackgroundSessionStatus: String, CaseIterable {
+    case unsupported, disabled, denied, restricted, pending, nominal
+    case awaitingForeground = "awaiting_foreground"
+    case diagnosticsUnavailable = "diagnostics_unavailable"
+    case globallyDenied = "globally_denied"
+    case authorizing
+    case insufficientlyInUse = "insufficiently_in_use"
+    case serviceSessionRequired = "service_session_required"
+}
+
 /// Session-wide traffic timing. A loop gap includes socket waits and alone cannot
 /// establish process suspension. Background counts cover one stay, including reconnects.
 final class LocationActivityDiagnostics: @unchecked Sendable {
@@ -93,6 +104,8 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
         defer { lock.unlock() }
         sent = fix
     }
+
+    var lastSendAt: TimeInterval? { lock.withLock { timings[.send]?.last } }
 
     func record(_ signal: Signal, at time: TimeInterval? = nil, acknowledged: Int? = nil) {
         lock.lock()

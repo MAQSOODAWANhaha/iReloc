@@ -611,6 +611,7 @@
 "map.fixed.reconnecting.detail" = "Reconnecting to the accessory and waiting for location updates to resume.";
 "map.fixed.awaiting_dwell.title" = "Waiting for a stable reading…";
 "map.fixed.awaiting_dwell.detail" = "The latest reading matches the target. Checking that the position is stable.";
+"map.fixed.restoring_updates.detail" = "Restoring location updates…";
 "map.fixed.measured.last_report" = "Last reading %@ from target";
 "map.fixed.awaiting_update.historical_detail" = "Last confirmed %@ from the target, %d s ago. Waiting for a new reading.";
 "map.fixed.target_line" = "Target %.4f, %.4f · %.0fm";
@@ -643,3 +644,5 @@
 "map.fixed.recovery.outside_target" = "The accessory location is still off target.";
 "map.fixed.recovery.incomplete_confirmation" = "A reading matched. The target still needs confirmation.";
 "notification.location_lost.body" = "The last reported position was off target. Open iReloc to check recovery.";
+"notification.location_silent.title" = "Location updates interrupted";
+"notification.location_silent.body" = "No new valid location has arrived for 2 minutes. Open iReloc to check the location status.";

@@ -70,6 +70,25 @@ final class LocationConfirmationTrackerTests: XCTestCase {
     }
 
     @MainActor
+    func testDeferredGuideReviewFollowsTheGuideAcrossSubscriptionChangesOnly() {
+        let tracker = LocationConfirmationTracker()
+        let event = LocationEventTime.now
+        tracker.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil), now: event.wall)
+        tracker.requestReview("post_refresh_timeout")
+        let decision = tracker.filter.decision(at: event)
+        XCTAssertEqual(tracker.takeReview(decision, promptVisible: false, observingQuality: true), "post_refresh_timeout")
+        tracker.reset(.interrupted(.softReconnect), now: event.wall)
+        tracker.subscriptionGained(at: event)
+        let current = tracker.filter.decision(at: event)
+        XCTAssertEqual(tracker.takeReview(current, promptVisible: false, observingQuality: false), "post_refresh_timeout")
+        XCTAssertNil(tracker.takeReview(current, promptVisible: true, observingQuality: false))
+
+        tracker.requestReview("post_refresh_timeout")
+        tracker.reset(.interrupted(.authorizationOrClock), now: event.wall)
+        XCTAssertNil(tracker.takeReview(tracker.filter.decision(at: event), promptVisible: false, observingQuality: false))
+    }
+
+    @MainActor
     func testResetAcceptsAFixThatTheOldWindowRejected() {
         let now = Date()
         let tracker = LocationConfirmationTracker()

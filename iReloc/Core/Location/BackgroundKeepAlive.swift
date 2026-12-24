@@ -66,6 +66,9 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     private nonisolated(unsafe) var watchdogTimer: DispatchSourceTimer?
     nonisolated let deliveryContext: LocationDeliveryContext
     private var subscriptionGeneration: UInt64 = 0
+    private var pendingPulse: (@MainActor (Bool) -> Void)?
+    private var backgroundDiagnostics: Task<Void, Never>?
+    private var backgroundStatus: BackgroundSessionStatus?
     private var isActive = false
     private var locationSubscriptionActive = false
     private(set) var listenerStartedAt: TimeInterval?
@@ -81,18 +84,16 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     private var hasRequestedAlwaysUpgrade = false
     private var lastAuthStatus: CLAuthorizationStatus?
     private var authorizationReport = AuthorizationReport()
-    private var lastRefreshToggleAt: TimeInterval = 0
-    private var lastLocationCallbackAt: TimeInterval = 0
-    private var subscriptionActivatedAt: TimeInterval = 0
+    private var lastRefreshToggleAt: TimeInterval?
+    private var lastLocationCallbackAt: TimeInterval?
+    private var subscriptionActivatedAt: TimeInterval?
     private var sessionStartedAt: TimeInterval = 0
     private var errorDiagnostics = LocationErrorDiagnostics(source: .keepalive)
     public private(set) var showsBackgroundIndicator: Bool = true
 
     public var onDiagnostic: ((String, [String: Any]) -> Void)?
-    /// Returns true when the session has already requested a listener restart.
+    /// Fixed sessions own all silence decisions, including deliberately waiting.
     var onStallCheck: (() -> Bool)?
-    /// Provides the unified prolonged-silence threshold so background and foreground recovery stay aligned.
-    var stallThresholdProvider: (() -> TimeInterval)?
     /// True while CoreLocation updates and the external subscription are both active.
     var isActivelyListening: Bool { isLocationUpdating && locationSubscriptionActive }
     /// Scoped to the synchronous onLocationUpdate callback.
@@ -103,7 +104,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     var canBindToViewModel: Bool {
         !isActive && !locationSubscriptionActive && !isLocationUpdating
             && onLocationUpdate == nil && onDiagnostic == nil && onAuthorizationChange == nil
-            && onStallCheck == nil && stallThresholdProvider == nil
+            && onStallCheck == nil
     }
 
     public var authorizationStatus: CLAuthorizationStatus {
@@ -131,6 +132,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     deinit {
         NotificationCenter.default.removeObserver(self)
         watchdogTimer?.cancel()
+        backgroundDiagnostics?.cancel()
         locationManager.delegate = nil
         if #available(iOS 17.0, *) {
             (backgroundActivitySession as? CLBackgroundActivitySession)?.invalidate()
@@ -146,10 +148,6 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private static var monotonicNow: TimeInterval {
-        ProcessInfo.processInfo.systemUptime
-    }
-
     /// Arms a short-lived OS background task before iAP2 auth completes so we don't wake internal GPS
     /// early and poison `locationd`'s fusion cache, while still surviving an immediate app switch.
     public func prepareForSession() {
@@ -161,8 +159,9 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         keepTransientTaskActive = true
         lastAuthStatus = locationManager.authorizationStatus
         _ = authorizationReport.isNew(locationManager.authorizationStatus, locationManager.accuracyAuthorization)
-        lastLocationCallbackAt = 0
-        subscriptionActivatedAt = 0
+        lastLocationCallbackAt = nil
+        subscriptionActivatedAt = nil
+        backgroundStatus = nil
         installObserversIfNeeded()
 
         renewBackgroundTask(name: "iReloc.SessionStartup")
@@ -173,17 +172,12 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     /// Activates the navigation-grade CoreLocation subscription to trigger iAP2 `0xFFFA` immediately
     /// and sustain multi-hour background execution without any audio playback.
     public func activateLocationSubscription(forceRestart: Bool = true) {
-        guard isActive else { return }
+        guard isActive, pendingPulse == nil else { return }
         locationSubscriptionActive = true
         keepTransientTaskActive = false
-        if subscriptionActivatedAt == 0 {
-            subscriptionActivatedAt = Self.monotonicNow
-        }
-        let inBackground = UIApplication.shared.applicationState == .background
-        // Never tear down an active CoreLocation assertion while in the background;
-        // dropping it surrenders our only background execution grant and causes OS suspension.
-        let safeForceRestart = forceRestart && !inBackground
-        if inBackground && isLocationUpdating {
+        let active = UIApplication.shared.applicationState == .active
+        let safeForceRestart = forceRestart && active
+        if !active && isLocationUpdating {
             nudgeLocationSubscription()
         } else {
             startBackgroundLocation(forceRestart: safeForceRestart)
@@ -197,7 +191,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     func nudgeLocationSubscription(onApplied: (@MainActor @Sendable () -> Void)?) {
-        guard isActive else { return }
+        guard isActive, pendingPulse == nil else { return }
         locationSubscriptionActive = true
         subscriptionGeneration &+= 1
         let gen = subscriptionGeneration
@@ -218,33 +212,64 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
             self.locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
             self.locationManager.startUpdatingLocation()
             self.isLocationUpdating = true
+            if self.subscriptionActivatedAt == nil { self.subscriptionActivatedAt = LocationDiagnosticClock.now }
             onApplied?()
             self.emitStatus("keepalive_location_nudged")
         }
     }
 
-    /// Forces a hard restart of CoreLocation subscription in the foreground only.
-    /// While in the background, degrades to a non-destructive accuracy nudge so iOS never
-    /// suspends the process for dropping its sole background location assertion.
+    /// A missing subscription can also be nudged from the background.
     public func pulseLocationSubscription() {
-        guard isActive else { return }
-        locationSubscriptionActive = true
-        if UIApplication.shared.applicationState == .background {
+        guard UIApplication.shared.applicationState == .active else {
             nudgeLocationSubscription()
             return
         }
+        pulseLocationSubscription { _ in }
+    }
+
+    /// Own the stop/start gap until the listener is running again. Preserve the
+    /// background activity in case the user leaves during the 250 ms delay.
+    func pulseLocationSubscription(completion: @escaping @MainActor (Bool) -> Void) {
+        guard isActive, pendingPulse == nil, UIApplication.shared.applicationState == .active,
+              isAuthorized else {
+            completion(false)
+            return
+        }
+        locationSubscriptionActive = true
         subscriptionGeneration &+= 1
-        let gen = subscriptionGeneration
+        let generation = subscriptionGeneration
+        pendingPulse = completion
+        startBackgroundActivitySessionIfAvailable()
         renewBackgroundTask(name: "iReloc.LocationPulse")
         locationManager.stopUpdatingLocation()
         isLocationUpdating = false
-        invalidateBackgroundActivitySession()
-
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self, self.isActive, self.locationSubscriptionActive, self.subscriptionGeneration == gen else { return }
-            self.startBackgroundLocation(forceRestart: false)
-            self.emitStatus("keepalive_location_pulsed")
+            guard let self, self.subscriptionGeneration == generation else { return }
+            self.finishPulse()
         }
+    }
+
+    private func finishPulse() {
+        guard let completion = pendingPulse else { return }
+        pendingPulse = nil
+        if isActive && locationSubscriptionActive && isAuthorized {
+            startBackgroundLocation()
+        }
+        let started = isLocationUpdating
+        completion(started)
+        if started { emitStatus("keepalive_location_pulsed") }
+    }
+
+    /// A new target or permission window retires old delayed nudges as well.
+    func cancelPendingLocationOperation() {
+        subscriptionGeneration &+= 1
+        if isLocationUpdating && locationManager.desiredAccuracy == kCLLocationAccuracyBest {
+            locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        }
+        guard let completion = pendingPulse else { return }
+        pendingPulse = nil
+        if isActive && locationSubscriptionActive && isAuthorized { startBackgroundLocation() }
+        completion(false)
     }
 
     /// Acquires a bounded OS background task (~25–30s) before jumping to iOS Settings to toggle
@@ -267,14 +292,14 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
 
     public func stop() {
         deliveryContext.bind(nil)
-        subscriptionGeneration &+= 1
         isActive = false
+        cancelPendingLocationOperation()
         locationSubscriptionActive = false
         isLocationUpdating = false
         keepTransientTaskActive = false
-        lastRefreshToggleAt = 0
-        lastLocationCallbackAt = 0
-        subscriptionActivatedAt = 0
+        lastRefreshToggleAt = nil
+        lastLocationCallbackAt = nil
+        subscriptionActivatedAt = nil
         stopWatchdog()
 
         locationManager.stopUpdatingLocation()
@@ -285,43 +310,29 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         endBackgroundTask()
     }
 
-    /// Call after global Location Services is toggled OFF -> ON (e.g. `0xFFFC` -> `0xFFFA`),
-    /// because turning Location Services off invalidates the previous `CLBackgroundActivitySession`.
+    /// Reapply an authorized request after a settings change. A valid background
+    /// activity can outlive multiple transport subscriptions.
     public func refreshAfterLocationToggle() {
-        guard isActive else { return }
-        let status = locationManager.authorizationStatus
-        // Ignore early 0xFFFA callbacks while CoreLocation still reports denied/restricted;
-        // restarting CLBackgroundActivitySession before authorization recovers causes a 0xFFFC/0xFFFA bounce loop.
-        guard status == .authorizedAlways || status == .authorizedWhenInUse else { return }
-        let now = Self.monotonicNow
-        guard !isLocationUpdating || now - lastRefreshToggleAt >= 1.5 else { return }
+        guard isActive, pendingPulse == nil, isAuthorized else { return }
+        let now = LocationDiagnosticClock.now
+        if isLocationUpdating, let lastRefreshToggleAt, now - lastRefreshToggleAt < 1.5 { return }
         lastRefreshToggleAt = now
-        let inBackground = UIApplication.shared.applicationState == .background
-        // Avoid tearing down an existing CLBackgroundActivitySession while in the background;
-        // if Location Services was previously disabled, locationManagerDidChangeAuthorization
-        // already invalidated it so startBackgroundActivitySessionIfAvailable() will recreate it cleanly.
-        if !inBackground {
-            invalidateBackgroundActivitySession()
-        }
-        startBackgroundActivitySessionIfAvailable()
-        startBackgroundLocation(forceRestart: false)
-        if isLocationUpdating {
-            locationManager.startUpdatingLocation()
-        }
+        let wasUpdating = isLocationUpdating
+        startBackgroundLocation()
+        if wasUpdating { locationManager.startUpdatingLocation() }
         emitStatus("keepalive_refreshed")
     }
 
-    /// Only allows hiding the Dynamic Island / status bar background pill (and dropping
-    /// `CLBackgroundActivitySession`) when `Always` location authorization is granted;
-    /// under `WhenInUse`, keeping `CLBackgroundActivitySession` alive prevents iOS from
-    /// suspending the process in the background and causing real-location snapbacks.
+    private var isAuthorized: Bool {
+        authorizationStatus == .authorizedAlways || authorizationStatus == .authorizedWhenInUse
+    }
+
+    /// When In Use needs the activity even when the user hides the optional indicator.
     private var shouldHoldBackgroundActivitySession: Bool {
         showsBackgroundIndicator || locationManager.authorizationStatus != .authorizedAlways
     }
 
-    /// Enables or disables the system Dynamic Island / status bar background location indicator.
-    /// When disabled, avoids holding `CLBackgroundActivitySession` (which forces the blue pill on iOS 17+)
-    /// only if Always permission is granted so background NMEA delivery never stalls.
+    /// Apply the new indicator policy without restarting the listener.
     public func setBackgroundIndicatorEnabled(_ enabled: Bool) {
         guard showsBackgroundIndicator != enabled else { return }
         showsBackgroundIndicator = enabled
@@ -335,35 +346,68 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
             return
         }
         locationManager.showsBackgroundLocationIndicator = enabled
-        if shouldHoldBackgroundActivitySession {
-            startBackgroundActivitySessionIfAvailable()
-        } else {
-            invalidateBackgroundActivitySession()
-            let status = locationManager.authorizationStatus
-            if status == .authorizedAlways || status == .authorizedWhenInUse {
-                locationManager.allowsBackgroundLocationUpdates = true
-                locationManager.pausesLocationUpdatesAutomatically = false
-                locationManager.showsBackgroundLocationIndicator = false
-                locationManager.startUpdatingLocation()
-                isLocationUpdating = true
-            }
-        }
+        startBackgroundActivitySessionIfAvailable()
         emitStatus("keepalive_indicator_updated")
     }
 
     // MARK: - Background Location Keep-Alive
 
+    private func reportBackgroundStatus(_ status: BackgroundSessionStatus) {
+        guard backgroundStatus != status else { return }
+        backgroundStatus = status
+        onDiagnostic?("keepalive_background_session", ["background_session_status": status.rawValue])
+    }
+
     private func startBackgroundActivitySessionIfAvailable() {
-        guard shouldHoldBackgroundActivitySession else {
-            invalidateBackgroundActivitySession()
+        guard #available(iOS 17.0, *) else {
+            reportBackgroundStatus(.unsupported)
             return
         }
-        if #available(iOS 17.0, *), backgroundActivitySession == nil {
-            backgroundActivitySession = CLBackgroundActivitySession()
+        guard isAuthorized else { return }
+        guard shouldHoldBackgroundActivitySession else {
+            invalidateBackgroundActivitySession()
+            reportBackgroundStatus(.disabled)
+            return
+        }
+        guard backgroundActivitySession == nil else { return }
+        guard UIApplication.shared.applicationState == .active else {
+            reportBackgroundStatus(.awaitingForeground)
+            return
+        }
+        let session = CLBackgroundActivitySession()
+        backgroundActivitySession = session
+        guard #available(iOS 18.0, *) else {
+            reportBackgroundStatus(.diagnosticsUnavailable)
+            return
+        }
+        reportBackgroundStatus(.pending)
+        backgroundDiagnostics = Task { @MainActor [weak self] in
+            do {
+                for try await diagnostic in session.diagnostics {
+                    guard !Task.isCancelled, let self, self.backgroundActivitySession === session else { return }
+                    self.reportBackgroundStatus(Self.status(for: diagnostic))
+                }
+            } catch {
+                guard !Task.isCancelled, self?.backgroundActivitySession === session else { return }
+                self?.reportBackgroundStatus(.diagnosticsUnavailable)
+            }
         }
     }
 
+    @available(iOS 18.0, *)
+    private static func status(for diagnostic: CLBackgroundActivitySession.Diagnostic) -> BackgroundSessionStatus {
+        if diagnostic.authorizationDeniedGlobally { return .globallyDenied }
+        if diagnostic.authorizationRestricted { return .restricted }
+        if diagnostic.authorizationDenied { return .denied }
+        if diagnostic.authorizationRequestInProgress { return .authorizing }
+        if diagnostic.serviceSessionRequired { return .serviceSessionRequired }
+        if diagnostic.insufficientlyInUse { return .insufficientlyInUse }
+        return .nominal
+    }
+
     private func invalidateBackgroundActivitySession() {
+        backgroundDiagnostics?.cancel()
+        backgroundDiagnostics = nil
         if #available(iOS 17.0, *) {
             (backgroundActivitySession as? CLBackgroundActivitySession)?.invalidate()
         }
@@ -371,6 +415,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     private func startBackgroundLocation(forceRestart: Bool = false) {
+        guard pendingPulse == nil else { return }
         let status = locationManager.authorizationStatus
         if status == .notDetermined {
             locationManager.requestAlwaysAuthorization()
@@ -380,9 +425,9 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         }
 
         if forceRestart {
+            subscriptionGeneration &+= 1
             locationManager.stopUpdatingLocation()
             isLocationUpdating = false
-            invalidateBackgroundActivitySession()
         }
 
         guard status == .authorizedWhenInUse || status == .authorizedAlways else {
@@ -399,9 +444,8 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         if !isLocationUpdating {
             locationManager.startUpdatingLocation()
             isLocationUpdating = true
-            if subscriptionActivatedAt == 0 {
-                subscriptionActivatedAt = Self.monotonicNow
-            }
+            subscriptionActivatedAt = LocationDiagnosticClock.now
+            lastLocationCallbackAt = nil
         }
     }
 
@@ -462,7 +506,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     /// Low-wakeup 30s health check with generous 5s timer leeway so iOS coalesces CPU wakeups.
-    /// Only touches `CLLocationManager` if updates genuinely stalled for > 25s or stopped.
+    /// Fixed mode uses accepted measurements. Motion retains its raw callback timeout.
     private func startWatchdog() {
         stopWatchdog()
         let timer = DispatchSource.makeTimerSource(queue: .main)
@@ -473,23 +517,18 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
                 let status = self.locationManager.authorizationStatus
                 guard status == .authorizedAlways || status == .authorizedWhenInUse else { return }
 
-                let referenceTime = self.lastLocationCallbackAt > 0
-                    ? self.lastLocationCallbackAt
-                    : self.subscriptionActivatedAt
-                let threshold = self.stallThresholdProvider?() ?? LocationConfirmationFilter.stallTimeout
-                let stalled = referenceTime > 0
-                    && (Self.monotonicNow - referenceTime) >= threshold
+                guard self.pendingPulse == nil else { return }
                 if !self.isLocationUpdating {
-                    self.startBackgroundLocation(forceRestart: false)
-                    self.emitStatus("keepalive_location_restarted")
-                } else if self.onStallCheck?() == true {
-                    // Replayed callbacks can mask an outage. Do not cancel the
-                    // requested restart with a second nudge in the same tick.
-                    return
-                } else if stalled {
-                    self.nudgeLocationSubscription()
-                    self.emitStatus("keepalive_location_stalled_nudged")
+                    self.startBackgroundLocation()
+                    if self.isLocationUpdating { self.emitStatus("keepalive_location_restarted") }
                 }
+                guard LocationStallRecovery.needsFallbackNudge(
+                    handled: self.onStallCheck?(),
+                    reference: self.lastLocationCallbackAt ?? self.subscriptionActivatedAt,
+                    now: LocationDiagnosticClock.now
+                ) else { return }
+                self.nudgeLocationSubscription()
+                self.emitStatus("keepalive_location_stalled_nudged")
             }
         }
         timer.resume()
@@ -521,8 +560,10 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
 
     @objc private func handleDidEnterBackground() {
         guard isActive else { return }
-        if locationSubscriptionActive {
-            startBackgroundLocation(forceRestart: false)
+        if pendingPulse != nil {
+            finishPulse()
+        } else if locationSubscriptionActive {
+            startBackgroundLocation()
         } else {
             renewBackgroundTask(name: "iReloc.BackgroundTransition")
         }
@@ -531,17 +572,38 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
 
     @objc private func handleWillEnterForeground() {
         guard isActive else { return }
-        // Settings may have changed before the authorization delegate is delivered.
-        let status = locationManager.authorizationStatus
-        let accuracy = locationManager.accuracyAuthorization
-        if authorizationReport.isNew(status, accuracy) { onAuthorizationChange?(status, accuracy) }
-        if locationSubscriptionActive {
-            startBackgroundLocation(forceRestart: false)
-            if !keepTransientTaskActive {
-                endBackgroundTask()
-            }
+        reconcileAuthorization(authorizationStatus, accuracyAuthorization)
+        if locationSubscriptionActive && !keepTransientTaskActive && pendingPulse == nil {
+            endBackgroundTask()
         }
         emitStatus("app_foreground", appStateOverride: "foreground")
+    }
+
+    /// Called once the app is actually active, after willEnterForeground.
+    func applicationDidBecomeActive() {
+        guard isActive else { return }
+        reconcileAuthorization(authorizationStatus, accuracyAuthorization)
+    }
+
+    /// Settings can change before the delegate runs. Apply the same resource
+    /// policy on activation, without replaying the other manager's old status.
+    private func reconcileAuthorization(_ status: CLAuthorizationStatus, _ accuracy: CLAccuracyAuthorization) {
+        if authorizationReport.isNew(status, accuracy) { onAuthorizationChange?(status, accuracy) }
+        guard isActive else { return }
+        let wasBlocked = lastAuthStatus == .denied || lastAuthStatus == .restricted
+        lastAuthStatus = status
+        if status == .denied || status == .restricted {
+            isLocationUpdating = false
+            cancelPendingLocationOperation()
+            invalidateBackgroundActivitySession()
+            reportBackgroundStatus(status == .denied ? .denied : .restricted)
+        } else if locationSubscriptionActive {
+            if wasBlocked && isAuthorized {
+                refreshAfterLocationToggle()
+            } else {
+                startBackgroundLocation()
+            }
+        }
     }
 
     // MARK: - CLLocationManagerDelegate
@@ -550,30 +612,16 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         let newStatus = manager.authorizationStatus
         let newAccuracy = manager.accuracyAuthorization
         deliveryContext.runOnMainActor { [weak self] in
-            guard let self else { return }
-            _ = self.authorizationReport.isNew(newStatus, newAccuracy)
-            self.onAuthorizationChange?(newStatus, newAccuracy)
-            guard self.isActive else { return }
-            let recovered = (self.lastAuthStatus == .denied || self.lastAuthStatus == .restricted)
-                && (newStatus == .authorizedAlways || newStatus == .authorizedWhenInUse)
-            self.lastAuthStatus = newStatus
-            if newStatus == .denied || newStatus == .restricted {
-                self.isLocationUpdating = false
-                self.invalidateBackgroundActivitySession()
-            } else if recovered {
-                self.refreshAfterLocationToggle()
-            } else if self.locationSubscriptionActive {
-                self.startBackgroundLocation(forceRestart: false)
-            }
+            self?.reconcileAuthorization(newStatus, newAccuracy)
         }
     }
 
     public nonisolated func locationManagerDidPauseLocationUpdates(_ manager: CLLocationManager) {
         deliveryContext.runOnMainActor { [weak self] in
-            guard let self, self.isActive, self.locationSubscriptionActive else { return }
+            guard let self, self.isActive, self.locationSubscriptionActive, self.pendingPulse == nil else { return }
             self.isLocationUpdating = false
-            self.startBackgroundLocation(forceRestart: false)
-            self.emitStatus("keepalive_location_resumed_after_pause")
+            self.startBackgroundLocation()
+            if self.isLocationUpdating { self.emitStatus("keepalive_location_resumed_after_pause") }
         }
     }
 
@@ -585,7 +633,8 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
             let delivery = self.deliveryContext.processing(receipt)
             LocationDiagnosticSource.keepalive.reportBatch(locations, delivery: delivery, to: self.onDiagnostic)
             if loc.horizontalAccuracy >= 0 { self.errorDiagnostics.reset() }
-            self.lastLocationCallbackAt = Self.monotonicNow
+            let reference = self.lastLocationCallbackAt ?? self.subscriptionActivatedAt ?? receipt.receivedAt
+            self.lastLocationCallbackAt = max(reference, receipt.receivedAt)
             if !self.keepTransientTaskActive && self.backgroundTaskID != .invalid {
                 self.endBackgroundTask()
             }

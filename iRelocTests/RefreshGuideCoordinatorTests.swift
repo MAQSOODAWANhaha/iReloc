@@ -123,6 +123,7 @@ final class RefreshGuideCoordinatorTests: XCTestCase {
                 }
             }
             guide.beginRetry()
+            XCTAssertFalse(guide.hasStarted(.recovery))
             guide.sawServicesDisabled = true
             end(guide, display)
             XCTAssertFalse(kinds.contains { guide.hasStarted($0) }, name)

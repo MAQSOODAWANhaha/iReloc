@@ -112,6 +112,10 @@ struct LocationObservationWindow {
         now < (lastTimestamp ?? start)
     }
 
+    func gapBeforeStart(_ timestamp: Date) -> TimeInterval? {
+        timestamp < start ? start.timeIntervalSince(timestamp) : nil
+    }
+
     /// Only an accepted sample advances the window. Count a rejected callback once.
     mutating func ingest(timestamp: Date, now: Date, authorized: Bool = true, reducedAccuracy: Bool = false) -> Rejection? {
         guard authorized else { return .unauthorized }

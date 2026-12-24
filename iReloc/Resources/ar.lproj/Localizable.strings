@@ -611,6 +611,7 @@
 "map.fixed.reconnecting.detail" = "تجري إعادة الاتصال بالملحق في انتظار استئناف تحديثات الموقع.";
 "map.fixed.awaiting_dwell.title" = "بانتظار استقرار الموقع…";
 "map.fixed.awaiting_dwell.detail" = "تطابق آخر موقع مع الهدف. يجري التحقق من ثبات الموقع.";
+"map.fixed.restoring_updates.detail" = "جارٍ استعادة تحديثات الموقع…";
 "map.fixed.measured.last_report" = "آخر قراءة على بُعد %@ من الهدف";
 "map.fixed.awaiting_update.historical_detail" = "كان آخر موقع مؤكّد على بُعد %@ من الهدف قبل %d ثانية. بانتظار قراءة جديدة.";
 "map.fixed.target_line" = "الهدف %.4f, %.4f · %.0fm";
@@ -643,3 +644,5 @@
 "map.fixed.recovery.outside_target" = "ما زال موقع الملحق بعيدًا عن الهدف.";
 "map.fixed.recovery.incomplete_confirmation" = "وصلت قراءة مطابقة ولا يزال الموقع المستهدف قيد التحقق.";
 "notification.location_lost.body" = "آخر قراءة للموقع بعيدة عن الهدف. افتح iReloc للتحقق من حالة الاستعادة.";
+"notification.location_silent.title" = "توقفت تحديثات الموقع";
+"notification.location_silent.body" = "لم تصل قراءة موقع صالحة جديدة منذ دقيقتين. افتح iReloc للتحقق من حالة الموقع.";

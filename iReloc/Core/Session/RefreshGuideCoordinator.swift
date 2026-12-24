@@ -96,6 +96,7 @@ final class RefreshGuideCoordinator {
 
     /// Ask for another off/on cycle within the same guide.
     func beginRetry() {
+        cancel(.recovery)
         retryCount += 1
         sawServicesDisabled = false
     }

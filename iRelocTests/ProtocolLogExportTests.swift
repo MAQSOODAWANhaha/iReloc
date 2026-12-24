@@ -106,6 +106,42 @@ final class ProtocolLogExportTests: XCTestCase {
         for row in result.suffix(2) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
     }
 
+    func testBackgroundActivityAndRestartFieldsAreScopedAndTyped() throws {
+        let statuses = BackgroundSessionStatus.allCases.map {
+            ProtocolEvent(name: "keepalive_background_session", detail: #"{"background_session_status":"\#($0.rawValue)"}"#)
+        }
+        let statusRows = try rows(statuses)
+        XCTAssertEqual(statusRows.compactMap { $0["background_session_status"] as? String },
+                       BackgroundSessionStatus.allCases.map(\.rawValue))
+
+        let result = try rows([
+            ProtocolEvent(name: "location_stall_recovery",
+                          detail: #"{"reason":"applied","stall_trigger":"post_refresh","before_window_gap_ms":26}"#),
+            ProtocolEvent(name: "location_stall_recovery", detail: #"{"reason":"sample_received","stall_trigger":"foreground"}"#),
+            ProtocolEvent(name: "location_silence_notified", detail: #"{"notification_outcome":"scheduled"}"#),
+            ProtocolEvent(name: "location_stall_recovery",
+                          detail: #"{"reason":"requested","stall_trigger":"subscription","lon":-99}"#),
+            ProtocolEvent(name: "keepalive_background_session", detail: #"{"background_session_status":"PRIVATE","lat":32}"#),
+            ProtocolEvent(name: "location_stall_recovery", detail: #"{"reason":"PRIVATE","stall_trigger":"PRIVATE","lon":-99}"#),
+            ProtocolEvent(name: "message", detail: #"{"stall_trigger":"manual","background_session_status":"nominal","before_window_gap_ms":9}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"notification_outcome":"scheduled","stall_trigger":"watchdog"}"#)
+        ])
+        XCTAssertEqual(result[0]["reason"] as? String, "applied")
+        XCTAssertEqual(result[0]["stall_trigger"] as? String, "post_refresh")
+        XCTAssertEqual(result[0]["before_window_gap_ms"] as? Int, 26)
+        XCTAssertEqual(result[1]["reason"] as? String, "sample_received")
+        XCTAssertEqual(result[1]["stall_trigger"] as? String, "foreground")
+        XCTAssertEqual(result[2]["notification_outcome"] as? String, "scheduled")
+        XCTAssertEqual(result[3]["stall_trigger"] as? String, "subscription")
+        XCTAssertNil(result[3]["lon"])
+        for row in result.dropFirst(4) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
+
+        for input in ["true", "-1", "1.25", "60001", #""PRIVATE""#] {
+            let event = ProtocolEvent(name: "refresh_required", detail: #"{"before_window_gap_ms":\#(input)}"#)
+            XCTAssertNil(try rows([event])[0]["before_window_gap_ms"])
+        }
+    }
+
     func testRecoveryTerminalEventsKeepOnlyTheApplicableOutcome() throws {
         let result = try rows([
             ProtocolEvent(name: "real_location_recovery_ended", detail: #"{"recovery_attempt":2,"recovery_result":"timeout"}"#),
