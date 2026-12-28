@@ -1,7 +1,7 @@
 import Foundation
 
-/// One fixed-target delivery outage. A new transport subscription changes which
-/// measurements may confirm the target, but does not change this clock.
+/// Delivery belongs to the fixed session. Targets and subscriptions have
+/// independent admission windows, but share the same listener and retry budget.
 struct LocationStallRecovery {
     enum Trigger: String {
         case foreground, manual, watchdog, subscription
@@ -18,28 +18,29 @@ struct LocationStallRecovery {
         let id = UUID()
         let trigger: Trigger
         let requestedAt: TimeInterval
+        let attempt: Int
+        /// Only a first attempt triggered by the delivery deadline has a silence threshold.
+        let silenceThreshold: TimeInterval?
     }
 
     struct Report {
         let request: Request
         let reason: Reason
         var verificationDeadline: TimeInterval?
-
-        var fields: [String: Any] {
-            ["stall_trigger": request.trigger.rawValue, "reason": reason.rawValue]
-        }
     }
 
     private enum Phase {
         case idle
-        case armed
+        case armed(minimumSilence: TimeInterval)
         case servicesRestored(at: TimeInterval)
         case requested(Request)
         case observing(Request, appliedAt: TimeInterval, deadline: TimeInterval)
-        case exhausted
+        case backoff(until: TimeInterval)
+        case exhausted(delivered: Bool)
     }
 
     static let alertDelay: TimeInterval = 120
+    private static let retryDelay: TimeInterval = 30
     private var phase = Phase.idle
     private var lastAcceptedAt: TimeInterval?
     private var nudged = false
@@ -48,6 +49,11 @@ struct LocationStallRecovery {
     static func needsFallbackNudge(handled: Bool?, reference: TimeInterval?, now: TimeInterval) -> Bool {
         guard handled != true, let reference else { return false }
         return now - reference >= LocationConfirmationFilter.stallTimeout
+    }
+
+    var isIdle: Bool {
+        if case .idle = phase { return true }
+        return false
     }
 
     var isRecovering: Bool {
@@ -70,8 +76,18 @@ struct LocationStallRecovery {
         return false
     }
 
+    var isBackingOff: Bool {
+        if case .backoff = phase { return true }
+        return false
+    }
+
     var exhausted: Bool {
         if case .exhausted = phase { return true }
+        return false
+    }
+
+    var deliveryFailed: Bool {
+        if case .exhausted(delivered: false) = phase { return true }
         return false
     }
 
@@ -85,11 +101,23 @@ struct LocationStallRecovery {
         return lastAcceptedAt.map { $0 + Self.alertDelay }
     }
 
+    func silenceThreshold(for decision: ConfirmationDecision) -> TimeInterval {
+        switch phase {
+        case .armed(let minimumSilence):
+            return max(minimumSilence, decision.prolongedSilenceThreshold)
+        case .requested(let request), .observing(let request, _, _):
+            return request.silenceThreshold ?? decision.prolongedSilenceThreshold
+        default:
+            return decision.prolongedSilenceThreshold
+        }
+    }
+
     func deadline(for decision: ConfirmationDecision) -> TimeInterval? {
         switch phase {
-        case .armed: return lastAcceptedAt.map { $0 + decision.prolongedSilenceThreshold }
+        case .armed: return lastAcceptedAt.map { $0 + silenceThreshold(for: decision) }
         case .servicesRestored(let start): return start + decision.awaitingUpdateThreshold
         case .observing(_, _, let deadline): return deadline
+        case .backoff(let deadline): return deadline
         default: return nil
         }
     }
@@ -114,9 +142,10 @@ struct LocationStallRecovery {
         return true
     }
 
-    mutating func request(_ trigger: Trigger, at now: TimeInterval) -> Request {
+    mutating func request(_ trigger: Trigger, at now: TimeInterval, silenceThreshold: TimeInterval? = nil) -> Request {
         let source = awaitingServiceFix && trigger != .subscription ? Trigger.postRefresh : trigger
-        let request = Request(trigger: source, requestedAt: now)
+        let request = Request(trigger: source, requestedAt: now, attempt: isBackingOff ? 2 : 1,
+                              silenceThreshold: silenceThreshold)
         phase = .requested(request)
         return request
     }
@@ -126,12 +155,24 @@ struct LocationStallRecovery {
         return pending == request
     }
 
+    /// A newly authorized listener has no accepted delivery yet. Its guide owns
+    /// the next step. Only an established feed gets one delayed second attempt.
+    private func afterFailure(_ request: Request, at failure: TimeInterval) -> Phase {
+        guard request.attempt == 1, lastAcceptedAt != nil else { return .exhausted(delivered: false) }
+        return .backoff(until: failure + Self.retryDelay)
+    }
+
     /// Only the completion of the outstanding physical operation can start the timer.
     mutating func complete(_ request: Request, started: Bool, at now: TimeInterval,
                            timeout: TimeInterval) -> Report? {
         guard isPending(request) else { return nil }
-        phase = started ? .observing(request, appliedAt: now, deadline: now + timeout) : .exhausted
-        return Report(request: request, reason: started ? .applied : .failed)
+        guard started else {
+            phase = afterFailure(request, at: now)
+            return Report(request: request, reason: .failed)
+        }
+        let deadline = now + timeout
+        phase = .observing(request, appliedAt: now, deadline: deadline)
+        return Report(request: request, reason: .applied, verificationDeadline: deadline)
     }
 
     /// A delayed callback may reach the main actor after the restart.
@@ -148,7 +189,7 @@ struct LocationStallRecovery {
         defer { if cancelling { self = Self() } }
         switch phase {
         case .observing(let request, _, let deadline) where now >= deadline:
-            phase = .exhausted
+            phase = afterFailure(request, at: deadline)
             return Report(request: request, reason: .noSample)
         case .requested(let request), .observing(let request, _, _):
             return cancelling ? Report(request: request, reason: .cancelled) : nil
@@ -158,16 +199,22 @@ struct LocationStallRecovery {
 
     /// Only admitted, timestamp-checked measurements enter here. A poor fix
     /// restores delivery. Only confirmation grants another restart.
-    mutating func accepted(at now: TimeInterval, confirmed: Bool) -> Report? {
+    mutating func accepted(at now: TimeInterval, confirmed: Bool, minimumSilence: TimeInterval = 0) -> Report? {
         var report = settle(at: now)
         if case .observing(let request, _, let deadline) = phase {
             report = Report(request: request, reason: .sampleReceived, verificationDeadline: deadline)
-            phase = .exhausted
         }
         lastAcceptedAt = now
         nudged = false
-        endServiceWait()
-        if confirmed { phase = .armed }
+        if confirmed || isArmed {
+            // Resetting target cadence cannot shorten this reading's watch.
+            // A newly negotiated slower subscription may still extend it.
+            phase = .armed(minimumSilence: minimumSilence)
+        } else if isRecovering || isBackingOff || deliveryFailed {
+            phase = .exhausted(delivered: true)
+        } else {
+            endServiceWait()
+        }
         return report
     }
 }

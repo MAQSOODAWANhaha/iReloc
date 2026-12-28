@@ -31,9 +31,10 @@ enum LocationDiagnosticDetail {
     static func event(_ name: String, fixed: Bool, hasRecoveryResult: Bool) -> Self {
         guard fixed else { return .full }
         switch name {
-        case "location_recovery_result", "auto_lock_reconnect": return .recovery
+        case "location_recovery_result", "auto_lock_reconnect", "location_stall_recovery": return .recovery
         case "app_foreground", "app_background", "session_ended", "session_stop_requested": return .lifecycle
-        case "location_loss_notified", "location_silence_notified", "keepalive_background_session": return .action
+        case "location_loss_notified", "location_silence_notified", "keepalive_background_session",
+             "keepalive_location_pulsed": return .action
         case "refresh_required", "location_observation_advisory": return hasRecoveryResult ? .action : .full
         case "accessory_location_confirmed", "accessory_lock_lost", "location_quality_degraded",
              "location_quality_recovered", "location_update_silent": return .transition
@@ -44,6 +45,10 @@ enum LocationDiagnosticDetail {
 
 extension LocationFixAssessment {
     var sourceLabel: String {
+        Self.sourceLabel(accessory: accessory, simulated: simulated)
+    }
+
+    static func sourceLabel(accessory: Bool?, simulated: Bool?) -> String {
         if simulated == true { return "simulated" }
         guard let accessory else { return "unknown" }
         return accessory ? "accessory" : "non_accessory"
@@ -101,6 +106,15 @@ struct LocationSessionDiagnostics {
         var duration: Double { ((last - start) * 1000).rounded() / 1000 }
     }
 
+    // A physical restart can span several subscription and target windows.
+    private struct RestartEvidence {
+        var appliedAt: TimeInterval?
+        var deadline: TimeInterval?
+        var latestEarlyReceipt: TimeInterval?
+        var windowGapMS: Int?
+        var lastRejectedSource: String?
+    }
+
     private(set) var network: DiagnosticNetwork = .unknown
     private(set) var sessionID: UUID?
     private(set) var recoverySessionID: UUID?
@@ -120,6 +134,7 @@ struct LocationSessionDiagnostics {
     private var lastConfirmedCallback: SampleTiming?
     private var lastFix: LocationFixAssessment?
     private var beforeWindowGapMS: Int?
+    private var restartEvidence: RestartEvidence?
     private var windowRevision = 0
     private var callbackCount = 0
     private var deliveryDelay: TimeInterval?
@@ -325,20 +340,58 @@ struct LocationSessionDiagnostics {
     }
     mutating func recordLoss() { losses += 1 }
 
+    mutating func stallFields(_ report: LocationStallRecovery.Report, now: TimeInterval) -> [String: Any] {
+        var fields: [String: Any] = [
+            "stall_trigger": report.request.trigger.rawValue,
+            "stall_attempt": report.request.attempt,
+            "reason": report.reason.rawValue
+        ]
+        switch report.reason {
+        case .requested:
+            restartEvidence = RestartEvidence()
+            if let threshold = report.request.silenceThreshold {
+                fields["stall_threshold_s"] = (threshold * 1000).rounded() / 1000
+            }
+        case .applied:
+            restartEvidence?.appliedAt = now
+            restartEvidence?.deadline = report.verificationDeadline
+        case .noSample, .sampleReceived, .failed, .cancelled:
+            fields["last_rejected_source"] = restartEvidence?.lastRejectedSource
+            fields["before_window_gap_ms"] = restartEvidence?.windowGapMS
+            if let start = restartEvidence?.appliedAt, let receipt = restartEvidence?.latestEarlyReceipt {
+                fields["before_restart_gap_ms"] = Int((min(60, max(0, start - receipt)) * 1000).rounded())
+            }
+            restartEvidence = nil
+        }
+        return fields
+    }
+
     mutating func recordIgnoredSample(
         _ reason: LocationObservationWindow.Rejection, delivery: LocationDelivery? = nil,
-        beforeWindowGap: TimeInterval? = nil,
+        beforeWindowGap: TimeInterval? = nil, location: LiveLocationTelemetry? = nil,
         now: TimeInterval = LocationDiagnosticClock.now
     ) {
         guard sessionID != nil else { return }
         recordCallback(delivery, now: now)
         // Queued pre-restart callbacks and duplicates supply no new evidence.
-        if reason != .duplicate && reason != .beforeWindow { evidence.breakStreak() }
+        if reason != .duplicate && reason != .beforeWindow && reason != .beforeRestart { evidence.breakStreak() }
         ignored[reason, default: 0] += 1
+        var gapMS: Int?
         if reason == .beforeWindow, let gap = beforeWindowGap, gap.isFinite, gap >= 0 {
             let ms = Int((min(gap, 60) * 1000).rounded())
             beforeWindowGapMS = min(beforeWindowGapMS ?? ms, ms)
+            gapMS = ms
         }
+        guard var restart = restartEvidence, now < (restart.deadline ?? .infinity) else { return }
+        restart.lastRejectedSource = LocationFixAssessment.sourceLabel(
+            accessory: location?.isProducedByAccessory, simulated: location?.isSimulatedBySoftware
+        )
+        if reason == .beforeRestart {
+            let receipt = delivery?.receivedAt ?? now
+            restart.latestEarlyReceipt = max(restart.latestEarlyReceipt ?? receipt, receipt)
+        }
+        if let gapMS { restart.windowGapMS = min(restart.windowGapMS ?? gapMS, gapMS) }
+        restartEvidence = restart
     }
 
     private mutating func recordCallback(_ delivery: LocationDelivery?, now: TimeInterval) {
@@ -543,15 +596,12 @@ struct LocationSessionDiagnostics {
         if detail == .full || decision.requiresStrictReconfirmation {
             fields["requires_strict_reconfirmation"] = decision.requiresStrictReconfirmation
         }
-        if detail == .full {
-            fields["awaiting_recovery_dwell"] = decision.awaitingRecoveryDwell
-            fields["stall_threshold_s"] = (decision.prolongedSilenceThreshold * 1000).rounded() / 1000
-        }
+        if detail == .full { fields["awaiting_recovery_dwell"] = decision.awaitingRecoveryDwell }
     }
 
     func evidenceFields(silenceLimit: TimeInterval, now: TimeInterval = LocationDiagnosticClock.now,
                         decision: ConfirmationDecision? = nil, detail: LocationDiagnosticDetail = .full,
-                        includesMeasurement: Bool = false) -> [String: Any] {
+                        includesMeasurement: Bool = false, stallThreshold: TimeInterval? = nil) -> [String: Any] {
         let status = callbackStatus(silenceLimit, now)
         let current = status == "recent"
         var fields: [String: Any] = ["position_status": current ? evidence.position : "unknown"]
@@ -584,6 +634,10 @@ struct LocationSessionDiagnostics {
         if let initialReason { fields["initial_reason"] = initialReason }
         if let decision, detail != .lifecycle {
             addDecisionFields(decision, to: &fields, detail: detail)
+            if detail == .full {
+                let threshold = stallThreshold ?? decision.prolongedSilenceThreshold
+                fields["stall_threshold_s"] = (threshold * 1000).rounded() / 1000
+            }
         }
         if !includesMeasurement, let lastAccepted, let fix = lastFix {
             fields["last_fix_age_s"] = ((max(0, now - lastAccepted.processedAt) + fix.age) * 1000).rounded() / 1000
@@ -706,9 +760,11 @@ struct LocationSessionDiagnostics {
         default: break
         }
         if waiting == .waitingInitialConfirmation {
-            return result(waiting, refreshRequested ? .recommendRecovery : .manualRefresh)
+            let silent = stallRetryBlocked && freshness != "recent"
+            return result(waiting, refreshRequested ? .recommendRecovery : .manualRefresh,
+                          notice: silent ? .noUpdates : nil)
         }
-        return result(waiting, refreshRequested ? .optionalRecovery : .none)
+        return result(waiting, refreshRequested || stallRetryBlocked ? .optionalRecovery : .none)
     }
 
     func measuredSummary(decision: ConfirmationDecision, accuracyDegrading: Bool = false) -> FixedMeasuredSummary? {

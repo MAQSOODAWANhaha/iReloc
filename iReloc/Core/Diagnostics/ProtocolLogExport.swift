@@ -222,7 +222,8 @@ enum ProtocolLogExport {
     ]
 
     private static func safeValue(_ value: Any, for key: String, event: String) -> Any? {
-        if event == "keepalive_background_session", key == "background_session_status", let status = value as? String {
+        if key == "background_session_status", event == "keepalive_background_session" || event == "location_stall_recovery",
+           let status = value as? String {
             return BackgroundSessionStatus(rawValue: status)?.rawValue
         }
         if event == "location_stall_recovery", let text = value as? String {
@@ -244,7 +245,8 @@ enum ProtocolLogExport {
            let count = value as? Int, count >= 0 { return count }
         if key == "network_at_processing", event == "location_sample" || event.hasPrefix("location_batch_"),
            let path = value as? String, networks.contains(path) { return path }
-        if event == "location_sample", key == "previous_fix_source", let text = value as? String,
+        if (event == "location_sample" && key == "previous_fix_source")
+            || (event == "location_stall_recovery" && key == "last_rejected_source"), let text = value as? String,
            evidenceChoices["last_fix_source"]?.contains(text) == true { return text }
         if evidenceEvents.contains(event) {
             if key == "recovery_outcome", event == "location_recovery_result", let text = value as? String {
@@ -292,7 +294,19 @@ enum ProtocolLogExport {
             || event == "refresh_started" || event == "refresh_countdown_started" || event == "auto_lock_nudge"
             || event.hasPrefix("keepalive_")
             || event.hasPrefix("location_batch_")
-        if diagnostic, key == "before_window_gap_ms", let number = value as? NSNumber,
+        if key == "stall_attempt" || key == "raw_callback_count" || key == "ignored_before_restart" {
+            guard diagnostic, let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let count = value as? Int, count >= 0 else { return nil }
+            if key == "stall_attempt" {
+                return event == "location_stall_recovery" && (1...2).contains(count) ? count : nil
+            }
+            if key == "raw_callback_count" {
+                return LocationActivityDiagnostics.callbackCheckpoints.contains(event) ? count : nil
+            }
+            return count
+        }
+        if (diagnostic && key == "before_window_gap_ms") || (event == "location_stall_recovery" && key == "before_restart_gap_ms"),
+           let number = value as? NSNumber,
            CFGetTypeID(number) != CFBooleanGetTypeID(), let gap = value as? Int, (0...60_000).contains(gap) {
             return gap
         }
@@ -311,7 +325,7 @@ enum ProtocolLogExport {
             || (key == "is_low_accuracy" && accuracyEvents.contains(event))
             || (event == "keepalive_location_activated" && key == "forced_restart")
             || (event == "session_started" && (key == "micro_jitter" || key == "drift_nudges_enabled"))
-            || (key == "listener_active" && ["subscription_resumed", "app_background", "app_foreground"].contains(event))
+            || (key == "listener_active" && ["subscription_resumed", "app_background", "app_foreground", "location_stall_recovery"].contains(event))
             || (evidenceEvents.contains(event) && (
                 key == "awaiting_second_fix" || key == "candidate_expired"
                 || key == "vertical_risk" || key == "has_historical_confirmation"

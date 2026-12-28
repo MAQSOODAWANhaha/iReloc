@@ -90,7 +90,7 @@ final class ProtocolLogExportTests: XCTestCase {
 
     func testStallRecoveryIsDistinctFromPositionConfirmationAndRedactsUnexpectedFields() throws {
         let result = try rows([
-            ProtocolEvent(name: "location_stall_recovery", detail: #"{"reason":"requested","callback_status":"unusable","position_status":"unknown","confirmed":false}"#),
+            ProtocolEvent(name: "location_stall_recovery", detail: #"{"reason":"requested","callback_status":"unusable","position_status":"unknown","confirmed":false,"stall_threshold_s":72}"#),
             ProtocolEvent(name: "keepalive_location_pulsed", detail: #"{"callback_status":"silent","last_fix_age_s":40,"lat":"PRIVATE"}"#),
             ProtocolEvent(name: "location_sample", detail: #"{"after_stall_request_s":1.25,"reason":"awaiting_stability","confirmed":false}"#),
             ProtocolEvent(name: "location_stall_recovery", detail: #"{"reason":"no_sample","callback_status":"silent"}"#),
@@ -98,6 +98,7 @@ final class ProtocolLogExportTests: XCTestCase {
             ProtocolEvent(name: "location_sample", detail: #"{"after_stall_request_s":-1}"#)
         ])
         XCTAssertEqual(result[0]["reason"] as? String, "requested")
+        XCTAssertEqual(result[0]["stall_threshold_s"] as? Double, 72)
         XCTAssertEqual(result[0]["position_status"] as? String, "unknown")
         XCTAssertEqual(result[1]["last_fix_age_s"] as? Double, 40)
         XCTAssertEqual(result[2]["after_stall_request_s"] as? Double, 1.25)
@@ -140,6 +141,25 @@ final class ProtocolLogExportTests: XCTestCase {
             let event = ProtocolEvent(name: "refresh_required", detail: #"{"before_window_gap_ms":\#(input)}"#)
             XCTAssertNil(try rows([event])[0]["before_window_gap_ms"])
         }
+    }
+
+    func testDeliveryHandoffExportsOnlyScopedCountsAndKnownStatus() throws {
+        let detail = #"{"stall_attempt":2,"listener_active":true,"background_session_status":"pending","raw_callback_count":165,"ignored_before_restart":1,"before_restart_gap_ms":7,"before_window_gap_ms":4,"last_rejected_source":"simulated"}"#
+        let result = try rows([
+            ProtocolEvent(name: "location_stall_recovery", detail: detail),
+            ProtocolEvent(name: "message", detail: detail),
+            ProtocolEvent(name: "location_stall_recovery",
+                          detail: #"{"background_session_status":"PRIVATE","last_rejected_source":"PRIVATE","stall_attempt":3,"raw_callback_count":-1,"ignored_before_restart":0.1,"before_restart_gap_ms":60001,"latitude":35}"#),
+            ProtocolEvent(name: "location_stall_recovery",
+                          detail: #"{"stall_attempt":true,"raw_callback_count":1.5,"before_restart_gap_ms":false,"ignored_before_restart":"PRIVATE","listener_active":1,"lon":45}"#)
+        ])
+        XCTAssertNil(result[0]["redacted"])
+        XCTAssertEqual(result[0]["raw_callback_count"] as? Int, 165)
+        XCTAssertEqual(result[0]["stall_attempt"] as? Int, 2)
+        XCTAssertEqual(result[0]["background_session_status"] as? String, "pending")
+        XCTAssertEqual(result[0]["before_restart_gap_ms"] as? Int, 7)
+        XCTAssertEqual(result[0]["last_rejected_source"] as? String, "simulated")
+        for row in result.dropFirst() { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
     }
 
     func testRecoveryTerminalEventsKeepOnlyTheApplicableOutcome() throws {

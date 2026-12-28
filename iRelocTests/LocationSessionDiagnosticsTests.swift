@@ -544,6 +544,65 @@ final class LocationSessionDiagnosticsTests: XCTestCase {
         XCTAssertTrue(LocationSessionDiagnostics.isBackground(appState: nil, fallback: true))
     }
 
+    func testKeepAliveReceiptsCountBatchesBeforeProcessingAcrossForegroundChanges() {
+        let context = LocationDeliveryContext()
+        let activity = LocationActivityDiagnostics()
+        context.bind(activity)
+        let first = context.capture(batchCount: 3, keepalive: true)
+        activity.beginBackground()
+        _ = context.capture(batchCount: 1, keepalive: false)
+        _ = context.capture(batchCount: 1, keepalive: true)
+        let foreground = activity.fields(for: "app_foreground")
+        XCTAssertEqual(first.activity?.rawCallbackCount, 1)
+        XCTAssertEqual(activity.receivedCallbackCount, 2)
+        XCTAssertEqual(foreground["raw_callback_count"] as? Int, 2)
+        XCTAssertEqual(foreground["background_callback_count"] as? Int, 1)
+        XCTAssertEqual(activity.fields(for: "location_stall_recovery")["raw_callback_count"] as? Int, 2)
+        XCTAssertNil(activity.fields(for: "location_sample")["raw_callback_count"])
+        let replacement = LocationActivityDiagnostics()
+        context.bind(replacement)
+        XCTAssertEqual(replacement.fields(for: "location_stall_recovery")["raw_callback_count"] as? Int, 0)
+    }
+
+    func testRestartRejectionsSurviveSubscriptionHandoffOnlyForTheirAttempt() throws {
+        var log = LocationSessionDiagnostics()
+        log.start(UUID(), now: 0, fixed: true)
+        var watch = LocationStallRecovery()
+        _ = watch.accepted(at: 1, confirmed: true)
+        let first = watch.request(.watchdog, at: 46)
+        _ = log.stallFields(.init(request: first, reason: .requested), now: 46)
+        log.recordIgnoredSample(.beforeRestart, now: 46.1)
+        log.listenerRestarted()
+        let applied = try XCTUnwrap(watch.complete(first, started: true, at: 46.25, timeout: 20))
+        _ = log.stallFields(applied, now: 46.25)
+        log.recordIgnoredSample(.beforeRestart, delivery: .init(receivedAt: 46.24, batchCount: 1), now: 46.26)
+        log.recordIgnoredSample(.beforeWindow, beforeWindowGap: 0.003, now: 46.27)
+        log.resetWindow(now: 46.28)
+        let cached = LiveLocationTelemetry(latitude: 0, longitude: 0, altitude: 0, horizontalAccuracy: 5,
+                                           verticalAccuracy: 9.5, speed: 0, isSimulatedBySoftware: false,
+                                           isProducedByAccessory: true, timestamp: time(0))
+        log.recordIgnoredSample(.beforeWindow, beforeWindowGap: 46.5, location: cached, now: 46.3)
+        log.targetChanged(now: 48)
+        log.recordIgnoredSample(.beforeWindow, beforeWindowGap: 0.001, now: 66.25)
+        let fields = log.stallFields(try XCTUnwrap(watch.settle(at: 67)), now: 67)
+        XCTAssertEqual(fields["before_restart_gap_ms"] as? Int, 10)
+        XCTAssertEqual(fields["before_window_gap_ms"] as? Int, 3)
+        XCTAssertEqual(fields["last_rejected_source"] as? String, "accessory")
+        XCTAssertEqual(fields["stall_attempt"] as? Int, 1)
+        XCTAssertEqual(log.context(now: 67)["ignored_before_restart"] as? Int, 2)
+        XCTAssertEqual(log.context(now: 67)["ignored_before_window"] as? Int, 3)
+        XCTAssertEqual(log.context(now: 67)["sample_count"] as? Int, 0)
+
+        let second = watch.request(.foreground, at: 97)
+        _ = log.stallFields(.init(request: second, reason: .requested), now: 97)
+        let failed = try XCTUnwrap(watch.complete(second, started: false, at: 97.1, timeout: 20))
+        let retry = log.stallFields(failed, now: 97.1)
+        XCTAssertEqual(retry["stall_attempt"] as? Int, 2)
+        XCTAssertNil(retry["before_restart_gap_ms"])
+        XCTAssertNil(retry["before_window_gap_ms"])
+        XCTAssertNil(retry["last_rejected_source"])
+    }
+
     func testBackgroundActivityIncludesQuietEdgesAndDistinguishesSendsFromAcks() {
         let activity = LocationActivityDiagnostics()
         activity.record(.send, at: 1)

@@ -23,6 +23,11 @@ enum BackgroundSessionStatus: String, CaseIterable {
 final class LocationActivityDiagnostics: @unchecked Sendable {
     enum Signal: String, CaseIterable, Sendable { case loop, send, ack, callback }
 
+    static let callbackCheckpoints: Set<String> = [
+        "accessory_location_confirmed", "location_quality_degraded", "location_update_silent",
+        "location_stall_recovery", "subscription_resumed", "target_changed", "app_foreground", "refresh_required"
+    ]
+
     fileprivate struct Timing: Sendable {
         var last: TimeInterval?
         var gap: TimeInterval?
@@ -54,6 +59,7 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
         let time: TimeInterval
         let isBackground: Bool
         let ackCount: Int
+        let rawCallbackCount: Int
         fileprivate let backgroundStart: TimeInterval?
         fileprivate let foregroundStart: TimeInterval?
         fileprivate let timings: [Signal: Timing]
@@ -97,6 +103,7 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
     private var backgroundStart: TimeInterval?
     private var foregroundStart: TimeInterval?
     private var ackCount = 0
+    private var rawCallbackCount = 0
     private var sent: SentFix?
 
     func recordSent(_ fix: SentFix) {
@@ -106,6 +113,7 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
     }
 
     var lastSendAt: TimeInterval? { lock.withLock { timings[.send]?.last } }
+    var receivedCallbackCount: Int { lock.withLock { rawCallbackCount } }
 
     func record(_ signal: Signal, at time: TimeInterval? = nil, acknowledged: Int? = nil) {
         lock.lock()
@@ -134,13 +142,15 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let instant = time ?? LocationDiagnosticClock.now
+        rawCallbackCount += 1
         timings[.callback, default: Timing()].record(at: instant, backgroundStart: backgroundStart)
         return snapshot(at: instant)
     }
 
     private func snapshot(at time: TimeInterval, event: String? = nil) -> Snapshot {
         Snapshot(time: time, isBackground: backgroundStart != nil && event != "app_foreground",
-                 ackCount: ackCount, backgroundStart: event == "app_background" ? nil : backgroundStart,
+                 ackCount: ackCount, rawCallbackCount: rawCallbackCount,
+                 backgroundStart: event == "app_background" ? nil : backgroundStart,
                  foregroundStart: foregroundStart, timings: timings, sent: sent)
     }
 
@@ -155,6 +165,8 @@ final class LocationActivityDiagnostics: @unchecked Sendable {
             foregroundStart = instant
         }
         lock.unlock()
-        return includeTiming ? result.fields : ["is_background": result.isBackground, "ack_count": result.ackCount]
+        var fields = includeTiming ? result.fields : ["is_background": result.isBackground, "ack_count": result.ackCount]
+        if Self.callbackCheckpoints.contains(event) { fields["raw_callback_count"] = result.rawCallbackCount }
+        return fields
     }
 }

@@ -68,7 +68,7 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     private var subscriptionGeneration: UInt64 = 0
     private var pendingPulse: (@MainActor (Bool) -> Void)?
     private var backgroundDiagnostics: Task<Void, Never>?
-    private var backgroundStatus: BackgroundSessionStatus?
+    private(set) var backgroundStatus: BackgroundSessionStatus?
     private var isActive = false
     private var locationSubscriptionActive = false
     private(set) var listenerStartedAt: TimeInterval?
@@ -388,9 +388,11 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
                     self.reportBackgroundStatus(Self.status(for: diagnostic))
                 }
             } catch {
-                guard !Task.isCancelled, self?.backgroundActivitySession === session else { return }
-                self?.reportBackgroundStatus(.diagnosticsUnavailable)
+                // A failed stream and a normally finished one both stop reporting.
             }
+            guard !Task.isCancelled, let self, self.backgroundActivitySession === session else { return }
+            self.backgroundDiagnostics = nil
+            self.reportBackgroundStatus(.diagnosticsUnavailable)
         }
     }
 

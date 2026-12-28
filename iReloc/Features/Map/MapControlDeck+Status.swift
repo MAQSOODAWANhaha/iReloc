@@ -291,7 +291,7 @@ extension MapControlDeck {
                 )
             }
         case .waitingInitialConfirmation:
-            fixedFeedback(strings.tr("map.fixed.waiting_initial.detail"), presentation)
+            fixedFeedback(presentation.notice?.detail(in: strings) ?? strings.tr("map.fixed.waiting_initial.detail"), presentation)
         case .awaitingUpdate:
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let detail = fixedAwaitingUpdateDetail(summary: measured, now: LocationDiagnosticClock.now)

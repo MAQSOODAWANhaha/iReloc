@@ -69,12 +69,64 @@ private final class RecoveryFixture {
     func confirm() {
         if let result = recovery.lockConfirmed(at: clock.event) { outcomes.append(result.outcome) }
     }
+
+    @discardableResult
+    func confirmFixedTarget() -> LocationFixAssessment {
+        confirmation.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil), now: clock.event.wall)
+        let fix = LocationFixAssessment(range: .near, accessory: true, simulated: false, horizontal: 3,
+                                        vertical: 5, age: 0, distance: 0, tolerance: 80, increases: 0,
+                                        subscribed: true, hasAcknowledgement: true, frozen: false, fixed: true)
+        let result = recovery.evaluate(fix, measuredAt: clock.event.wall, evidence: nil, at: clock.event)
+        XCTAssertEqual(result.decision.state, .confirmed)
+        return fix
+    }
 }
 
 final class LocationLinkRecoveryTests: XCTestCase {
     private let wakes: [LocationLinkRecovery.Step] = [
         .wakeSubscription(attempt: 1), .wakeSubscription(attempt: 2), .wakeSubscription(attempt: 3)
     ]
+
+    @MainActor
+    func testAuthenticationReusesAnActiveFixedListenerAcrossSubscriptionHandoff() async throws {
+        let fixture = RecoveryFixture()
+        let link = fixture.recovery
+        let clock = fixture.clock
+        XCTAssertEqual(link.listenerActivation(fixed: true, listening: false), .forceRestart)
+        XCTAssertEqual(link.listenerActivation(fixed: false, listening: true), .forceRestart)
+        XCTAssertEqual(link.listenerActivation(fixed: true, listening: true, resuming: true), .activate)
+        fixture.status.isSubscribed = true
+        fixture.confirmFixedTarget()
+        XCTAssertEqual(link.listenerActivation(fixed: true, listening: true), .skip)
+        clock.now += 45
+        _ = fixture.confirmation.checkFreshness(at: clock.event)
+        let request = try XCTUnwrap(link.requestStallRecovery(.watchdog, at: clock.event, active: true, healthy: true))
+        XCTAssertEqual(link.listenerActivation(fixed: true, listening: false), .skip)
+        XCTAssertEqual(link.listenerActivation(fixed: true, listening: false, resuming: true), .skip)
+        clock.now += 0.25
+        XCTAssertTrue(link.completeStallRestart(request, started: true, at: clock.event))
+        clock.now += 20
+        XCTAssertEqual(link.settleStall(at: clock.event), .noSample)
+        XCTAssertTrue(link.stall.isBackingOff)
+        XCTAssertEqual(link.listenerActivation(fixed: true, listening: true), .skip)
+
+        link.linkDropped()
+        fixture.status.isSubscribed = false
+        XCTAssertEqual(link.listenerActivation(fixed: true, listening: true), .activate)
+        XCTAssertEqual(link.listenerActivation(fixed: false, listening: true), .activate)
+        fixture.status.isSubscribed = true
+        link.subscriptionResumed(at: clock.event)
+        XCTAssertFalse(link.isReconnecting)
+        XCTAssertEqual(link.listenerActivation(fixed: true, listening: true), .skip)
+        link.waitForSubscription(at: clock.event)
+        XCTAssertFalse(link.isWaitingForSubscription)
+        clock.now += 30
+        let retry = try XCTUnwrap(link.requestStallRecovery(.watchdog, at: clock.event, active: true, healthy: true))
+        XCTAssertEqual(retry.attempt, 2)
+        XCTAssertTrue(link.completeStallRestart(retry, started: false, at: clock.event))
+        XCTAssertTrue(link.stall.exhausted)
+        XCTAssertEqual(link.listenerActivation(fixed: true, listening: true), .skip)
+    }
 
     @MainActor
     func testMissingSubscriptionEscalatesToOneReconnectPerCooldown() async {
@@ -104,12 +156,7 @@ final class LocationLinkRecoveryTests: XCTestCase {
             let fixture = RecoveryFixture()
             let link = fixture.recovery
             let clock = fixture.clock
-            fixture.confirmation.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil),
-                                       now: clock.event.wall)
-            let fix = LocationFixAssessment(range: .near, accessory: true, simulated: false, horizontal: 3,
-                                           vertical: 5, age: 0, distance: 0, tolerance: 80, increases: 0,
-                                           subscribed: true, hasAcknowledgement: true, frozen: false, fixed: true)
-            _ = link.evaluate(fix, measuredAt: clock.event.wall, evidence: nil, at: clock.event)
+            let fix = fixture.confirmFixedTarget()
             clock.now += 42
             fixture.confirmation.reset(.interrupted(.softReconnect), now: clock.event.wall)
             link.observationInterrupted(softReconnect: true, at: clock.event)
@@ -117,6 +164,7 @@ final class LocationLinkRecoveryTests: XCTestCase {
             for _ in 0..<3 { await clock.advanceToWake() }
             XCTAssertEqual(fixture.steps, wakes)
             let request = try XCTUnwrap(link.requestSubscriptionRestart(at: clock.event))
+            XCTAssertNil(request.silenceThreshold)
             clock.now += 0.25
             XCTAssertTrue(link.completeStallRestart(request, started: true, at: clock.event))
             XCTAssertTrue(link.isWaitingForSubscription)
@@ -139,6 +187,142 @@ final class LocationLinkRecoveryTests: XCTestCase {
             link.reset()
             await clock.release()
         }
+    }
+
+    @MainActor
+    func testChangingTargetsDuringSubscriptionRestartKeepsOriginalReconnectDeadline() async throws {
+        let fixture = RecoveryFixture()
+        let link = fixture.recovery
+        let clock = fixture.clock
+        fixture.confirmation.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil),
+                                   now: clock.event.wall)
+        link.servicesRestored(at: clock.event)
+        link.waitForSubscription(at: clock.event)
+        for _ in 0..<3 { await clock.advanceToWake() }
+        let request = try XCTUnwrap(link.requestSubscriptionRestart(at: clock.event))
+        func changeTarget() {
+            link.allowReconnect(at: clock.event)
+            fixture.confirmation.reset(.targetChanged, now: clock.event.wall)
+            XCTAssertTrue(link.isWaitingForSubscription)
+        }
+        clock.now = 1_005.6
+        link.recoverFromUnexpectedStop(at: clock.event)
+        changeTarget()
+        clock.now = 1_005.75
+        XCTAssertTrue(link.completeStallRestart(request, started: true, at: clock.event))
+        clock.now = 1_006
+        changeTarget()
+        clock.now = 1_007.99
+        await clock.release()
+        XCTAssertEqual(fixture.steps, wakes)
+        clock.now = 1_008
+        await clock.release()
+        XCTAssertEqual(fixture.steps, wakes + [.reconnect])
+        XCTAssertTrue(link.stall.isRecovering)
+        XCTAssertFalse(link.isWaitingForSubscription)
+        link.reset()
+        await clock.release()
+    }
+
+    @MainActor
+    func testClosingGuideDuringListenerRestartResumesEightSecondWait() async throws {
+        for trigger in [LocationStallRecovery.Trigger.subscription, .watchdog] {
+            let fixture = RecoveryFixture()
+            let link = fixture.recovery
+            let clock = fixture.clock
+            fixture.confirmFixedTarget()
+            clock.now += 45
+            _ = fixture.confirmation.checkFreshness(at: clock.event)
+            let request: LocationStallRecovery.Request
+            if trigger == .subscription {
+                link.waitForSubscription()
+                request = try XCTUnwrap(link.requestSubscriptionRestart(at: clock.event))
+                link.pauseForGuide()
+            } else {
+                fixture.status.isSubscribed = true
+                request = try XCTUnwrap(link.requestStallRecovery(trigger, at: clock.event, active: true, healthy: true))
+            }
+            clock.now += 0.25
+            XCTAssertTrue(link.completeStallRestart(request, started: true, at: clock.event))
+            if trigger == .watchdog { link.pauseForGuide() }
+            fixture.status.isSubscribed = false
+            clock.now = 1_046
+            link.resumeAfterGuide()
+            link.waitForSubscription()
+            XCTAssertTrue(link.isWaitingForSubscription)
+            for time in [1_047.5, 1_049.5, 1_051.5, 1_053.99] {
+                clock.now = time
+                await clock.release()
+            }
+            XCTAssertTrue(fixture.steps.isEmpty)
+            clock.now = 1_054
+            await clock.release()
+            XCTAssertEqual(fixture.steps, [.reconnect])
+            XCTAssertTrue(link.stall.isRecovering)
+            link.reset()
+            await clock.release()
+        }
+    }
+
+    @MainActor
+    func testChangingTargetRetiresEarlierDepartureCutoffOnly() async throws {
+        let fixture = RecoveryFixture()
+        let link = fixture.recovery
+        let clock = fixture.clock
+        fixture.confirmation.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil),
+                                   now: clock.event.wall)
+        link.beginLoss()
+        let cutoff = try XCTUnwrap(link.loss?.deadline)
+        clock.now = cutoff - 6
+        link.waitForSubscription()
+        clock.now = cutoff - 0.5
+        await clock.release()
+        XCTAssertEqual(fixture.steps, [.wakeSubscription(attempt: 3)])
+        link.allowReconnect()
+        XCTAssertEqual(fixture.outcomes, [.cancelled])
+        XCTAssertTrue(link.isWaitingForSubscription)
+        clock.now = cutoff
+        await clock.release()
+        XCTAssertEqual(fixture.steps, [.wakeSubscription(attempt: 3)])
+        clock.now = cutoff + 2
+        await clock.release()
+        XCTAssertEqual(fixture.steps, [.wakeSubscription(attempt: 3), .reconnect])
+        XCTAssertEqual(fixture.outcomes, [.cancelled])
+    }
+
+    @MainActor
+    func testSubscriptionPulseSharesBudgetWithoutCancellingDepartureReview() async throws {
+        let fixture = RecoveryFixture()
+        let link = fixture.recovery
+        let clock = fixture.clock
+        fixture.confirmFixedTarget()
+        fixture.confirmation.reset(.interrupted(.softReconnect), now: clock.event.wall)
+        link.beginLoss()
+        let cutoff = try XCTUnwrap(link.loss?.deadline)
+        link.waitForSubscription()
+        clock.now += 5.5
+        await clock.release()
+        let first = try XCTUnwrap(link.requestSubscriptionRestart(at: clock.event))
+        XCTAssertEqual(first.attempt, 1)
+        XCTAssertTrue(link.isWatchingLock)
+        XCTAssertFalse(link.prioritizesListenerRecovery(guideActive: false, retryBlocked: false))
+        clock.now += 0.25
+        XCTAssertTrue(link.completeStallRestart(first, started: true, at: clock.event))
+        fixture.status.isSubscribed = true
+        link.subscriptionResumed()
+        clock.now = cutoff
+        await clock.release()
+        XCTAssertEqual(fixture.outcomes, [.timeout])
+        XCTAssertTrue(link.stall.isSubscriptionRestart)
+        clock.now = 1_025.75
+        XCTAssertEqual(link.settleStall(at: clock.event), .noSample)
+        clock.now += 30
+        let second = try XCTUnwrap(link.requestStallRecovery(.watchdog, at: clock.event, active: true, healthy: true))
+        XCTAssertEqual(second.attempt, 2)
+        XCTAssertTrue(link.completeStallRestart(second, started: false, at: clock.event))
+        XCTAssertTrue(link.stall.exhausted)
+        link.reset()
+        await clock.release()
     }
 
     @MainActor

@@ -900,6 +900,34 @@ final class LocationEvidenceTests: XCTestCase {
         }
     }
 
+    func testChangingTargetKeepsOnlyTheUnresolvedAuthorizationOrClockRequirement() {
+        var filter = LocationConfirmationFilter(fixed: true)
+        let near = fix(age: 0, range: .near)
+        filter.evaluate(near, at: time(0))
+        XCTAssertEqual(filter.state, .confirmed)
+
+        filter.interrupt(kind: .authorizationOrClock)
+        filter.evaluate(near, at: time(1))
+        XCTAssertTrue(filter.decision(at: time(1)).awaitingSecondFix)
+        filter.interrupt(kind: .targetChanged)
+        XCTAssertEqual(filter.decision(at: time(2)).validSampleCount, 0)
+        filter.evaluate(near, at: time(3))
+        let first = filter.decision(at: time(3))
+        XCTAssertTrue(first.requiresStrictReconfirmation)
+        XCTAssertTrue(first.awaitingSecondFix)
+        XCTAssertFalse(first.protocolLock)
+        filter.evaluate(near, at: time(4))
+        XCTAssertEqual(filter.state, .confirmed)
+        XCTAssertFalse(filter.requiresStrictReconfirmation)
+
+        for cause in [LocationConfirmationFilter.InterruptionKind.deviationOrNonAccessory, .longOutage] {
+            filter.interrupt(kind: cause)
+            XCTAssertTrue(filter.requiresStrictReconfirmation)
+            filter.interrupt(kind: .targetChanged)
+            XCTAssertEqual(filter.requiredFixes(for: .near, fixed: true), 1)
+        }
+    }
+
     func testSustainedAccessoryDepartureReleasesLockAndRequiresPairEvenForNearTarget() {
         var filter = LocationConfirmationFilter(fixed: true)
         var log = LocationSessionDiagnostics()

@@ -93,6 +93,7 @@ struct LocationObservationWindow {
     enum Rejection: String, CaseIterable {
         case unauthorized = "ignored_unauthorized"
         case reducedAccuracy = "ignored_reduced_accuracy"
+        case beforeRestart = "ignored_before_restart"
         case beforeWindow = "ignored_before_window"
         case future = "ignored_future"
         case stale = "ignored_stale"
@@ -186,7 +187,9 @@ struct LocationConfirmationFilter {
     private var lastDecisionReason = "pending"
     private var verticalRiskActive = false
     private(set) var hasConfirmedTarget = false
-    private(set) var requiresStrictReconfirmation = false
+    private var needsTargetPair = false
+    private var needsPairAfterAuthorizationOrClockChange = false
+    var requiresStrictReconfirmation: Bool { needsTargetPair || needsPairAfterAuthorizationOrClockChange }
     private var lastGoodTime: TimeInterval?
     private var lastBadTime: TimeInterval?
     private var dwell: (acceptedAt: TimeInterval, deadline: TimeInterval)?
@@ -310,7 +313,7 @@ struct LocationConfirmationFilter {
             lastGoodTime = nil
             recentIntervals.removeAll()
             hasConfirmedTarget = false
-            requiresStrictReconfirmation = false
+            needsTargetPair = false
         }
         switch kind {
         case .targetChanged:
@@ -323,10 +326,11 @@ struct LocationConfirmationFilter {
         case .callbackSilence:
             lastDecisionReason = "callback_timeout"
         case .deviationOrNonAccessory, .longOutage:
-            requiresStrictReconfirmation = fixedMode
+            needsTargetPair = fixedMode
             lastDecisionReason = kind == .longOutage ? "callback_timeout" : "deviation"
         case .authorizationOrClock:
-            requiresStrictReconfirmation = fixedMode
+            // This boundary belongs to the session, even across target changes.
+            needsPairAfterAuthorizationOrClockChange = fixedMode
         case .motionInterrupt:
             break
         }
@@ -442,7 +446,7 @@ struct LocationConfirmationFilter {
             candidateResetReason = "expired"
         }
         guard state.hasLock, let lastGoodTime else {
-            if longOutage(at: now) { requiresStrictReconfirmation = true }
+            if longOutage(at: now) { needsTargetPair = true }
             return dwellRemaining(at: now) ?? candidate.map { $0.deadline - now }
         }
         let age = now - lastGoodTime
@@ -495,7 +499,7 @@ struct LocationConfirmationFilter {
             if state.hasLock {
                 interrupt(kind: .longOutage)
             } else {
-                requiresStrictReconfirmation = true
+                needsTargetPair = true
             }
         }
         dwell = nil
@@ -519,7 +523,7 @@ struct LocationConfirmationFilter {
                 || (fix.reason == .outsideTarget && fix.distance.isFinite && fix.distance > fix.tolerance + fix.horizontal))
             if fix.fixed {
                 verticalRiskActive = fix.frozen
-                if departure || sustainedDeviation { requiresStrictReconfirmation = true }
+                if departure || sustainedDeviation { needsTargetPair = true }
             }
             // The timer may already be waiting past stallTimeout for this candidate.
             // Recheck at receipt time as soon as the follow-up disqualifies it.
@@ -580,7 +584,8 @@ struct LocationConfirmationFilter {
         confirmedFixes = required
         if fix.fixed {
             hasConfirmedTarget = true
-            requiresStrictReconfirmation = false
+            needsTargetPair = false
+            needsPairAfterAuthorizationOrClockChange = false
         }
         lastDecisionReason = "matched"
     }

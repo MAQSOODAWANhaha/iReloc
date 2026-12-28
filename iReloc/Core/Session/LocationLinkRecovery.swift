@@ -210,6 +210,10 @@ final class LocationLinkRecovery {
     func cancelSubscriptionWait() {
         subscriptionTask?.cancel()
         subscriptionTask = nil
+        cancelStopDebounce()
+    }
+
+    private func cancelStopDebounce() {
         stopTask?.cancel()
         stopTask = nil
     }
@@ -227,6 +231,16 @@ final class LocationLinkRecovery {
     /// The user asked for a new link while a subscription exists.
     func reconnectRequested() {
         isReconnecting = true
+    }
+
+    enum ListenerActivation { case skip, activate, forceRestart }
+
+    /// Activation also nudges a background listener. Preserve that wake for an
+    /// actual resumption or reconnect, and ignore duplicate fixed-mode auth.
+    func listenerActivation(fixed: Bool, listening: Bool, resuming: Bool = false) -> ListenerActivation {
+        if stall.isRecovering { return .skip }
+        if resuming || (isReconnecting && listening) { return .activate }
+        return fixed && listening ? .skip : .forceRestart
     }
 
     func linkRestored() {
@@ -388,11 +402,18 @@ final class LocationLinkRecovery {
     /// A missing request may already require a listener pulse. Share its result
     /// with an armed delivery watch without cancelling the 8 s subscription wait.
     func requestSubscriptionRestart(at event: LocationEventTime) -> LocationStallRecovery.Request? {
-        guard stall.isArmed || stall.awaitingServiceFix, loss == nil else { return nil }
+        guard stall.isArmed || stall.awaitingServiceFix, loss?.phase != .failed else { return nil }
         let current = status(event)
         guard current.isRunning, !current.isSubscribed, !current.isGuideActive,
               !current.isPreciseLocationUnavailable, !current.isStillMatching else { return nil }
         return beginStallRestart(.subscription, at: event)
+    }
+
+    /// A departure keeps its own review during a subscription pulse. A guide
+    /// keeps its timeout while the automatic second attempt is paused.
+    func prioritizesListenerRecovery(guideActive: Bool, retryBlocked: Bool) -> Bool {
+        if stall.isSubscriptionRestart { return loss == nil }
+        return stall.isRecovering || (stall.isBackingOff && !guideActive && retryBlocked)
     }
 
     func requestStallRecovery(_ trigger: LocationStallRecovery.Trigger, at event: LocationEventTime,
@@ -401,17 +422,20 @@ final class LocationLinkRecovery {
         guard active, healthy, current.isRunning, current.isSubscribed, acceptsLocationAcknowledgements,
               !current.isPreciseLocationUnavailable, !current.isConfirmed, !current.hasLeftTarget,
               !current.isGuideActive || stall.awaitingServiceFix,
-              loss == nil || loss?.phase == .failed,
-              stall.isDue(confirmation.filter.decision(at: event), at: event.monotonic) else { return nil }
+              loss == nil || loss?.phase == .failed else { return nil }
+        let decision = confirmation.filter.decision(at: event)
+        guard stall.isDue(decision, at: event.monotonic) else { return nil }
+        let threshold = stall.isArmed ? stall.silenceThreshold(for: decision) : nil
         cancelSubscriptionWait()
         if trigger == .manual { lastManualRetryAt = event.monotonic }
-        return beginStallRestart(trigger, at: event)
+        return beginStallRestart(trigger, at: event, silenceThreshold: threshold)
     }
 
-    private func beginStallRestart(_ trigger: LocationStallRecovery.Trigger,
-                                   at event: LocationEventTime) -> LocationStallRecovery.Request {
-        cancelLockWatch()
-        let request = stall.request(trigger, at: event.monotonic)
+    private func beginStallRestart(_ trigger: LocationStallRecovery.Trigger, at event: LocationEventTime,
+                                   silenceThreshold: TimeInterval? = nil) -> LocationStallRecovery.Request {
+        // A subscription pulse can overlap a departure with its own deadline.
+        if loss == nil { cancelLockWatch() }
+        let request = stall.request(trigger, at: event.monotonic, silenceThreshold: silenceThreshold)
         onStallReport?(.init(request: request, reason: .requested), event)
         return request
     }
@@ -421,7 +445,7 @@ final class LocationLinkRecovery {
     func defersLockNudge(_ decision: ConfirmationDecision, at event: LocationEventTime,
                          background: Bool, healthy: Bool) -> Bool {
         guard healthy else { return false }
-        if stall.isDue(decision, at: event.monotonic) { return true }
+        if stall.isBackingOff || stall.deliveryFailed || stall.isDue(decision, at: event.monotonic) { return true }
         return background && loss == nil && stall.isArmed && decision.decisionReason == "callback_timeout"
     }
 
@@ -452,7 +476,10 @@ final class LocationLinkRecovery {
     // MARK: - Retry limits
 
     func canReconnect(at event: LocationEventTime) -> Bool {
-        guard !stall.isRecovering || stall.isSubscriptionRestart, loss?.retryBlockedReason == nil else { return false }
+        guard loss?.retryBlockedReason == nil else { return false }
+        // A missing subscription can outlive any listener restart, including
+        // one started before the guide took over.
+        if stall.isRecovering && !stall.isSubscriptionRestart && status(event).isSubscribed { return false }
         return lastReconnectAt.map { event.monotonic - $0 >= Self.reconnectCooldown } ?? true
     }
 
@@ -474,9 +501,11 @@ final class LocationLinkRecovery {
         return true
     }
 
-    /// A new target may reconnect at once.
+    /// The subscription wait and its pulse belong to the link across target changes.
     func allowReconnect(at time: LocationEventTime? = nil) {
-        cancel(at: time)
+        cancelLockWatch()
+        cancelStopDebounce()
+        cancelLoss(at: time ?? eventTime())
         lastReconnectAt = nil
         renewAttempts()
     }
@@ -507,8 +536,11 @@ final class LocationLinkRecovery {
         let decision = confirmation.filter.decision(at: event)
         // The same reading can end a listener outage and establish a departure.
         // Release the delivery watch before the departure starts its own timer.
-        let stallReport = sample.fixed && sample.fresh
-            ? stall.accepted(at: event.monotonic, confirmed: decision.state == .confirmed) : nil
+        var stallReport: LocationStallRecovery.Report?
+        if sample.fixed && sample.fresh {
+            stallReport = stall.accepted(at: event.monotonic, confirmed: decision.state == .confirmed,
+                                         minimumSilence: decision.prolongedSilenceThreshold)
+        }
         var update = Update(time: event)
         if decision.state == .confirmed {
             if previous == .degraded {
@@ -555,8 +587,9 @@ final class LocationLinkRecovery {
     /// `iap2d` state. A reconnect that isn't allowed yet asks for a review instead.
     func waitForSubscription(at event: LocationEventTime? = nil) {
         cancelSubscriptionWait()
-        guard loss?.phase != .failed, !stall.isRecovering else { return }
-        let start = event?.monotonic ?? uptime()
+        let event = event ?? eventTime()
+        guard loss?.phase != .failed, !status(event).isSubscribed else { return }
+        let start = event.monotonic
         subscriptionTask = Task { @MainActor [weak self] in
             defer {
                 if !Task.isCancelled { self?.subscriptionTask = nil }
@@ -565,7 +598,7 @@ final class LocationLinkRecovery {
             let offsets = [1.5, 3.5, 5.5, 8.0]
             for index in 0..<3 {
                 guard let wake = await self?.missingSubscription(until: start + offsets[index]) else { return }
-                if wake.time.monotonic >= start + offsets[index + 1] { continue }
+                if wake.time.monotonic >= start + offsets[index + 1] || self?.stall.isRecovering == true { continue }
                 if index == 2 && wake.status.isStillMatching { continue }
                 self?.onUpdate?(Update(time: wake.time, step: .wakeSubscription(attempt: index + 1)))
             }
@@ -584,10 +617,10 @@ final class LocationLinkRecovery {
     private typealias Wake = (time: LocationEventTime, status: Status)
 
     private func missingSubscription(until deadline: TimeInterval) async -> Wake? {
-        let cutoff = min(deadline, loss?.deadline ?? deadline)
-        guard let wake = await runningStatus(until: cutoff),
+        // The departure watch settles its own cutoff. A retired target must
+        // never advance a pending wake or move the link's deadline.
+        guard let wake = await runningStatus(until: deadline),
               !wake.status.isSubscribed, !wake.status.isGuideActive,
-              !stall.isRecovering || stall.isSubscriptionRestart,
               !wake.status.isPreciseLocationUnavailable, !checkLossDeadline(at: wake.time) else { return nil }
         return wake
     }
@@ -607,7 +640,7 @@ final class LocationLinkRecovery {
     // MARK: - Waiting for a lock
 
     func watchLock(includeNudges: Bool = true, at time: LocationEventTime? = nil) {
-        guard lockTask == nil, loss?.phase != .failed, !stall.isRecovering else { return }
+        guard lockTask == nil, loss?.phase != .failed, !stall.isRecovering || loss != nil else { return }
         let start = time ?? eventTime()
         let deadline = loss?.deadline ?? (start.monotonic + confirmation.filter.confirmationTimeout)
         lockTask = Task { @MainActor [weak self] in
