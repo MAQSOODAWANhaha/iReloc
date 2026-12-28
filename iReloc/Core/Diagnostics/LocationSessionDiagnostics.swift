@@ -133,6 +133,14 @@ struct LocationSessionDiagnostics {
     private var lastMatchAge: TimeInterval = 0
     private var lastConfirmedCallback: SampleTiming?
     private var lastFix: LocationFixAssessment?
+    private var previousObservation: (fix: LocationFixAssessment, measuredAt: TimeInterval)?
+    // Display and passive observation may use a reading from the previous window.
+    // Confirmation, deviation streaks and recovery diagnostics only use lastFix.
+    private var latestObservedFix: LocationFixAssessment? { lastFix ?? previousObservation?.fix }
+    private var latestMeasurementTime: TimeInterval? {
+        if let lastFix, let lastAccepted { return lastAccepted.processedAt - lastFix.age }
+        return previousObservation?.measuredAt
+    }
     private var beforeWindowGapMS: Int?
     private var restartEvidence: RestartEvidence?
     private var windowRevision = 0
@@ -274,6 +282,7 @@ struct LocationSessionDiagnostics {
             sourceSpan = nil
         }
         if changingTarget || discardReference {
+            previousObservation = nil
             firstAccessoryAt = nil
             confirmedAt = nil
             hasHistoricalConfirmation = false
@@ -288,6 +297,9 @@ struct LocationSessionDiagnostics {
     /// and the measurement streak so both 60 s continuity checks still apply.
     mutating func listenerRestarted() {
         guard sessionID != nil else { return }
+        if fixed, let lastFix, lastFix.fresh, let measuredAt = latestMeasurementTime {
+            previousObservation = (lastFix, measuredAt)
+        }
         beforeWindowGapMS = nil
         windowRevision += 1
         history = LocationSampleHistory()
@@ -321,13 +333,14 @@ struct LocationSessionDiagnostics {
         return (gap * 1000).rounded() / 1000
     }
 
-    /// Use the same debounce as the guide. A brief subscription gap alone
-    /// does not establish that Location Services or the listener was stopped.
+    /// Short interruptions and an established target with matching observations
+    /// both justify reusing a listener that is already running.
     static let stopDebounce: TimeInterval = 0.9
 
     func canReuseListener(listening: Bool, guideActive: Bool) -> Bool {
         guard fixed, listening, !guideActive, let lastSubscriptionGap else { return false }
         return lastSubscriptionGap < Self.stopDebounce
+            || (hasHistoricalConfirmation && lastObservationWarning == nil)
     }
 
     mutating func servicesRestored(now: TimeInterval = LocationDiagnosticClock.now) {
@@ -477,29 +490,28 @@ struct LocationSessionDiagnostics {
         return history.capture(at: now, wallTime: wallTime, sessionID: sessionID)
     }
 
-    /// The age of the reading includes any delay before it reached this app.
-    private func remainingFreshness(silenceLimit: TimeInterval, now: TimeInterval) -> TimeInterval? {
-        guard let lastAccepted, let lastFix else { return nil }
-        return silenceLimit - (max(0, now - lastAccepted.processedAt) + lastFix.age)
+    /// A handoff may retain a measurement, but never restarts its lifetime.
+    private func observationExpiry(silenceLimit: TimeInterval) -> TimeInterval? {
+        latestMeasurementTime.map { $0 + silenceLimit }
     }
 
     /// An old or rejected reading can leave the last accepted sample expired
     /// while calls are still arriving. Recheck both boundaries without polling.
     func nextEvidenceExpiry(silenceLimit: TimeInterval,
                             now: TimeInterval = LocationDiagnosticClock.now) -> TimeInterval? {
-        guard fixed, let lastCallback else { return nil }
-        let silence = silenceLimit - (now - lastCallback)
-        guard silence > 0 else { return nil }
-        if let freshness = remainingFreshness(silenceLimit: silenceLimit, now: now), freshness > 0 {
-            return min(freshness, silence)
-        }
-        return silence
+        guard fixed else { return nil }
+        let callbackExpiry = lastCallback.map { $0 + silenceLimit }
+        let deadlines = [callbackExpiry, observationExpiry(silenceLimit: silenceLimit)]
+        return deadlines.compactMap { $0 }.filter { $0 > now }.min().map { $0 - now }
     }
 
     private func callbackStatus(_ limit: TimeInterval, _ now: TimeInterval) -> String {
         guard let lastCallback else { return "waiting" }
         if now - lastCallback >= limit { return "silent" }
-        guard let remaining = remainingFreshness(silenceLimit: limit, now: now), remaining > 0 else {
+        guard lastFix != nil, let expiry = observationExpiry(silenceLimit: limit), now < expiry else {
+            // A delayed but valid measurement ages out before its delivery does.
+            // Only a newer rejected callback is evidence of unusable input.
+            if lastAccepted?.callback == callbackCount, lastFix?.fresh == true { return "silent" }
             return "unusable"
         }
         return "recent"
@@ -661,12 +673,36 @@ struct LocationSessionDiagnostics {
         return fields
     }
 
+    /// Whether the current position warrants observation instead of a lock retry.
+    /// Missing subscriptions, permissions and explicit guides have their own decisions.
+    func shouldObservePosition(_ decision: ConfirmationDecision, recovery: LocationLossRecovery?, now: TimeInterval) -> Bool {
+        guard fixed else { return false }
+        if recovery == nil && (decision.hasConfirmedTarget || hasHistoricalConfirmation) { return true }
+        guard let fix = latestObservedFix, fix.fresh,
+              let expiry = observationExpiry(silenceLimit: decision.awaitingUpdateThreshold), now < expiry else { return false }
+        if recovery != nil {
+            return fix.nearTarget && !fix.lowAccuracy && fix.accessory != nil && fix.simulated != true
+        }
+        return (fix.nearTarget && fix.accessory == false)
+            || ((fix.lowAccuracy || fix.reason == .unknownSource) && !fix.clearlyOutside)
+    }
+
+    /// Aged evidence can explain what was last seen, never a current departure.
+    private var lastObservationWarning: LocationNotice? {
+        guard let fix = latestObservedFix else { return nil }
+        if fix.simulated == true || fix.accessory == nil { return .unknownSource }
+        if fix.clearlyOutside { return .checkingDeviation }
+        if fix.lowAccuracy { return .lowAccuracy }
+        if !fix.nearTarget { return .checkingDeviation }
+        return fix.accessory == false ? .deviceSource : nil
+    }
+
     /// A fresh system reading can justify waiting for a subscription to return.
     /// It never satisfies the subscription or ACK prerequisites for confirmation.
     func matchingWhileUnsubscribed(silenceLimit: TimeInterval, now: TimeInterval) -> Bool {
         guard fixed, hasHistoricalConfirmation, let fix = lastFix,
               !fix.subscribed, fix.fresh, fix.accessory == true, fix.simulated == false,
-              !fix.lowAccuracy, fix.distance.isFinite, fix.distance >= 0, fix.distance < fix.tolerance else {
+              !fix.lowAccuracy, fix.nearTarget else {
             return false
         }
         return callbackStatus(silenceLimit, now) == "recent"
@@ -686,6 +722,7 @@ struct LocationSessionDiagnostics {
         recovery: LocationLossRecovery? = nil,
         recoveringUpdates: Bool = false,
         stallRetryBlocked: Bool = false,
+        trafficHealthy: Bool = false,
         now: TimeInterval = LocationDiagnosticClock.now
     ) -> FixedLocationPresentation {
         typealias Presentation = FixedLocationPresentation
@@ -696,7 +733,11 @@ struct LocationSessionDiagnostics {
             return Presentation(detail: waiting, progress: .restoringUpdates, action: guideActive ? .none : .manualRefresh)
         }
         let freshness = callbackStatus(silenceLimit, now)
-        func currentRecoveryHint() -> LocationLossRecovery.FailureReason? {
+        let observe = subscribed && shouldObservePosition(decision, recovery: recovery, now: now)
+        let refreshAction: Presentation.Action = refreshRequested ? .recommendRecovery : .manualRefresh
+
+        func failedRecoveryHint() -> LocationLossRecovery.FailureReason? {
+            guard recovery?.phase == .failed else { return nil }
             guard subscribed else { return .subscriptionTimeout }
             guard authenticated, !reconnecting else { return nil }
             guard acknowledged else { return .awaitingAck }
@@ -705,11 +746,15 @@ struct LocationSessionDiagnostics {
             }
             return .init(fix.reason)
         }
+
         func result(_ detail: FixedLocationDetail, _ action: Presentation.Action,
                     notice: LocationNotice? = nil) -> Presentation {
-            guard let recovery, !guideActive, decision.state != .confirmed else {
+            if guideActive || (observe && detail.status != .deviated) {
+                return Presentation(detail: detail, notice: notice)
+            }
+            guard let recovery, decision.state != .confirmed else {
                 let available: Presentation.Action = stallRetryBlocked && action != .none ? .manualRefresh : action
-                return Presentation(detail: detail, notice: notice, action: guideActive ? .none : available)
+                return Presentation(detail: detail, notice: notice, action: available)
             }
             // A single miss can explain the timeout before the evidence proves a departure.
             if recovery.phase == .failed,
@@ -718,13 +763,13 @@ struct LocationSessionDiagnostics {
             }
             let canRetry = recovery.phase == .reviewing && detail.status == .deviated
             return Presentation(detail: detail, notice: notice, action: canRetry ? .recommendRecovery : .manualRefresh,
-                                recovery: recovery, recoveryHint: recovery.phase == .failed ? currentRecoveryHint() : nil)
+                                recovery: recovery, recoveryHint: failedRecoveryHint())
         }
+
         // A failed recovery describes the previous attempt. Current measurements still count.
         if !subscribed, recovery != nil || (authenticated && !reconnecting),
            matchingWhileUnsubscribed(silenceLimit: silenceLimit, now: now) {
-            let action: Presentation.Action = recovery == nil ? .optionalRecovery : .manualRefresh
-            return Presentation(detail: .awaitingUpdate, action: guideActive ? .none : action)
+            return Presentation(detail: .awaitingUpdate)
         }
         if let recovery, !guideActive, reconnecting || !authenticated || !subscribed || recovery.phase == .reconnecting {
             if recovery.phase == .failed { return result(.serviceFault, .manualRefresh) }
@@ -746,35 +791,43 @@ struct LocationSessionDiagnostics {
                 return result(.suspectedSnapback, .recommendRecovery, notice: .nearBaseline)
             }
             if evidence.position == "outside_target" { return result(.sustainedDeviation, .recommendRecovery) }
-            if evidence.notice == .checkingDeviation {
-                return result(.reviewingDeviation, refreshRequested ? .recommendRecovery : .none)
+            let distantDevice = recovery == nil && lastFix?.accessory == false
+                && lastFix?.simulated == false && lastFix?.clearlyOutside == true
+            if evidence.notice == .checkingDeviation || distantDevice {
+                return result(.reviewingDeviation, refreshRequested ? .recommendRecovery : .none,
+                              notice: lastFix?.accessory == false ? .deviceSource : nil)
             }
             if decision.state == .confirmed {
                 return Presentation(detail: decision.verticalRiskActive ? .horizontalMatchVerticalRisk : .confirmed)
             }
             if let notice = evidence.notice, [.lowAccuracy, .unknownSource, .deviceSource, .unusable].contains(notice) {
-                return result(.qualityInsufficient, refreshRequested ? .recommendRecovery : .manualRefresh, notice: notice)
+                return result(.qualityInsufficient, refreshAction, notice: notice)
             }
         case "unusable":
-            return result(.qualityInsufficient, refreshRequested ? .recommendRecovery : .manualRefresh, notice: .unusable)
+            return result(.qualityInsufficient, refreshAction, notice: .unusable)
         default: break
+        }
+        if observe && waiting == .awaitingUpdate {
+            let warning = lastObservationWarning
+            return Presentation(detail: waiting, notice: warning, recoveryHint: failedRecoveryHint(),
+                                trafficHealthy: warning == nil ? trafficHealthy : nil)
         }
         if waiting == .waitingInitialConfirmation {
             let silent = stallRetryBlocked && freshness != "recent"
-            return result(waiting, refreshRequested ? .recommendRecovery : .manualRefresh,
-                          notice: silent ? .noUpdates : nil)
+            return result(waiting, refreshAction, notice: silent ? .noUpdates : nil)
         }
-        return result(waiting, refreshRequested || stallRetryBlocked ? .optionalRecovery : .none)
+        return result(waiting, .none)
     }
 
     func measuredSummary(decision: ConfirmationDecision, accuracyDegrading: Bool = false) -> FixedMeasuredSummary? {
-        if let fix = lastFix, fix.distance.isFinite {
-            let acc = fix.horizontal.isFinite && fix.horizontal >= 0 ? fix.horizontal : nil
+        if let fix = latestObservedFix, fix.distance.isFinite {
+            let measuredAt = latestMeasurementTime
+            let isHistorical = lastFix == nil && measuredAt == lastHistoricalMatchAt
             return FixedMeasuredSummary(
                 distanceMeters: fix.distance,
-                horizontalAccuracyMeters: acc,
-                measuredAt: lastAccepted.map { $0.processedAt - fix.age },
-                isHistorical: false,
+                horizontalAccuracyMeters: fix.horizontal.isFinite && fix.horizontal >= 0 ? fix.horizontal : nil,
+                measuredAt: measuredAt,
+                isHistorical: isHistorical,
                 deviationStreak: evidence.outsideStreak,
                 verticalRisk: decision.verticalRiskActive,
                 accuracyDegrading: accuracyDegrading
@@ -853,6 +906,7 @@ struct LocationSessionDiagnostics {
         recordCallback(delivery, now: now)
         lastAccepted = SampleTiming(callback: callbackCount, receivedAt: arrival, processedAt: now)
         lastFix = fix
+        previousObservation = nil
         movement = trend?.movementBand ?? "unknown"
         let awaitingSecond = decision?.awaitingSecondFix ?? (!fixed && fix.reason == .matched && state != .confirmed)
         let previousPosition = evidence.position
@@ -931,7 +985,7 @@ struct LocationSessionDiagnostics {
         fields["state"] = state.rawValue
         if detail != .heartbeat {
             fields["confirmed"] = state == .confirmed
-            fields["has_lock"] = state.hasLock
+            fields["has_lock"] = decision?.protocolLock ?? state.hasLock
         }
         if let decision, fixed {
             if detail != .transition { addDecisionFields(decision, to: &fields, detail: detail) }

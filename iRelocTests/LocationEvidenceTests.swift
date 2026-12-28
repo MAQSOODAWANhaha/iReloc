@@ -43,7 +43,7 @@ final class LocationEvidenceTests: XCTestCase {
                                   reconnecting: false, silenceLimit: filter.silenceLimit, refreshRequested: true,
                                   guideActive: guide, now: t)
         }
-        XCTAssertEqual(presentation(5).action, .optionalRecovery)
+        XCTAssertEqual(presentation(5).action, .none)
         XCTAssertEqual(presentation(5, guide: true).action, .none)
         for t in [19.0, 34, 49, 64, 79] {
             step(t, noSubscription)
@@ -70,6 +70,48 @@ final class LocationEvidenceTests: XCTestCase {
         log.targetChanged()
         step(104, noSubscription)
         XCTAssertFalse(matching(104))
+    }
+
+    func testBuild24GapReadingSurvivesSubscriptionHandoffOnlyAsAnObservation() throws {
+        var log = LocationSessionDiagnostics()
+        var filter = LocationConfirmationFilter(fixed: true)
+        log.start(UUID(), now: 0, fixed: true)
+        func step(_ t: Double, _ sample: LocationFixAssessment) {
+            filter.evaluate(sample, at: time(t))
+            _ = log.observe(sample, state: filter.state, location: reading(t), now: t)
+        }
+        step(0, fix())
+        step(1, fix())
+        filter.interrupt(kind: .softReconnect)
+        log.resetWindow(now: 46)
+        log.subscriptionStopped(now: 46)
+        // A background wake queued before the reading must recheck at execution,
+        // whether the subscription is still missing or has just resumed.
+        XCTAssertFalse(log.matchingWhileUnsubscribed(silenceLimit: 20, now: 47.95))
+        step(48, fix(distance: 0.02, accuracy: 4.3, age: 0.01, ack: false, subscribed: false))
+        XCTAssertTrue(log.matchingWhileUnsubscribed(silenceLimit: 20, now: 48))
+        log.resetWindow(now: 48.001)
+        _ = log.subscriptionResumed(now: 48.001)
+        XCTAssertTrue(log.canReuseListener(listening: true, guideActive: false))
+        XCTAssertTrue(log.shouldObservePosition(filter.decision(at: time(48.1)), recovery: nil, now: 48.1))
+        let decision = filter.decision(at: time(68.1))
+        let summary = try XCTUnwrap(log.measuredSummary(decision: decision))
+        XCTAssertEqual(summary.distanceMeters, 0.02)
+        XCTAssertEqual(summary.horizontalAccuracyMeters, 4.3)
+        XCTAssertFalse(summary.isHistorical)
+        XCTAssertEqual(summary.elapsedSeconds(at: 68.1), 20)
+        XCTAssertFalse(decision.protocolLock)
+        XCTAssertEqual(decision.validSampleCount, 0)
+        XCTAssertFalse(log.matchingWhileUnsubscribed(silenceLimit: 20, now: 48.002))
+        XCTAssertEqual(log.lastMatchWallClockDate, time(1))
+        let view = log.fixedPresentation(decision: decision, permissionBlocked: false, reducedAccuracy: false,
+                                         authenticated: true, subscribed: true, reconnecting: false, silenceLimit: 20,
+                                         refreshRequested: true, stallRetryBlocked: true, trafficHealthy: true, now: 68.1)
+        XCTAssertEqual(view.detail, .awaitingUpdate)
+        XCTAssertEqual(view.action, .none)
+        XCTAssertNil(view.progress)
+        step(69, fix())
+        XCTAssertEqual(filter.state, .confirmed)
     }
 
     func testCoarseDistantDeviceReadingsShowDepartureWithoutClaimingSnapback() {
@@ -291,7 +333,7 @@ final class LocationEvidenceTests: XCTestCase {
         let away = fix(distance: 10_000, accessory: false, age: 0)
         XCTAssertFalse(accept(away, at: 3).startedLoss)
         _ = tracker.checkFreshness(at: event(48))
-        let request = try XCTUnwrap(link.requestStallRecovery(.foreground, at: event(48), active: true, healthy: true))
+        let request = try XCTUnwrap(link.requestStallRecovery(.manual, at: event(48), active: true, healthy: true))
         XCTAssertTrue(link.completeStallRestart(request, started: true, at: event(48.25)))
         log.listenerRestarted()
         let update = accept(away, at: 53)
@@ -890,7 +932,7 @@ final class LocationEvidenceTests: XCTestCase {
             for t in deadlines { _ = filter.checkFreshness(at: time(t)) }
             filter.evaluate(fix(), at: time(132))
             let first = filter.decision(at: time(132))
-            XCTAssertFalse(first.protocolLock)
+            XCTAssertTrue(first.protocolLock, "Silence retains steady sending while a fresh pair is pending")
             XCTAssertTrue(first.requiresStrictReconfirmation)
             XCTAssertTrue(first.awaitingSecondFix)
             XCTAssertEqual(first.requiredFixes, 2)
@@ -898,6 +940,32 @@ final class LocationEvidenceTests: XCTestCase {
             XCTAssertEqual(filter.state, .confirmed)
             XCTAssertFalse(filter.requiresStrictReconfirmation)
         }
+    }
+
+    func testOnlySilenceCanKeepSteadySendingAfterVerificationExpires() {
+        for interruption in [LocationConfirmationFilter.InterruptionKind.softReconnect,
+                             .authorizationOrClock, .targetChanged] {
+            var filter = LocationConfirmationFilter(fixed: true)
+            filter.evaluate(fix(), at: time(0))
+            filter.evaluate(fix(), at: time(1))
+            for seconds in [21.0, 46, 66, 121, 301, 901] {
+                _ = filter.checkFreshness(at: time(seconds))
+                let decision = filter.decision(at: time(seconds))
+                XCTAssertTrue(decision.protocolLock)
+                XCTAssertNotEqual(decision.state, .confirmed)
+                XCTAssertEqual(decision.requiresStrictReconfirmation, seconds >= 121)
+            }
+            filter.interrupt(kind: interruption)
+            XCTAssertFalse(filter.protocolLock)
+        }
+
+        var filter = LocationConfirmationFilter(fixed: true)
+        filter.evaluate(fix(), at: time(0))
+        filter.evaluate(fix(), at: time(1))
+        _ = filter.checkFreshness(at: time(50))
+        filter.evaluate(fix(distance: 500, accessory: false), at: time(51))
+        XCTAssertFalse(filter.protocolLock)
+        XCTAssertTrue(filter.requiresStrictReconfirmation)
     }
 
     func testChangingTargetKeepsOnlyTheUnresolvedAuthorizationOrClockRequirement() {

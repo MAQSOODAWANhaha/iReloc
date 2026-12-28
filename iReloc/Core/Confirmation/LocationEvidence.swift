@@ -256,7 +256,7 @@ struct LocationEvidence {
             notice = .unusable
             return
         }
-        let close = fix.distance < fix.tolerance
+        let close = fix.nearTarget
         position = close ? "near_target" : "uncertain"
         baselineRelation = "unknown"
         notice = nil
@@ -269,10 +269,9 @@ struct LocationEvidence {
         // Count system observations even when the link is down. This counter
         // never grants a lock or decides whether the device returned to its baseline.
         let time = location.timestamp
-        let clearlyOutside = fix.horizontal.isFinite && fix.horizontal >= 0
-            && fix.distance > fix.tolerance + fix.horizontal
-        let distantDevice = confirmedTarget && fix.accessory == false && fix.simulated == false && clearlyOutside
-        if distantDevice {
+        let clearlyOutside = fix.clearlyOutside
+        let distantDevice = fix.accessory == false && fix.simulated == false && clearlyOutside
+        if confirmedTarget && distantDevice {
             let gap = previousFarDevice.map { time.timeIntervalSince($0) } ?? 0
             if gap <= 0 || gap >= Self.deviationContinuityLimit {
                 firstFarDevice = time
@@ -294,8 +293,8 @@ struct LocationEvidence {
             notice = .unknownSource
             return
         }
-        // A coarse device fix may still exclude the entire target area. It cannot
-        // confirm the target or establish that the device returned to its baseline.
+        // A coarse device fix can rule out the target even before confirmation.
+        // Only a previously confirmed target can accumulate a departure below.
         guard !fix.lowAccuracy || distantDevice else {
             breakStreak()
             notice = .lowAccuracy

@@ -277,12 +277,12 @@ final class LocationLossTests: XCTestCase {
         }
         XCTAssertTrue(log.matchingWhileUnsubscribed(silenceLimit: 20, now: 24))
         XCTAssertEqual(view(24).detail, .awaitingUpdate)
-        XCTAssertEqual(view(24).action, .manualRefresh)
+        XCTAssertEqual(view(24).action, .none)
         XCTAssertNil(view(24).recovery)
         let disconnected = log.fixedPresentation(decision: filter.decision(at: time(24)), permissionBlocked: false,
                                                 reducedAccuracy: false, authenticated: false, subscribed: false,
                                                 reconnecting: true, silenceLimit: 20, recovery: loss, now: 24)
-        XCTAssertEqual(disconnected, view(24), "An explicit refresh is available even before reauthentication")
+        XCTAssertEqual(disconnected, view(24), "A matching reading still suppresses the refresh banner")
         XCTAssertEqual(view(43).detail, .serviceFault)
         XCTAssertFalse(filter.state.hasLock)
         let connecting = log.fixedPresentation(decision: filter.decision(at: time(24)), permissionBlocked: false,
@@ -745,6 +745,8 @@ final class LocationLossTests: XCTestCase {
             let strings = L10n.resources(for: language)
             let keys = ["notification.location_lost.body", "notification.location_silent.title",
                         "notification.location_silent.body", "map.fixed.restoring_updates.detail",
+                        "map.fixed.awaiting_update.title", "map.fixed.traffic_pending.title",
+                        "map.fixed.traffic_pending.detail", "map.fixed.traffic_healthy.detail",
                         "settings.drift_nudges.title", "settings.drift_nudges.hint"]
                 + LocationLossRecovery.FailureReason.allCases.map { "map.fixed.recovery.\($0.rawValue)" }
             for key in keys {

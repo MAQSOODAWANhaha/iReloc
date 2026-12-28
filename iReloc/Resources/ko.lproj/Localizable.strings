@@ -601,7 +601,7 @@
 "map.fixed.horizontal_match_vertical_risk.title" = "수평 위치 일치 ✓";
 "map.fixed.waiting_initial_confirmation.title" = "확인 대기 중";
 "map.fixed.review.title" = "위치 재확인 중";
-"map.fixed.awaiting_update.title" = "위치 업데이트 대기 중";
+"map.fixed.awaiting_update.title" = "시스템 위치 업데이트 대기 중";
 "map.fixed.quality_insufficient.title" = "위치 품질 부족";
 "map.fixed.reviewing_deviation.title" = "이탈 여부 재확인 중…";
 "map.fixed.sustained_deviation.title" = "목표 이탈";
@@ -622,8 +622,11 @@
 "map.fixed.measured.confirmed_no_age" = "목표 대비 %@ · 수평 ±%.0fm";
 "map.fixed.measured.vertical_risk_note" = "수평 위치는 목표와 일치합니다 (%@ · ±%.0fm). 수직 오차 증가 감시 중.";
 "map.fixed.waiting_initial.detail" = "목표 좌표를 전송하고 시스템 최초 확인을 검증하고 있습니다…";
-"map.fixed.awaiting_update.detail" = "마지막 위치는 목표에서 %@ 떨어져 있었습니다(%d초 전). 현재 위치를 다시 확인하는 중입니다.";
+"map.fixed.awaiting_update.detail" = "마지막 위치는 목표에서 %@ 떨어져 있었습니다(%d초 전).";
 "map.fixed.awaiting_update.unsubscribed_detail" = "마지막 위치는 목표에서 %@ 떨어져 있었습니다(%d초 전). 위치 정보 구독이 재개되기를 기다리고 있습니다.";
+"map.fixed.traffic_healthy.detail" = "외부 기기와 정상적으로 통신하며 위치를 전송하고 있습니다.";
+"map.fixed.traffic_pending.title" = "통신 확인 중";
+"map.fixed.traffic_pending.detail" = "새 위치 메시지의 수신 확인을 기다리고 있습니다.";
 "map.fixed.awaiting_update.no_age" = "이전에 목표가 확인되었습니다. 다음 업데이트를 기다리는 중…";
 "map.fixed.quality_insufficient.detail" = "수평 정확도, 소스 또는 최신성이 아직 확인 기준에 미달합니다.";
 "map.fixed.reviewing_deviation.detail" = "목표와 다른 위치가 수신되어 지속 이탈 여부를 확인하고 있습니다…";

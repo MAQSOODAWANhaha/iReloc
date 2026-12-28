@@ -416,6 +416,11 @@ final class LocationLinkRecovery {
         return stall.isRecovering || (stall.isBackingOff && !guideActive && retryBlocked)
     }
 
+    func automaticListenerDeadline(for decision: ConfirmationDecision) -> TimeInterval? {
+        if stall.isBackingOff && decision.hasConfirmedTarget && loss == nil { return nil }
+        return stall.deadline(for: decision)
+    }
+
     func requestStallRecovery(_ trigger: LocationStallRecovery.Trigger, at event: LocationEventTime,
                               active: Bool, healthy: Bool) -> LocationStallRecovery.Request? {
         let current = status(event)
@@ -424,7 +429,8 @@ final class LocationLinkRecovery {
               !current.isGuideActive || stall.awaitingServiceFix,
               loss == nil || loss?.phase == .failed else { return nil }
         let decision = confirmation.filter.decision(at: event)
-        guard stall.isDue(decision, at: event.monotonic) else { return nil }
+        guard trigger == .manual || automaticListenerDeadline(for: decision) != nil,
+              stall.isDue(decision, at: event.monotonic, manual: trigger == .manual) else { return nil }
         let threshold = stall.isArmed ? stall.silenceThreshold(for: decision) : nil
         cancelSubscriptionWait()
         if trigger == .manual { lastManualRetryAt = event.monotonic }
@@ -440,21 +446,10 @@ final class LocationLinkRecovery {
         return request
     }
 
-    /// An aged measurement can release the lock before the delivery clock expires.
-    /// In the background only the latter may spend the nudge for pure silence.
-    func defersLockNudge(_ decision: ConfirmationDecision, at event: LocationEventTime,
-                         background: Bool, healthy: Bool) -> Bool {
+    func defersLockNudge(_ decision: ConfirmationDecision, at event: LocationEventTime, healthy: Bool) -> Bool {
+        if decision.hasConfirmedTarget && loss == nil { return true }
         guard healthy else { return false }
-        if stall.isBackingOff || stall.deliveryFailed || stall.isDue(decision, at: event.monotonic) { return true }
-        return background && loss == nil && stall.isArmed && decision.decisionReason == "callback_timeout"
-    }
-
-    func takeStallNudge(at event: LocationEventTime) -> Bool {
-        let current = status(event)
-        guard current.isRunning, current.isSubscribed, !current.isGuideActive, !current.isPreciseLocationUnavailable,
-              !current.hasLeftTarget, acceptsLocationAcknowledgements,
-              stall.isDue(confirmation.filter.decision(at: event), at: event.monotonic) else { return false }
-        return stall.takeNudge()
+        return stall.isBackingOff || stall.deliveryFailed || stall.isDue(decision, at: event.monotonic)
     }
 
     @discardableResult
@@ -505,7 +500,9 @@ final class LocationLinkRecovery {
     func allowReconnect(at time: LocationEventTime? = nil) {
         cancelLockWatch()
         cancelStopDebounce()
-        cancelLoss(at: time ?? eventTime())
+        let event = time ?? eventTime()
+        cancelLoss(at: event)
+        if let report = stall.targetChanged(at: event.monotonic) { onStallReport?(report, event) }
         lastReconnectAt = nil
         renewAttempts()
     }
@@ -599,7 +596,7 @@ final class LocationLinkRecovery {
             for index in 0..<3 {
                 guard let wake = await self?.missingSubscription(until: start + offsets[index]) else { return }
                 if wake.time.monotonic >= start + offsets[index + 1] || self?.stall.isRecovering == true { continue }
-                if index == 2 && wake.status.isStillMatching { continue }
+                if wake.status.isStillMatching { continue }
                 self?.onUpdate?(Update(time: wake.time, step: .wakeSubscription(attempt: index + 1)))
             }
             guard let wake = await self?.missingSubscription(until: start + offsets[3]), let self else { return }
@@ -641,6 +638,7 @@ final class LocationLinkRecovery {
 
     func watchLock(includeNudges: Bool = true, at time: LocationEventTime? = nil) {
         guard lockTask == nil, loss?.phase != .failed, !stall.isRecovering || loss != nil else { return }
+        guard loss != nil || !confirmation.filter.hasConfirmedTarget else { return }
         let start = time ?? eventTime()
         let deadline = loss?.deadline ?? (start.monotonic + confirmation.filter.confirmationTimeout)
         lockTask = Task { @MainActor [weak self] in

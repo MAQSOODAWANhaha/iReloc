@@ -56,7 +56,7 @@ enum FixedLocationProgress: String, Sendable {
 /// Publish controls together. A measurement alone must not redraw the map.
 struct FixedLocationPresentation: Equatable, Sendable {
     enum Action: Equatable, Sendable {
-        case none, manualRefresh, optionalRecovery, recommendRecovery
+        case none, manualRefresh, recommendRecovery
     }
 
     let detail: FixedLocationDetail
@@ -65,6 +65,8 @@ struct FixedLocationPresentation: Equatable, Sendable {
     var action: Action = .none
     var recovery: LocationLossRecovery? = nil
     var recoveryHint: LocationLossRecovery.FailureReason? = nil
+    /// Only presented while waiting for another system reading after a match.
+    var trafficHealthy: Bool? = nil
 }
 
 /// Snapshot of system-reported measurement vs target for fixed-target UI.

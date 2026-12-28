@@ -107,6 +107,17 @@ final class ProtocolLogExportTests: XCTestCase {
         for row in result.suffix(2) { XCTAssertEqual(Set(row.keys), ["event", "redacted"]) }
     }
 
+    func testPassiveRetryReasonIsLimitedToBlockedActions() throws {
+        let result = try rows([
+            ProtocolEvent(name: "manual_retry_blocked", detail: #"{"retry_blocked_reason":"observing_position","lat":37}"#),
+            ProtocolEvent(name: "manual_retry_blocked", detail: #"{"retry_blocked_reason":"PRIVATE"}"#),
+            ProtocolEvent(name: "location_sample", detail: #"{"retry_blocked_reason":"observing_position"}"#)
+        ])
+        XCTAssertEqual(result[0]["retry_blocked_reason"] as? String, "observing_position")
+        XCTAssertNil(result[0]["lat"])
+        for row in result.suffix(2) { XCTAssertNil(row["retry_blocked_reason"]) }
+    }
+
     func testBackgroundActivityAndRestartFieldsAreScopedAndTyped() throws {
         let statuses = BackgroundSessionStatus.allCases.map {
             ProtocolEvent(name: "keepalive_background_session", detail: #"{"background_session_status":"\#($0.rawValue)"}"#)

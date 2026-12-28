@@ -100,7 +100,7 @@ final class LocationLinkRecoveryTests: XCTestCase {
         XCTAssertEqual(link.listenerActivation(fixed: true, listening: true), .skip)
         clock.now += 45
         _ = fixture.confirmation.checkFreshness(at: clock.event)
-        let request = try XCTUnwrap(link.requestStallRecovery(.watchdog, at: clock.event, active: true, healthy: true))
+        let request = try XCTUnwrap(link.requestStallRecovery(.manual, at: clock.event, active: true, healthy: true))
         XCTAssertEqual(link.listenerActivation(fixed: true, listening: false), .skip)
         XCTAssertEqual(link.listenerActivation(fixed: true, listening: false, resuming: true), .skip)
         clock.now += 0.25
@@ -121,7 +121,7 @@ final class LocationLinkRecoveryTests: XCTestCase {
         link.waitForSubscription(at: clock.event)
         XCTAssertFalse(link.isWaitingForSubscription)
         clock.now += 30
-        let retry = try XCTUnwrap(link.requestStallRecovery(.watchdog, at: clock.event, active: true, healthy: true))
+        let retry = try XCTUnwrap(link.requestStallRecovery(.manual, at: clock.event, active: true, healthy: true))
         XCTAssertEqual(retry.attempt, 2)
         XCTAssertTrue(link.completeStallRestart(retry, started: false, at: clock.event))
         XCTAssertTrue(link.stall.exhausted)
@@ -218,7 +218,7 @@ final class LocationLinkRecoveryTests: XCTestCase {
         clock.now = 1_008
         await clock.release()
         XCTAssertEqual(fixture.steps, wakes + [.reconnect])
-        XCTAssertTrue(link.stall.isRecovering)
+        XCTAssertTrue(link.stall.isIdle)
         XCTAssertFalse(link.isWaitingForSubscription)
         link.reset()
         await clock.release()
@@ -226,7 +226,7 @@ final class LocationLinkRecoveryTests: XCTestCase {
 
     @MainActor
     func testClosingGuideDuringListenerRestartResumesEightSecondWait() async throws {
-        for trigger in [LocationStallRecovery.Trigger.subscription, .watchdog] {
+        for trigger in [LocationStallRecovery.Trigger.subscription, .manual] {
             let fixture = RecoveryFixture()
             let link = fixture.recovery
             let clock = fixture.clock
@@ -244,7 +244,7 @@ final class LocationLinkRecoveryTests: XCTestCase {
             }
             clock.now += 0.25
             XCTAssertTrue(link.completeStallRestart(request, started: true, at: clock.event))
-            if trigger == .watchdog { link.pauseForGuide() }
+            if trigger == .manual { link.pauseForGuide() }
             fixture.status.isSubscribed = false
             clock.now = 1_046
             link.resumeAfterGuide()
@@ -358,7 +358,7 @@ final class LocationLinkRecoveryTests: XCTestCase {
         fixture.status.isStillMatching = true
         fixture.recovery.waitForSubscription()
         for _ in 0..<4 { await fixture.clock.advanceToWake() }
-        XCTAssertEqual(fixture.steps, wakes.dropLast() + [.review(reason: "subscription_timeout")])
+        XCTAssertEqual(fixture.steps, [.review(reason: "subscription_timeout")])
     }
 
     @MainActor

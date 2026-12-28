@@ -102,7 +102,7 @@ public final class AppDataStore {
     }
 
     var driftNudgesEnabled: Bool {
-        get { defaults.object(forKey: Keys.driftNudges) as? Bool ?? true }
+        get { defaults.bool(forKey: Keys.driftNudges) }
         set { defaults.set(newValue, forKey: Keys.driftNudges) }
     }
 

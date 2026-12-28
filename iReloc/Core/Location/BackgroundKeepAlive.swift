@@ -172,13 +172,17 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
     /// Activates the navigation-grade CoreLocation subscription to trigger iAP2 `0xFFFA` immediately
     /// and sustain multi-hour background execution without any audio playback.
     public func activateLocationSubscription(forceRestart: Bool = true) {
+        activateLocationSubscription(forceRestart: forceRestart, shouldNudge: nil)
+    }
+
+    func activateLocationSubscription(forceRestart: Bool, shouldNudge: (@MainActor @Sendable () -> Bool)?) {
         guard isActive, pendingPulse == nil else { return }
         locationSubscriptionActive = true
         keepTransientTaskActive = false
         let active = UIApplication.shared.applicationState == .active
         let safeForceRestart = forceRestart && active
         if !active && isLocationUpdating {
-            nudgeLocationSubscription()
+            nudgeLocationSubscription(shouldApply: shouldNudge, onApplied: nil)
         } else {
             startBackgroundLocation(forceRestart: safeForceRestart)
         }
@@ -190,7 +194,8 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
         nudgeLocationSubscription(onApplied: nil)
     }
 
-    func nudgeLocationSubscription(onApplied: (@MainActor @Sendable () -> Void)?) {
+    func nudgeLocationSubscription(shouldApply: (@MainActor @Sendable () -> Bool)? = nil,
+                                   onApplied: (@MainActor @Sendable () -> Void)?) {
         guard isActive, pendingPulse == nil else { return }
         locationSubscriptionActive = true
         subscriptionGeneration &+= 1
@@ -210,6 +215,8 @@ public final class BackgroundKeepAlive: NSObject, CLLocationManagerDelegate {
             let currentStatus = self.locationManager.authorizationStatus
             guard currentStatus == .authorizedAlways || currentStatus == .authorizedWhenInUse else { return }
             self.locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+            // A measurement or subscription can arrive during the 150 ms delay.
+            guard shouldApply?() != false else { return }
             self.locationManager.startUpdatingLocation()
             self.isLocationUpdating = true
             if self.subscriptionActivatedAt == nil { self.subscriptionActivatedAt = LocationDiagnosticClock.now }

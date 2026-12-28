@@ -330,7 +330,6 @@ public final class iRelocViewModel: ObservableObject {
     private let confirmation: LocationConfirmationTracker
     private let linkRecovery: LocationLinkRecovery
     private let lossAlert: LocationLossAlert
-    private let silenceAlert: LocationLossAlert
     private var driftObservation: LocationDriftObservation?
     private var sessionDriftNudgesEnabled = false
     private(set) var completedRefreshGuideID: UUID?
@@ -468,7 +467,6 @@ public final class iRelocViewModel: ObservableObject {
     ) {
         let notifier = lossNotifier ?? SystemLocationLossNotifier()
         self.lossAlert = LocationLossAlert(notifier: notifier)
-        self.silenceAlert = LocationLossAlert(notifier: notifier)
         let monitor = coreLocation.flatMap { $0.prepareForViewModel() ? $0 : nil } ?? LiveCoreLocationMonitor()
         self.store = store
         self.coreLocation = monitor
@@ -570,8 +568,8 @@ public final class iRelocViewModel: ObservableObject {
         // An injected listener can have a distinct callback context.
         let context = monitor.deliveryContext
         let keepAliveContext = self.keepAlive.deliveryContext
-        // Detect offline / Airplane Mode transitions so unconfirmed distant sessions immediately
-        // boost NMEA acquisition and nudge CoreLocation without requiring manual retry.
+        // A network transition alone says nothing about a fixed position. Motion
+        // retains its existing offline acquisition boost.
         networkPathMonitor.pathUpdateHandler = { [weak self] path in
             let satisfied = (path.status == .satisfied)
             let network = DiagnosticNetwork(path)
@@ -587,6 +585,7 @@ public final class iRelocViewModel: ObservableObject {
                 }
                 if wasSatisfied == true && !satisfied,
                    self.snapshot.isRunning,
+                   !self.diagnostics.fixed,
                    !self.isAccessoryLocationConfirmed, !self.linkRecovery.stall.isRecovering,
                    !self.preciseLocationUnavailable, !self.shouldObserveMissingSubscription(at: event.monotonic),
                    !self.isLocationRefreshGuideActive {
@@ -766,7 +765,7 @@ public final class iRelocViewModel: ObservableObject {
             // Project that check without consuming the real transition or its watchdog.
             var logFilter = confirmation.filter
             if location == nil, diagnostics.fixed {
-                if logFilter.state.hasLock && (locationPermissionBlocked || preciseLocationUnavailable) {
+                if logFilter.protocolLock && (locationPermissionBlocked || preciseLocationUnavailable) {
                     logFilter.interrupt(kind: .authorizationOrClock)
                 } else if name == "app_foreground" {
                     _ = logFilter.checkFreshness(at: instant)
@@ -776,7 +775,7 @@ public final class iRelocViewModel: ObservableObject {
             payload["state"] = state.rawValue
             if detail != .action {
                 payload["confirmed"] = state == .confirmed
-                payload["has_lock"] = state.hasLock
+                payload["has_lock"] = location?.decision.protocolLock ?? logFilter.protocolLock
             }
             if withEvidence {
                 if name == "app_foreground" { diagnostics.enteredForeground(at: now) }
@@ -896,7 +895,6 @@ public final class iRelocViewModel: ObservableObject {
             if diagnostics.fixed && isStrictlyConfirmed { lossAlert.requestPermissionIfNeeded() }
         }
         lossAlert.dismiss()
-        silenceAlert.dismiss()
         if let activeGuide {
             // Preserve the shortcut handoff rules for injection and restoration.
             switch activeGuide {
@@ -1854,11 +1852,12 @@ public final class iRelocViewModel: ObservableObject {
         // second ACK may arrive after the foreground or subscription callback.
         if diagnostics.fixed, !update.stateChanged, !isStrictlyConfirmed,
            !snapshot.activeSentences.isEmpty, UIApplication.shared.applicationState == .active,
-           let deadline = linkRecovery.stall.deadline(for: confirmation.filter.decision(at: event)),
+           let deadline = linkRecovery.automaticListenerDeadline(for: confirmation.filter.decision(at: event)),
            event.monotonic >= deadline {
             checkFixFreshness(at: event)
-        } else if !update.stateChanged, let shown = telemetryStore.fixedPresentation,
-                  shown.recoveryHint == .awaitingAck || linkRecovery.stall.isBackingOff || linkRecovery.stall.exhausted {
+        } else if !update.stateChanged, let shown = telemetryStore.fixedPresentation, shown.trafficHealthy != true,
+                  shown.trafficHealthy == false || shown.recoveryHint == .awaitingAck
+                    || linkRecovery.stall.isBackingOff || linkRecovery.stall.exhausted {
             // The second ACK can change the notice or reveal a hidden action.
             let decision = confirmation.filter.decision(at: event)
             if currentFixedPresentation(decision: decision, evidenceTime: event.monotonic) != shown {
@@ -2197,7 +2196,7 @@ public final class iRelocViewModel: ObservableObject {
                 detail: "{\"event\":\"auto_subscription_pulse\",\"attempt\":\(attempt),\"mode\":\"\(isNudge ? "nudge" : "pulse")\"}"
             ))
             if isNudge {
-                keepAlive.nudgeLocationSubscription()
+                nudgeForRecovery()
             } else if let restart {
                 restartLocationListener(restart, at: update.time)
             } else {
@@ -2218,9 +2217,9 @@ public final class iRelocViewModel: ObservableObject {
         case .boostLock, .retryLock:
             if diagnostics.fixed {
                 let decision = location?.decision ?? confirmation.filter.decision(at: update.time)
-                guard !linkRecovery.stall.isRecovering, !decision.isWaitingForEvidence else { return }
+                guard !linkRecovery.stall.isRecovering, !decision.isWaitingForEvidence,
+                      !isStrictlyConfirmed, !shouldObservePosition(decision, at: update.time.monotonic) else { return }
                 if linkRecovery.defersLockNudge(decision, at: update.time,
-                                                background: UIApplication.shared.applicationState == .background,
                                                 healthy: hasRecentLocationTraffic(at: update.time)) {
                     checkFixFreshness(at: update.time)
                     return
@@ -2228,12 +2227,12 @@ public final class iRelocViewModel: ObservableObject {
             }
             if step == .boostLock { recordDiagnostic("auto_lock_nudge", at: update.time, location: location) }
             session?.triggerFastBurst(seconds: step == .boostLock ? 12.0 : 10.0)
-            keepAlive.nudgeLocationSubscription()
+            nudgeForRecovery()
         case .reconnectLock:
             recordDiagnostic("auto_lock_reconnect", at: update.time, location: location)
             session?.triggerFastBurst(seconds: 15.0)
             session?.requestLinkReconnect(reason: "lock_recovery")
-            if !linkRecovery.stall.isRecovering { keepAlive.nudgeLocationSubscription() }
+            if !linkRecovery.stall.isRecovering { nudgeForRecovery() }
         case .review(let reason):
             if !diagnostics.fixed { requireLocationRefresh(reason: reason, at: update.time) }
         }
@@ -2275,11 +2274,10 @@ public final class iRelocViewModel: ObservableObject {
         // A target change or repeated authentication can re-enter this path.
         // The current link already owns the 8 s wait, including any listener pulse.
         if diagnostics.fixed && snapshot.activeSentences.isEmpty && linkRecovery.isWaitingForSubscription { return }
-        let activation = linkRecovery.listenerActivation(
-            fixed: diagnostics.fixed, listening: keepAlive.isActivelyListening, resuming: resuming
-        )
-        if activation != .skip {
-            keepAlive.activateLocationSubscription(forceRestart: activation == .forceRestart)
+        let listening = keepAlive.isActivelyListening
+        let activation = linkRecovery.listenerActivation(fixed: diagnostics.fixed, listening: listening, resuming: resuming)
+        if activation != .skip && !(listening && shouldObserveMissingSubscription(at: event.monotonic)) {
+            keepAlive.activateLocationSubscription(forceRestart: activation == .forceRestart, shouldNudge: recoveryNudgeGuard())
         }
         // Once authenticated, a missing subscription belongs to the bounded
         // subscription wait. It must not block manual retry as an ongoing reconnect.
@@ -2294,6 +2292,34 @@ public final class iRelocViewModel: ObservableObject {
     private func shouldObserveMissingSubscription(at now: TimeInterval) -> Bool {
         snapshot.activeSentences.isEmpty && !preciseLocationUnavailable
             && diagnostics.matchingWhileUnsubscribed(silenceLimit: locationSilenceLimit, now: now)
+    }
+
+    private func shouldObservePosition(_ decision: ConfirmationDecision, at now: TimeInterval) -> Bool {
+        !snapshot.activeSentences.isEmpty && diagnostics.shouldObservePosition(decision, recovery: linkRecovery.loss, now: now)
+    }
+
+    private func shouldDeferRecovery(_ decision: ConfirmationDecision, at event: LocationEventTime) -> Bool {
+        decision.isWaitingForEvidence || shouldObservePosition(decision, at: event.monotonic)
+            || shouldObserveMissingSubscription(at: event.monotonic)
+    }
+
+    private func nudgeForRecovery() {
+        keepAlive.nudgeLocationSubscription(shouldApply: recoveryNudgeGuard(), onApplied: nil)
+    }
+
+    // Background activation and direct retries share the same delayed accuracy request.
+    private func recoveryNudgeGuard() -> (@MainActor @Sendable () -> Bool)? {
+        guard diagnostics.fixed else { return nil }
+        let missingSubscription = snapshot.activeSentences.isEmpty
+        let guide = isLocationRefreshGuideActive
+        return { [weak self] in
+            guard let self, self.snapshot.isRunning, !self.isStoppingSession, !self.isStrictlyConfirmed,
+                  self.hasPreciseListenerAuthorization, self.isLocationRefreshGuideActive == guide,
+                  self.snapshot.activeSentences.isEmpty == missingSubscription else { return false }
+            let event = LocationEventTime.now
+            let decision = self.confirmation.filter.decision(at: event)
+            return !self.shouldDeferRecovery(decision, at: event)
+        }
     }
 
     private var canReuseLocationListener: Bool {
@@ -2372,13 +2398,18 @@ public final class iRelocViewModel: ObservableObject {
         )
     }
 
-    private func stallRetryBlockedUntil(at now: TimeInterval) -> TimeInterval? {
-        guard linkRecovery.stall.exhausted || linkRecovery.stall.isBackingOff, linkRecovery.loss == nil else { return nil }
-        return locationTrafficDeadline(at: now)
+    private var listenerRetryLimited: Bool {
+        linkRecovery.loss == nil && (linkRecovery.stall.exhausted || linkRecovery.stall.isBackingOff)
     }
 
     private var canRestartLocationListener: Bool {
         isAppInForeground && UIApplication.shared.applicationState == .active
+    }
+
+    // A service window may expire in Settings. Keep the review pending while
+    // traffic is healthy and a listener restart must wait for the foreground.
+    private func shouldDeferServiceReview(at event: LocationEventTime) -> Bool {
+        linkRecovery.stall.awaitingServiceFix && !canRestartLocationListener && hasRecentLocationTraffic(at: event)
     }
 
     private var hasPreciseListenerAuthorization: Bool {
@@ -2389,16 +2420,13 @@ public final class iRelocViewModel: ObservableObject {
     @discardableResult
     private func tryRecoverStalledLocation(_ trigger: LocationStallRecovery.Trigger, at event: LocationEventTime) -> Bool {
         guard snapshot.isRunning, !isStoppingSession, diagnostics.fixed,
-              linkRecovery.stall.isDue(confirmation.filter.decision(at: event), at: event.monotonic),
               hasPreciseListenerAuthorization else { return false }
-        let healthy = hasRecentLocationTraffic(at: event)
+        let decision = confirmation.filter.decision(at: event)
+        guard !shouldObservePosition(decision, at: event.monotonic),
+              linkRecovery.stall.isDue(decision, at: event.monotonic, manual: trigger == .manual) else { return false }
         guard let request = linkRecovery.requestStallRecovery(trigger, at: event,
-                                                              active: canRestartLocationListener, healthy: healthy) else {
-            if healthy, UIApplication.shared.applicationState == .background, linkRecovery.takeStallNudge(at: event) {
-                keepAlive.nudgeLocationSubscription()
-            }
-            return false
-        }
+                                                              active: canRestartLocationListener,
+                                                              healthy: hasRecentLocationTraffic(at: event)) else { return false }
         // A failed listener start can complete synchronously and enter backoff.
         if trigger == .manual { recordDiagnostic("manual_retry", ["is_subscribed": true], at: event) }
         restartLocationListener(request, at: event)
@@ -2490,7 +2518,6 @@ public final class iRelocViewModel: ObservableObject {
                 keepAlive.cancelPendingLocationOperation()
             }
             lossAlert.resolve()
-            silenceAlert.resolve()
         }
         if linkRecovery.loss?.phase != .failed && !(softReconnect && isLocationRefreshGuideActive) {
             needsLocationServiceRefresh = false
@@ -2505,11 +2532,11 @@ public final class iRelocViewModel: ObservableObject {
             ), now: now)
         case .interrupted(let reason):
             let kind = Self.interruptionKind(for: reason)
-            let hadLock = confirmation.state.hasLock
+            let hadLock = confirmation.filter.protocolLock
             confirmation.reset(.interrupted(kind), now: now)
             // Stamp the window that lost confirmation before clearing its last fix.
             if hadLock { recordLockLoss(reason: reason, at: event) }
-            targetLock = confirmation.state.hasLock
+            targetLock = confirmation.filter.protocolLock
             discardReference = kind == .authorizationOrClock
         case .targetChanged:
             confirmation.reset(.targetChanged, now: now)
@@ -2571,12 +2598,17 @@ public final class iRelocViewModel: ObservableObject {
 
     private func restoringUpdates(at now: TimeInterval) -> Bool {
         linkRecovery.prioritizesListenerRecovery(
-            guideActive: isLocationRefreshGuideActive, retryBlocked: stallRetryBlockedUntil(at: now) != nil
+            guideActive: isLocationRefreshGuideActive, retryBlocked: listenerRetryLimited && locationTrafficDeadline(at: now) != nil
         )
     }
 
-    private func currentFixedPresentation(decision: ConfirmationDecision, evidenceTime: TimeInterval) -> FixedLocationPresentation? {
+    private func currentFixedPresentation(decision: ConfirmationDecision, evidenceTime: TimeInterval,
+                                          trafficHealthy: Bool? = nil) -> FixedLocationPresentation? {
         guard snapshot.isRunning, !isStoppingSession, diagnostics.fixed, snapshot.mode == .send else { return nil }
+        let healthy = trafficHealthy ?? (locationTrafficDeadline(at: evidenceTime) != nil)
+        let retryBlocked = listenerRetryLimited && healthy
+        let restoring = linkRecovery.prioritizesListenerRecovery(guideActive: isLocationRefreshGuideActive,
+                                                               retryBlocked: retryBlocked)
         return diagnostics.fixedPresentation(
             decision: decision,
             permissionBlocked: locationPermissionBlocked,
@@ -2589,10 +2621,51 @@ public final class iRelocViewModel: ObservableObject {
             refreshRequested: needsLocationServiceRefresh || (linkRecovery.stall.isBackingOff && !snapshot.activeSentences.isEmpty),
             guideActive: isLocationRefreshGuideActive,
             recovery: linkRecovery.loss,
-            recoveringUpdates: restoringUpdates(at: evidenceTime),
-            stallRetryBlocked: stallRetryBlockedUntil(at: evidenceTime) != nil,
+            recoveringUpdates: restoring && !shouldObservePosition(decision, at: evidenceTime),
+            stallRetryBlocked: retryBlocked,
+            trafficHealthy: healthy,
             now: evidenceTime
         )
+    }
+
+    /// Settle the prompt before building the snapshot. Present the review only after publishing it.
+    private func prepareLocationReview(
+        for decision: ConfirmationDecision, recovery: LocationLinkRecovery.Update?, at event: LocationEventTime
+    ) -> (reason: String, observe: Bool, resumeSubscriptionWait: Bool)? {
+        guard !locationPermissionBlocked, !preciseLocationUnavailable else { return nil }
+        let restoring = restoringUpdates(at: event.monotonic)
+        // Only an established target without a loss can retire the review.
+        // A temporary reading defers it until the evidence expires or changes.
+        let observingPosition = !isLocationRefreshGuideActive && shouldObservePosition(decision, at: event.monotonic)
+        let passive = observingPosition && decision.hasConfirmedTarget && linkRecovery.loss == nil
+        if recovery?.startedLoss == true || restoring || passive {
+            confirmation.clearReview()
+            if needsLocationServiceRefresh { needsLocationServiceRefresh = false }
+        }
+        if case .review(let reason) = recovery?.step, !needsLocationServiceRefresh, !restoring, !passive {
+            confirmation.requestReview(isLocationRefreshGuideActive ? "post_refresh_timeout" : reason)
+        }
+
+        let stillMatching = !isLocationRefreshGuideActive && shouldObserveMissingSubscription(at: event.monotonic)
+        let notice = diagnostics.notice(silenceLimit: locationSilenceLimit, now: event.monotonic, decision: decision)
+        if stillMatching && needsLocationServiceRefresh { confirmation.requestReview("subscription_timeout") }
+        let observe = observingPosition || stillMatching || notice?.isQualityWarning == true
+        let wasObservingSubscription = confirmation.isObservingSubscription
+
+        var reason: String?
+        if !shouldDeferServiceReview(at: event) {
+            reason = confirmation.takeReview(decision, promptVisible: needsLocationServiceRefresh,
+                                             observingQuality: observe)
+        }
+        if decision.state == .confirmed || decision.isWaitingForEvidence {
+            if needsLocationServiceRefresh { needsLocationServiceRefresh = false }
+            return nil
+        }
+        guard let reason else { return nil }
+        needsLocationServiceRefresh = !observe
+        let resumeWait = wasObservingSubscription && !observe && snapshot.authenticated && snapshot.activeSentences.isEmpty
+            && !isLocationRefreshGuideActive && !linkRecovery.isReconnecting && linkRecovery.canReconnect(at: event)
+        return (reason, observe, resumeWait)
     }
 
     @discardableResult
@@ -2600,75 +2673,32 @@ public final class iRelocViewModel: ObservableObject {
                                     recovery: LocationLinkRecovery.Update? = nil) -> LocationSnapshot {
         let decision = supplied ?? confirmation.filter.decision(at: event)
         let fixed = snapshot.isRunning && !isStoppingSession && diagnostics.fixed
-        var reviewReason: String?
-        var observe = false
-        var restartWait = false
-        if fixed && !locationPermissionBlocked && !preciseLocationUnavailable {
-            let restoring = restoringUpdates(at: event.monotonic)
-            if recovery?.startedLoss == true || restoring {
-                confirmation.clearReview()
-                needsLocationServiceRefresh = false
-            }
-            if case .review(let reason) = recovery?.step, !needsLocationServiceRefresh, !restoring {
-                confirmation.requestReview(isLocationRefreshGuideActive ? "post_refresh_timeout" : reason)
-            }
-            let stillMatching = !isLocationRefreshGuideActive && shouldObserveMissingSubscription(at: event.monotonic)
-            let notice = diagnostics.notice(silenceLimit: locationSilenceLimit, now: event.monotonic, decision: decision)
-            if stillMatching && needsLocationServiceRefresh { confirmation.requestReview("subscription_timeout") }
-            observe = stillMatching || notice?.isQualityWarning == true
-            let deferred = confirmation.isObservingSubscription
-            // A service window can expire in Settings. Keep its review pending
-            // until a new reading arrives or the app can restart the listener.
-            let waitForActive = linkRecovery.stall.awaitingServiceFix && !canRestartLocationListener
-                && hasRecentLocationTraffic(at: event)
-            if !waitForActive {
-                reviewReason = confirmation.takeReview(decision, promptVisible: needsLocationServiceRefresh,
-                                                       observingQuality: observe)
-            }
-            if decision.state == .confirmed || decision.isWaitingForEvidence {
-                if needsLocationServiceRefresh { needsLocationServiceRefresh = false }
-            } else if reviewReason != nil {
-                needsLocationServiceRefresh = !observe
-                restartWait = deferred && !observe && snapshot.authenticated && snapshot.activeSentences.isEmpty
-                    && !isLocationRefreshGuideActive && !linkRecovery.isReconnecting && linkRecovery.canReconnect(at: event)
-            }
-        }
+        let review = fixed ? prepareLocationReview(for: decision, recovery: recovery, at: event) : nil
+
+        // Use the same traffic cutoff for the label and its expiry. A new ACK
+        // can arrive on the session queue while this decision is being published.
+        let trafficDeadline = fixed && decision.state != .confirmed ? locationTrafficDeadline(at: event.monotonic) : nil
         let location = LocationSnapshot(
             time: event, decision: decision,
             rawCallbackCount: fixed ? session?.activityDiagnostics.receivedCallbackCount : nil,
-            presentation: currentFixedPresentation(decision: decision, evidenceTime: event.monotonic),
+            presentation: currentFixedPresentation(decision: decision, evidenceTime: event.monotonic,
+                                                   trafficHealthy: trafficDeadline != nil),
             recovery: recovery?.settlement?.recovery ?? linkRecovery.loss,
             hasRecoveryResult: recovery?.settlement != nil, guideActive: isLocationRefreshGuideActive
         )
         telemetryStore.fixedPresentation = location.presentation
-        if location.presentation?.action == .manualRefresh,
-           let deadline = stallRetryBlockedUntil(at: event.monotonic) {
+        let expiringRetry = location.presentation?.action == .manualRefresh && listenerRetryLimited
+        if let deadline = trafficDeadline, location.presentation?.trafficHealthy == true || expiringRetry {
             confirmation.scheduleExpiry(health: deadline - event.monotonic, evidence: nil, decision: nil, at: event)
         }
         telemetryStore.measuredSummary = fixed
             ? diagnostics.measuredSummary(decision: decision, accuracyDegrading: confirmation.trend.degrading) : nil
-        if let reviewReason {
-            presentLocationReview(reason: reviewReason, observe: observe, at: event, location: location)
+        if let review {
+            presentLocationReview(reason: review.reason, observe: review.observe, at: event, location: location)
+            if review.resumeSubscriptionWait { linkRecovery.waitForSubscription(at: event) }
         }
-        if restartWait { linkRecovery.waitForSubscription(at: event) }
-        updateSilenceAlert(for: location)
         updateLossAlert(for: location)
         return location
-    }
-
-    private func updateSilenceAlert(for location: LocationSnapshot) {
-        guard location.presentation != nil, !location.guideActive, !locationPermissionBlocked,
-              !preciseLocationUnavailable, location.recovery == nil, location.presentation?.detail.status != .deviated,
-              let deadline = linkRecovery.stall.alertDeadline(for: location.decision) else {
-            silenceAlert.dismiss()
-            return
-        }
-        let now = location.time.monotonic
-        guard now >= deadline, !isAppInForeground, UIApplication.shared.applicationState == .background,
-              silenceAlert.shouldReportLoss(inForeground: false, at: now) else { return }
-        notifyLocationIssue(silenceAlert, name: "location_silence_notified",
-                            title: "notification.location_silent.title", body: "notification.location_silent.body",
-                            location: location)
     }
 
     private func updateLossAlert(for location: LocationSnapshot) {
@@ -2705,7 +2735,10 @@ public final class iRelocViewModel: ObservableObject {
               let attempt = linkRecovery.takeDriftNudge(at: location.time) else { return }
         driftObservation = LocationDriftObservation(fix: fix, attempt: attempt, now: location.time.monotonic)
         recordDiagnostic("location_drift_nudge", ["attempt": attempt], location: location)
-        keepAlive.nudgeLocationSubscription { [weak self] in
+        keepAlive.nudgeLocationSubscription(shouldApply: { [weak self] in
+            guard let self else { return false }
+            return self.driftObservation != nil && self.isStrictlyConfirmed && self.confirmation.trend.degrading
+        }) { [weak self] in
             self?.driftObservation?.markApplied(at: LocationDiagnosticClock.now)
         }
     }
@@ -2755,10 +2788,11 @@ public final class iRelocViewModel: ObservableObject {
                                         health: TimeInterval? = nil) {
         guard snapshot.isRunning else { return }
         let driftRemaining = driftObservation.map { $0.deadline - event.monotonic }
-        let deadlines = [linkRecovery.stall.deadline(for: decision), linkRecovery.stall.alertDeadline(for: decision)]
-        let nextStallCheck = deadlines.compactMap { $0 }.filter { $0 > event.monotonic }.min()
+        let nextStallCheck = linkRecovery.automaticListenerDeadline(for: decision).flatMap {
+            $0 > event.monotonic ? $0 - event.monotonic : nil
+        }
         confirmation.scheduleExpiry(
-            health: [health, driftRemaining, nextStallCheck.map { $0 - event.monotonic }].compactMap { $0 }.min(),
+            health: [health, driftRemaining, nextStallCheck].compactMap { $0 }.min(),
             evidence: diagnostics.nextEvidenceExpiry(silenceLimit: locationSilenceLimit, now: event.monotonic),
             decision: diagnostics.fixed ? decision : nil, at: event
         )
@@ -2838,7 +2872,6 @@ public final class iRelocViewModel: ObservableObject {
         let (decision, recovery) = linkRecovery.evaluate(
             sample, measuredAt: telemetry.timestamp, evidence: evidence, ackGeneration: eligibleACKs?.generation, at: event
         )
-        if diagnostics.fixed { silenceAlert.resolve() }
         let afterStall = recovery.stallReport.flatMap { report in
             report.reason == .sampleReceived ? evidenceTime - report.request.requestedAt : nil
         }
@@ -2881,6 +2914,9 @@ public final class iRelocViewModel: ObservableObject {
         if previous != decision.state {
             handleQualityTransition(from: previous, reason: timeout ?? decision.decisionReason,
                                     location: location, measurement: sample)
+        } else if diagnostics.fixed {
+            // A contrary reading can end steady sending while verification is already pending.
+            setAccessoryLock(decision.protocolLock)
         }
         refreshDriftingLocation(sample, location: location)
         // A faster cadence can shorten the next check without changing the display state.
@@ -2946,6 +2982,7 @@ public final class iRelocViewModel: ObservableObject {
             recordDiagnostic("location_quality_degraded", ["reason": reason], location: location, measurement: measurement)
         case .confirmed:
             confirmation.cancelExpiry()
+            if diagnostics.fixed { keepAlive.cancelPendingLocationOperation() }
             if diagnostics.fixed && isAppInForeground { lossAlert.requestPermissionIfNeeded() }
             if needsLocationServiceRefresh { needsLocationServiceRefresh = false }
             // The guide owns its bridge until a measurement taken during the guide succeeds.
@@ -2961,15 +2998,13 @@ public final class iRelocViewModel: ObservableObject {
             diagnostics.endIncident()
         case .recovering:
             finishDriftObservation(.insufficient, location: location)
-            confirmation.cancelExpiry()
+            if !diagnostics.fixed { confirmation.cancelExpiry() }
             if diagnostics.fixed && (reason == "callback_timeout" || reason == "fix_timeout") {
                 diagnostics.startIncident(reason)
                 recordDiagnostic("location_update_silent", ["reason": reason], location: location, measurement: measurement)
             } else {
                 recordLockLoss(reason: reason, at: location.time, location: location, measurement: measurement)
             }
-            // Withdraw confirmation immediately. Allow a bounded recovery window
-            // before asking the user to refresh, even on a frozen fix.
             scheduleLockWatchdog(at: location.time)
         }
         updateInjectionPhase()
@@ -3014,11 +3049,17 @@ public final class iRelocViewModel: ObservableObject {
         startLocationGuide(.explicit, skipAutoSettingsJump: skipAutoSettingsJump)
     }
 
+    /// Re-evaluate the same policy when PiP starts and just before opening Settings.
+    private func shouldStartLocationGuide(_ request: LocationRefreshRequest, at event: LocationEventTime) -> Bool {
+        let decision = confirmation.filter.decision(at: event)
+        return request.shouldStart(decision, recoveringUpdates: restoringUpdates(at: event.monotonic),
+                                   observingPosition: shouldObservePosition(decision, at: event.monotonic))
+    }
+
     private func startLocationGuide(_ request: LocationRefreshRequest, skipAutoSettingsJump: Bool = false) {
         let event = LocationEventTime.now
         guard snapshot.isRunning, !isStoppingSession, !isLocationRefreshGuideActive,
-              request.shouldStart(confirmation.filter.decision(at: event),
-                                  recoveringUpdates: restoringUpdates(at: event.monotonic)) else { return }
+              shouldStartLocationGuide(request, at: event) else { return }
         refreshGuideID = UUID()
         needsLocationServiceRefresh = false
         // Pause transport interventions while the guide is active. A listener
@@ -3043,9 +3084,7 @@ public final class iRelocViewModel: ObservableObject {
         let commandID = sessionCommandID
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self, refreshGuideID] in
             guard let self, self.refreshGuideID == refreshGuideID, self.isLocationRefreshGuideActive else { return }
-            let wake = LocationEventTime.now
-            guard request.shouldStart(self.confirmation.filter.decision(at: wake),
-                                      recoveringUpdates: self.restoringUpdates(at: wake.monotonic)) else {
+            guard self.shouldStartLocationGuide(request, at: .now) else {
                 self.refreshPresenter.close()
                 return
             }
@@ -3133,8 +3172,9 @@ public final class iRelocViewModel: ObservableObject {
                 let now = wake.monotonic
                 if now >= deadline { break }
                 if index + 1 < offsets.count && now >= start + offsets[index + 1] { continue }
-                if self.diagnostics.fixed && self.confirmation.filter.decision(at: wake).isWaitingForEvidence { continue }
-                let missing = self.snapshot.activeSentences.isEmpty && !self.shouldObserveMissingSubscription(at: now)
+                let decision = self.confirmation.filter.decision(at: wake)
+                if self.diagnostics.fixed && self.shouldDeferRecovery(decision, at: wake) { continue }
+                let missing = self.snapshot.activeSentences.isEmpty
                 if index == 0 {
                     guard missing else { continue }
                     self.appendEvent(ProtocolEvent(
@@ -3153,7 +3193,7 @@ public final class iRelocViewModel: ObservableObject {
                 } else {
                     self.session?.triggerFastBurst(seconds: 15)
                 }
-                self.keepAlive.nudgeLocationSubscription()
+                self.nudgeForRecovery()
             }
 
             guard let event = await self?.linkRecovery.waitForConfirmation(startedAt: start, deadline: deadline),
@@ -3162,8 +3202,7 @@ public final class iRelocViewModel: ObservableObject {
             if self.diagnostics.fixed {
                 self.checkFixFreshness(at: event, trigger: .postRefresh)
                 if Task.isCancelled || self.linkRecovery.stall.isRecovering || self.isStrictlyConfirmed { return }
-                if self.linkRecovery.stall.awaitingServiceFix && !self.canRestartLocationListener
-                    && self.hasRecentLocationTraffic(at: event) {
+                if self.shouldDeferServiceReview(at: event) {
                     self.confirmation.requestReview("post_refresh_timeout")
                     return
                 }
@@ -3177,42 +3216,46 @@ public final class iRelocViewModel: ObservableObject {
     public func retryAutoLock(force: Bool = false) {
         guard snapshot.isRunning, !isStoppingSession, !locationPermissionBlocked, !preciseLocationUnavailable else { return }
         let event = LocationEventTime.now
+        func recordBlockedRetry(_ reason: String) {
+            recordDiagnostic("manual_retry_blocked", ["retry_blocked_reason": reason], at: event)
+        }
+
         if diagnostics.fixed && linkRecovery.stall.isRecovering {
-            if linkRecovery.settleStall(at: event) == .noSample {
-                requestStallReview()
-                syncConfirmationUI(at: event)
-            } else {
-                recordDiagnostic("manual_retry_blocked", ["retry_blocked_reason": "recovery_in_progress"], at: event)
+            guard linkRecovery.settleStall(at: event) == .noSample else {
+                recordBlockedRetry("recovery_in_progress")
                 return
             }
+            requestStallReview()
+            syncConfirmationUI(at: event)
         }
-        if let reason = confirmation.filter.decision(at: event).retryBlockedReason(
+        let decision = confirmation.filter.decision(at: event)
+        if let reason = decision.retryBlockedReason(
             reconnecting: linkRecovery.isReconnecting || !snapshot.authenticated,
             guideActive: isLocationRefreshGuideActive,
             inCooldown: !force && linkRecovery.isManualRetryCoolingDown(at: event), fixed: diagnostics.fixed
         ) {
-            recordDiagnostic("manual_retry_blocked", ["retry_blocked_reason": reason], at: event)
+            recordBlockedRetry(reason)
             return
         }
         if diagnostics.fixed {
+            if shouldDeferRecovery(decision, at: event) {
+                recordBlockedRetry("observing_position")
+                return
+            }
             if tryRecoverStalledLocation(.manual, at: event) {
                 syncConfirmationUI(at: event)
                 return
             }
-            if stallRetryBlockedUntil(at: event.monotonic) != nil {
-                if linkRecovery.stall.isBackingOff {
-                    recordDiagnostic("manual_retry_blocked", ["retry_blocked_reason": "recovery_in_progress"], at: event)
-                    return
-                }
-                recordDiagnostic("manual_retry_blocked", ["retry_blocked_reason": "recovery_exhausted"], at: event)
-                requireLocationRefresh(reason: "recovery_timeout", at: event)
+            if listenerRetryLimited && hasRecentLocationTraffic(at: event) {
+                let backingOff = linkRecovery.stall.isBackingOff
+                recordBlockedRetry(backingOff ? "recovery_in_progress" : "recovery_exhausted")
+                if !backingOff { requireLocationRefresh(reason: "recovery_timeout", at: event) }
                 return
             }
         }
         let reconnecting = !diagnostics.fixed || !snapshot.activeSentences.isEmpty
         guard linkRecovery.noteManualRetry(at: event, reconnecting: reconnecting) else {
-            let reason = linkRecovery.loss?.retryBlockedReason ?? "recovery_in_progress"
-            recordDiagnostic("manual_retry_blocked", ["retry_blocked_reason": reason], at: event)
+            recordBlockedRetry(linkRecovery.loss?.retryBlockedReason ?? "recovery_in_progress")
             return
         }
         recordDiagnostic("manual_retry", ["is_subscribed": !snapshot.activeSentences.isEmpty], at: event)
@@ -3221,13 +3264,13 @@ public final class iRelocViewModel: ObservableObject {
         session?.triggerFastBurst(seconds: 15.0)
         if snapshot.activeSentences.isEmpty {
             let wasListening = keepAlive.isActivelyListening
-            keepAlive.activateLocationSubscription(forceRestart: !wasListening)
-            if wasListening || !diagnostics.fixed { keepAlive.nudgeLocationSubscription() }
+            keepAlive.activateLocationSubscription(forceRestart: !wasListening, shouldNudge: recoveryNudgeGuard())
+            if wasListening || !diagnostics.fixed { nudgeForRecovery() }
             linkRecovery.waitForSubscription(at: event)
         } else {
             linkRecovery.reconnectRequested()
             session?.requestLinkReconnect(reason: "manual_retry_soft_reconnect")
-            keepAlive.nudgeLocationSubscription()
+            nudgeForRecovery()
             scheduleLockWatchdog(at: event)
         }
         syncConfirmationUI(at: event)

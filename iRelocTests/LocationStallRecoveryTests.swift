@@ -25,16 +25,21 @@ final class LocationStallRecoveryTests: XCTestCase {
     }
 
     @MainActor
-    func testOnlyConfirmedFixedSessionWithHealthyTrafficCanRetryOnceAfterBackoff() async throws {
+    func testOnlyExplicitListenerRetryCanSpendBudgetDuringSilence() async throws {
         let motion = recovery(fixed: false)
         XCTAssertNil(motion.requestStallRecovery(.watchdog, at: time(70), active: true, healthy: true))
         let link = recovery()
         XCTAssertNil(link.requestStallRecovery(.watchdog, at: time(45.99), active: true, healthy: true))
         XCTAssertNil(link.requestStallRecovery(.watchdog, at: time(46), active: false, healthy: true))
-        XCTAssertTrue(link.takeStallNudge(at: time(46)))
-        XCTAssertFalse(link.takeStallNudge(at: time(76)))
-        XCTAssertNil(link.requestStallRecovery(.foreground, at: time(316), active: true, healthy: false))
-        let request = try XCTUnwrap(link.requestStallRecovery(.foreground, at: time(316.01), active: true, healthy: true))
+        for t in [46.0, 66, 121, 301] {
+            let event = time(t)
+            XCTAssertNil(link.requestStallRecovery(.watchdog, at: event, active: true, healthy: true))
+            XCTAssertNil(link.requestStallRecovery(.foreground, at: event, active: true, healthy: true))
+            link.watchLock(at: event)
+            XCTAssertFalse(link.isWatchingLock)
+        }
+        XCTAssertNil(link.requestStallRecovery(.manual, at: time(316), active: true, healthy: false))
+        let request = try XCTUnwrap(link.requestStallRecovery(.manual, at: time(316.01), active: true, healthy: true))
         XCTAssertFalse(link.stall.acceptsDelivery(receivedAt: 316.1))
         XCTAssertTrue(link.completeStallRestart(request, started: true, at: time(316.26)))
         XCTAssertFalse(link.stall.acceptsDelivery(receivedAt: 316.25))
@@ -48,7 +53,8 @@ final class LocationStallRecoveryTests: XCTestCase {
         XCTAssertNil(link.requestStallRecovery(.manual, at: time(366.25), active: true, healthy: true))
         XCTAssertNil(link.requestStallRecovery(.foreground, at: time(366.26), active: false, healthy: true))
         XCTAssertNil(link.requestStallRecovery(.watchdog, at: time(366.27), active: true, healthy: false))
-        let second = try XCTUnwrap(link.requestStallRecovery(.foreground, at: time(367), active: true, healthy: true))
+        XCTAssertNil(link.requestStallRecovery(.foreground, at: time(367), active: true, healthy: true))
+        let second = try XCTUnwrap(link.requestStallRecovery(.manual, at: time(367), active: true, healthy: true))
         XCTAssertNil(second.silenceThreshold)
         XCTAssertFalse(link.completeStallRestart(request, started: true, at: time(367.1)))
         XCTAssertTrue(link.completeStallRestart(second, started: true, at: time(367.25)))
@@ -79,7 +85,7 @@ final class LocationStallRecoveryTests: XCTestCase {
     @MainActor
     func testGuideOwnsReviewWhileAutomaticRetryIsPaused() async throws {
         let link = recovery()
-        let first = try XCTUnwrap(link.requestStallRecovery(.watchdog, at: time(46), active: true, healthy: true))
+        let first = try XCTUnwrap(link.requestStallRecovery(.manual, at: time(46), active: true, healthy: true))
         XCTAssertTrue(link.completeStallRestart(first, started: true, at: time(46.25)))
         XCTAssertFalse(link.canReconnect(at: time(47)))
         link.pauseForGuide()
@@ -94,7 +100,7 @@ final class LocationStallRecoveryTests: XCTestCase {
         XCTAssertNil(link.requestStallRecovery(.postRefresh, at: time(97), active: true, healthy: true))
         link.status = { _ in .init(isRunning: true, isSubscribed: true) }
         link.resumeAfterGuide(at: time(98))
-        let retry = try XCTUnwrap(link.requestStallRecovery(.foreground, at: time(98), active: true, healthy: true))
+        let retry = try XCTUnwrap(link.requestStallRecovery(.manual, at: time(98), active: true, healthy: true))
         XCTAssertEqual(retry.attempt, 2)
     }
 
@@ -103,7 +109,6 @@ final class LocationStallRecoveryTests: XCTestCase {
         let link = recovery()
         link.status = { _ in .init(isRunning: true, isSubscribed: true, isGuideActive: true) }
         XCTAssertNil(link.requestStallRecovery(.watchdog, at: time(60), active: true, healthy: true))
-        XCTAssertFalse(link.takeStallNudge(at: time(60)))
         link.observationInterrupted(softReconnect: false, at: time(61))
         link.servicesRestored(at: time(70))
         XCTAssertNil(link.requestStallRecovery(.postRefresh, at: time(89.999), active: true, healthy: true))
@@ -174,7 +179,7 @@ final class LocationStallRecoveryTests: XCTestCase {
     }
 
     @MainActor
-    func testDelayedMeasurementUsesOneBackgroundNudgeAtDeliveryDeadline() async {
+    func testDelayedMeasurementDoesNotStartNudgesAtEitherDeadline() async {
         let tracker = LocationConfirmationTracker()
         tracker.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil), now: time(0).wall)
         let link = LocationLinkRecovery(confirmation: tracker)
@@ -186,14 +191,13 @@ final class LocationStallRecoveryTests: XCTestCase {
         XCTAssertTrue(tracker.isConfirmed)
         _ = tracker.checkFreshness(at: time(48))
         XCTAssertEqual(tracker.state, .recovering)
-        for t in [50.0, 53] {
+        for t in [50.0, 53, 55, 60, 121, 901] {
             let decision = tracker.filter.decision(at: time(t))
-            XCTAssertTrue(link.defersLockNudge(decision, at: time(t), background: true, healthy: true))
-            XCTAssertFalse(link.defersLockNudge(decision, at: time(t), background: true, healthy: false))
-            XCTAssertFalse(link.takeStallNudge(at: time(t)))
+            XCTAssertTrue(link.defersLockNudge(decision, at: time(t), healthy: true))
+            XCTAssertTrue(link.defersLockNudge(decision, at: time(t), healthy: false))
+            XCTAssertNil(link.automaticListenerDeadline(for: decision))
+            XCTAssertNil(link.requestStallRecovery(.watchdog, at: time(t), active: true, healthy: true))
         }
-        XCTAssertTrue(link.takeStallNudge(at: time(55)))
-        XCTAssertFalse(link.takeStallNudge(at: time(60)))
     }
 
     func testRawWatchdogOnlyNudgesOverdueUnmanagedListener() {
@@ -224,43 +228,21 @@ final class LocationStallRecoveryTests: XCTestCase {
     }
 
     @MainActor
-    func testBuild23TargetChangesPreserveOnlyTheListenerAndItsBudget() async throws {
-        let tracker = LocationConfirmationTracker()
-        let link = recovery(tracker: tracker)
-        func changeTarget(_ seconds: TimeInterval) {
-            let event = time(seconds)
-            link.allowReconnect(at: event)
-            tracker.reset(.targetChanged, now: event.wall)
-            XCTAssertFalse(tracker.filter.decision(at: event).hasConfirmedTarget)
+    func testNewTargetRetiresOldSilenceVerificationAndBackoff() async throws {
+        for inFlight in [true, false] {
+            let tracker = LocationConfirmationTracker()
+            let link = recovery(tracker: tracker)
+            var reports: [LocationStallRecovery.Reason] = []
+            link.onStallReport = { report, _ in reports.append(report.reason) }
+            let request = try XCTUnwrap(link.requestStallRecovery(.manual, at: time(47), active: true, healthy: true))
+            XCTAssertTrue(link.completeStallRestart(request, started: inFlight, at: time(47.25)))
+            link.allowReconnect(at: time(67))
+            tracker.reset(.targetChanged, now: time(67).wall)
+            XCTAssertTrue(link.stall.isIdle)
+            XCTAssertNil(link.settleStall(at: time(67.25)))
+            XCTAssertNil(link.requestStallRecovery(.watchdog, at: time(98), active: true, healthy: true))
+            XCTAssertEqual(reports, inFlight ? [.requested, .applied, .cancelled] : [.requested, .failed])
         }
-        var reports: [LocationStallRecovery.Reason] = []
-        link.onStallReport = { report, _ in reports.append(report.reason) }
-        changeTarget(46.1)
-        let first = try XCTUnwrap(link.requestStallRecovery(.watchdog, at: time(46.486), active: true, healthy: true))
-        changeTarget(46.6)
-        XCTAssertTrue(link.completeStallRestart(first, started: true, at: time(46.75)))
-        changeTarget(47)
-        XCTAssertEqual(link.settleStall(at: time(67.426)), .noSample)
-        changeTarget(70)
-        XCTAssertNil(link.requestStallRecovery(.manual, at: time(96.749), active: true, healthy: true))
-        let second = try XCTUnwrap(link.requestStallRecovery(.watchdog, at: time(96.75), active: true, healthy: true))
-        XCTAssertTrue(link.completeStallRestart(second, started: false, at: time(97)))
-        changeTarget(280)
-        XCTAssertTrue(link.stall.deliveryFailed)
-        var log = LocationSessionDiagnostics()
-        log.start(UUID(), now: 0, fixed: true)
-        let decision = tracker.filter.decision(at: time(280))
-        let presentation = log.fixedPresentation(
-            decision: decision, permissionBlocked: false, reducedAccuracy: false,
-            authenticated: true, subscribed: true, reconnecting: false, silenceLimit: 20,
-            stallRetryBlocked: true, now: 280
-        )
-        XCTAssertEqual(presentation.detail, .waitingInitialConfirmation)
-        XCTAssertEqual(presentation.notice, .noUpdates)
-        XCTAssertEqual(presentation.action, .manualRefresh)
-        XCTAssertTrue(link.defersLockNudge(decision, at: time(281), background: false, healthy: true))
-        XCTAssertNil(link.requestStallRecovery(.watchdog, at: time(330), active: true, healthy: true))
-        XCTAssertEqual(reports, [.requested, .applied, .noSample, .requested, .failed])
     }
 
     @MainActor
@@ -269,7 +251,7 @@ final class LocationStallRecoveryTests: XCTestCase {
             let link = recovery()
             var reports: [LocationStallRecovery.Reason] = []
             link.onStallReport = { report, _ in reports.append(report.reason) }
-            let request = try XCTUnwrap(link.requestStallRecovery(.watchdog, at: time(50), active: true, healthy: true))
+            let request = try XCTUnwrap(link.requestStallRecovery(.manual, at: time(50), active: true, healthy: true))
             XCTAssertTrue(link.stall.isPending(request))
             XCTAssertTrue(link.completeStallRestart(request, started: started, at: time(50.25)))
             XCTAssertFalse(link.stall.isPending(request))
@@ -288,7 +270,7 @@ final class LocationStallRecoveryTests: XCTestCase {
         XCTAssertFalse(link.isManualRetryCoolingDown(at: time(54)))
     }
 
-    func testSlowCadencePreservesIndependentListenerAndAlertDeadlines() {
+    func testSlowCadenceDoesNotArmAnAutomaticListenerDeadline() {
         var watch = LocationStallRecovery()
         var filter = LocationConfirmationFilter(expectedInterval: 15, fixed: true)
         let sample = LocationFixAssessment(range: .far, accessory: true, simulated: false,
@@ -301,18 +283,14 @@ final class LocationStallRecoveryTests: XCTestCase {
         }
         filter.interrupt(kind: .softReconnect)
         let decision = filter.decision(at: time(60))
-        XCTAssertEqual(watch.deadline(for: decision), 76.5)
-        XCTAssertFalse(watch.isDue(decision, at: 76.49))
-        XCTAssertTrue(watch.isDue(decision, at: 76.5))
-        XCTAssertEqual(watch.alertDeadline(for: decision), 150)
-        _ = watch.accepted(at: 90, confirmed: false)
-        XCTAssertEqual(watch.alertDeadline(for: decision), 210)
-        filter.interrupt(kind: .authorizationOrClock)
-        XCTAssertNil(watch.alertDeadline(for: filter.decision(at: time(91))))
+        XCTAssertNil(watch.deadline(for: decision))
+        XCTAssertFalse(watch.isDue(decision, at: 76.5))
+        XCTAssertFalse(watch.isDue(decision, at: 900))
+        XCTAssertEqual(watch.deadline(for: decision, manual: true), 76.5)
     }
 
     @MainActor
-    func testChangingTargetCannotShortenTheObservedDeliveryWindow() async {
+    func testChangingTargetRetiresTheObservedDeliveryWindow() async {
         let tracker = LocationConfirmationTracker()
         tracker.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil), now: time(0).wall)
         let link = LocationLinkRecovery(confirmation: tracker)
@@ -323,27 +301,27 @@ final class LocationStallRecoveryTests: XCTestCase {
             _ = link.evaluate(fix, measuredAt: time(t).wall, evidence: nil, at: time(t))
         }
         let before = tracker.filter.decision(at: time(32))
-        XCTAssertEqual(link.stall.deadline(for: before), 77.5)
+        XCTAssertEqual(link.stall.deadline(for: before, manual: true), 77.5)
         link.allowReconnect(at: time(32))
         tracker.reset(.targetChanged, now: time(32).wall)
         let after = tracker.filter.decision(at: time(32))
         XCTAssertFalse(after.hasConfirmedTarget)
-        XCTAssertEqual(link.stall.deadline(for: after), 77.5)
+        XCTAssertNil(link.stall.deadline(for: after, manual: true))
         XCTAssertFalse(link.stall.isDue(after, at: 76))
         let fields = LocationSessionDiagnostics().evidenceFields(
             silenceLimit: after.awaitingUpdateThreshold, now: 32, decision: after,
             stallThreshold: link.stall.silenceThreshold(for: after)
         )
         XCTAssertEqual(after.prolongedSilenceThreshold, 45)
-        XCTAssertEqual(fields["stall_threshold_s"] as? Double, 46.5)
+        XCTAssertEqual(fields["stall_threshold_s"] as? Double, 45)
         XCTAssertTrue(tracker.setSubscriptionInterval(25))
         let slower = tracker.filter.decision(at: time(33))
         XCTAssertEqual(link.stall.silenceThreshold(for: slower), 54)
-        XCTAssertEqual(link.stall.deadline(for: slower), 85)
+        XCTAssertNil(link.stall.deadline(for: slower))
     }
 
     @MainActor
-    func testRecoveryLogsTheEffectiveSilenceThresholdAcrossTargetChanges() async throws {
+    func testManualRecoveryLogsEffectiveSilenceForCurrentTarget() async throws {
         let tracker = LocationConfirmationTracker()
         tracker.reset(.restart(expectedInterval: 1, fixed: true, subscribedInterval: nil), now: time(0).wall)
         let link = LocationLinkRecovery(confirmation: tracker)
@@ -354,11 +332,10 @@ final class LocationStallRecoveryTests: XCTestCase {
         for t in [1.0, 25, 49] {
             _ = link.evaluate(fix, measuredAt: time(t).wall, evidence: nil, at: time(t))
         }
-        link.allowReconnect(at: time(51))
-        tracker.reset(.targetChanged, now: time(51).wall)
+        _ = tracker.checkFreshness(at: time(121))
         let decision = tracker.filter.decision(at: time(121))
-        XCTAssertEqual(decision.prolongedSilenceThreshold, 45)
-        XCTAssertEqual(link.stall.deadline(for: decision), 121)
+        XCTAssertEqual(decision.prolongedSilenceThreshold, 72)
+        XCTAssertEqual(link.stall.deadline(for: decision, manual: true), 121)
         var log = LocationSessionDiagnostics()
         var reports: [[String: Any]] = []
         link.onStallReport = { report, event in
@@ -370,7 +347,9 @@ final class LocationStallRecoveryTests: XCTestCase {
         XCTAssertEqual(link.stall.silenceThreshold(for: decision), 72)
         XCTAssertTrue(link.completeStallRestart(request, started: true, at: time(121.25)))
         XCTAssertEqual(link.stall.silenceThreshold(for: decision), 72)
-        XCTAssertEqual(link.settleStall(at: time(141.25)), .noSample)
+        let deadline = 121.25 + decision.awaitingUpdateThreshold
+        XCTAssertNil(link.settleStall(at: time(deadline - 0.001)))
+        XCTAssertEqual(link.settleStall(at: time(deadline)), .noSample)
         XCTAssertEqual(reports.compactMap { $0["reason"] as? String }, ["requested", "applied", "no_sample"])
         XCTAssertEqual(reports.compactMap { $0["stall_threshold_s"] as? Double }, [72])
     }
@@ -380,12 +359,12 @@ final class LocationStallRecoveryTests: XCTestCase {
         let decision = LocationConfirmationFilter(fixed: true).decision(at: time(50))
         watch.servicesRestored(at: 30)
         XCTAssertEqual(watch.deadline(for: decision), 50)
-        XCTAssertNil(watch.alertDeadline(for: decision))
         _ = watch.accepted(at: 49, confirmed: false)
         XCTAssertNil(watch.deadline(for: decision))
         XCTAssertFalse(watch.isDue(decision, at: 120))
         _ = watch.accepted(at: 121, confirmed: true)
-        XCTAssertEqual(watch.deadline(for: decision), 166)
+        XCTAssertNil(watch.deadline(for: decision))
+        XCTAssertEqual(watch.deadline(for: decision, manual: true), 166)
     }
 
     func testAbsoluteDeadlineWinsEvenWhenDeliveryIsProcessedFirst() {
@@ -410,7 +389,7 @@ final class LocationStallRecoveryTests: XCTestCase {
     @MainActor
     func testBackoffWaitsForHealthyCurrentSubscriptionAndEndsOnNewDelivery() async throws {
         let link = recovery()
-        let first = try XCTUnwrap(link.requestStallRecovery(.watchdog, at: time(46), active: true, healthy: true))
+        let first = try XCTUnwrap(link.requestStallRecovery(.manual, at: time(46), active: true, healthy: true))
         XCTAssertEqual(first.attempt, 1)
         XCTAssertTrue(link.completeStallRestart(first, started: false, at: time(46.25)))
         XCTAssertTrue(link.stall.isBackingOff)
@@ -426,7 +405,7 @@ final class LocationStallRecoveryTests: XCTestCase {
         let result = link.evaluate(fix, measuredAt: time(79).wall, evidence: nil, at: time(79))
         XCTAssertEqual(result.decision.state, .confirmed)
         XCTAssertFalse(link.stall.isBackingOff)
-        XCTAssertEqual(link.stall.deadline(for: result.decision), 124)
+        XCTAssertNil(link.stall.deadline(for: result.decision))
     }
 
     func testNewInaccurateReadingRestoresDeliveryOnlyAndOldOneCannotExtendIt() {
@@ -434,13 +413,15 @@ final class LocationStallRecoveryTests: XCTestCase {
         _ = watch.accepted(at: 1, confirmed: true)
         _ = watch.accepted(at: 29, confirmed: false)
         let decision = LocationConfirmationFilter(fixed: true).decision(at: time(50))
-        XCTAssertEqual(watch.deadline(for: decision), 74)
+        XCTAssertNil(watch.deadline(for: decision))
+        XCTAssertEqual(watch.deadline(for: decision, manual: true), 74)
         let request = watch.request(.watchdog, at: 74)
         _ = watch.complete(request, started: true, at: 74.25, timeout: 20)
         XCTAssertEqual(watch.accepted(at: 75, confirmed: false)?.reason, .sampleReceived)
         XCTAssertNil(watch.settle(at: 95))
         XCTAssertNil(watch.deadline(for: decision))
         _ = watch.accepted(at: 96, confirmed: true)
-        XCTAssertEqual(watch.deadline(for: decision), 141)
+        XCTAssertNil(watch.deadline(for: decision))
+        XCTAssertEqual(watch.deadline(for: decision, manual: true), 141)
     }
 }

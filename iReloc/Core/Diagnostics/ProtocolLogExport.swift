@@ -198,7 +198,7 @@ enum ProtocolLogExport {
     ]
     private static let retryBlockedReasons: Set<String> = [
         "already_confirmed", "reconnecting", "awaiting_second_fix", "awaiting_dwell", "guide_active", "cooldown",
-        "recovery_in_progress", "recovery_exhausted"
+        "recovery_in_progress", "recovery_exhausted", "observing_position"
     ]
     private static let reasons: [String: Set<String>] = [
         "virtual_accessory_reconnecting": reconnectReasons,

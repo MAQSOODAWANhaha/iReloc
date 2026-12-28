@@ -295,12 +295,23 @@ extension MapControlDeck {
         case .awaitingUpdate:
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let detail = fixedAwaitingUpdateDetail(summary: measured, now: LocationDiagnosticClock.now)
-                fixedFeedback(detail, presentation)
+                if let healthy = presentation.trafficHealthy {
+                    let traffic = strings.tr(healthy ? "map.fixed.traffic_healthy.detail" : "map.fixed.traffic_pending.detail")
+                    fixedInfoBanner(detail + "\n" + traffic, icon: "clock", accent: healthy ? iRelocTheme.accent : iRelocTheme.amber)
+                } else {
+                    let warning = presentation.notice.map { $0.title(in: strings) + " · " } ?? ""
+                    fixedFeedback(warning + detail, presentation)
+                }
             }
-        case .qualityInsufficient:
-            fixedFeedback(presentation.notice?.detail(in: strings) ?? strings.tr("map.fixed.quality_insufficient.detail"), presentation)
-        case .reviewingDeviation:
-            fixedFeedback(strings.tr("map.fixed.reviewing_deviation.detail"), presentation)
+        case .qualityInsufficient, .reviewingDeviation:
+            if presentation.notice == .deviceSource, let measured {
+                let distance = strings.format("map.fixed.measured.last_report", measured.formattedDistance)
+                fixedFeedback(distance + " · " + LocationNotice.deviceSource.detail(in: strings), presentation)
+            } else if state == .reviewingDeviation {
+                fixedFeedback(strings.tr("map.fixed.reviewing_deviation.detail"), presentation)
+            } else {
+                fixedFeedback(presentation.notice?.detail(in: strings) ?? strings.tr("map.fixed.quality_insufficient.detail"), presentation)
+            }
         case .sustainedDeviation, .suspectedSnapback:
             if let measured, !measured.isHistorical, measured.deviationStreak == 1 {
                 fixedFeedback(strings.format("map.fixed.measured.last_report", measured.formattedDistance), presentation)
@@ -319,12 +330,12 @@ extension MapControlDeck {
     @ViewBuilder
     private func fixedFeedback(_ detail: String, _ presentation: FixedLocationPresentation) -> some View {
         switch presentation.action {
-        case .recommendRecovery, .optionalRecovery:
-            locationRefreshBanner(detail, optional: presentation.action == .optionalRecovery)
+        case .recommendRecovery:
+            locationRefreshBanner(detail)
         case .manualRefresh:
             locationProgressBanner(detail, allowRefresh: true)
         case .none:
-            if presentation.detail == .awaitingUpdate {
+            if presentation.detail.status == .review {
                 fixedInfoBanner(detail, icon: "clock.arrow.circlepath", accent: iRelocTheme.amber)
             } else if presentation.detail.status == .deviated || presentation.detail == .serviceFault {
                 fixedInfoBanner(detail, icon: "exclamationmark.triangle", accent: iRelocTheme.amber)
@@ -460,11 +471,11 @@ extension MapControlDeck {
         }
     }
 
-    private func locationRefreshBanner(_ detail: String, optional: Bool = false, allowRetry: Bool = true) -> some View {
-        let accent = optional ? iRelocTheme.onSurfaceVariant : iRelocTheme.amberSolid
+    private func locationRefreshBanner(_ detail: String, allowRetry: Bool = true) -> some View {
+        let accent = iRelocTheme.amberSolid
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: optional ? "info.circle" : "bolt.circle.fill")
+                Image(systemName: "bolt.circle.fill")
                     .foregroundStyle(accent)
                 Text(detail)
                     .font(.caption)
@@ -477,12 +488,12 @@ extension MapControlDeck {
                     iRelocTheme.hapticMedium()
                     viewModel.launchOneTapLocationRefresh()
                 } label: {
-                    Label(strings.tr(optional ? "map.live.force_refresh" : "map.live.refresh_button"), systemImage: "pip.enter")
+                    Label(strings.tr("map.live.refresh_button"), systemImage: "pip.enter")
                         .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
-                        .background(optional ? iRelocTheme.surfaceLowest : iRelocTheme.amberSolid, in: Capsule())
-                        .foregroundStyle(optional ? iRelocTheme.onSurface : Color.white)
+                        .background(iRelocTheme.amberSolid, in: Capsule())
+                        .foregroundStyle(Color.white)
                 }
                 .buttonStyle(.plain)
 

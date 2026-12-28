@@ -11,11 +11,14 @@ enum LocationRefreshRequest {
         }
     }
 
-    func shouldStart(_ decision: ConfirmationDecision, recoveringUpdates: Bool = false) -> Bool {
+    func shouldStart(_ decision: ConfirmationDecision, recoveringUpdates: Bool = false,
+                     observingPosition: Bool = false) -> Bool {
         switch self {
         case .disabled: return false
         case .explicit: return true
-        case .automatic: return !recoveringUpdates && decision.state != .confirmed && !decision.isWaitingForEvidence
+        case .automatic:
+            return !recoveringUpdates && !observingPosition && !decision.hasConfirmedTarget
+                && decision.state != .confirmed && !decision.isWaitingForEvidence
         }
     }
 }
@@ -60,12 +63,11 @@ struct LocationRefreshReview {
             self = Self()
             return nil
         }
-        if decision.isWaitingForEvidence {
-            if promptVisible && pendingReason == nil {
-                pendingReason = decision.hasConfirmedTarget ? "recovery_timeout" : "confirmation_timeout"
-            }
-            return nil
+        if promptVisible && pendingReason == nil && (decision.isWaitingForEvidence || observingQuality) {
+            pendingReason = decision.hasConfirmedTarget || decision.state == .recovering
+                ? "recovery_timeout" : "confirmation_timeout"
         }
+        if decision.isWaitingForEvidence { return nil }
         guard let pendingReason else { return nil }
         if observingQuality {
             guard !advisorySent else { return nil }

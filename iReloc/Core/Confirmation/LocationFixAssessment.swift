@@ -72,6 +72,10 @@ struct LocationFixAssessment {
     var fresh: Bool { age >= 0 && age < Self.maximumAge }
     var lowAccuracy: Bool { !horizontal.isFinite || horizontal < 0 || horizontal > tolerance }
     var verticalRisk: Bool { fixed && frozen }
+    var nearTarget: Bool { distance.isFinite && distance >= 0 && distance < tolerance }
+    var clearlyOutside: Bool {
+        distance.isFinite && horizontal.isFinite && horizontal >= 0 && distance > tolerance + horizontal
+    }
 
     var reason: Reason {
         guard subscribed else { return .noSubscription }
@@ -81,7 +85,7 @@ struct LocationFixAssessment {
         guard accessory else { return .nonAccessory }
         if fixed && lowAccuracy { return .lowAccuracy }
         if frozen && !fixed { return .qualityDegraded }
-        guard distance.isFinite, distance >= 0, distance < tolerance else { return .outsideTarget }
+        guard nearTarget else { return .outsideTarget }
         guard horizontal.isFinite, horizontal >= 0 else { return .lowAccuracy }
         if range != .near && lowAccuracy { return .lowAccuracy }
         return .matched
@@ -192,6 +196,10 @@ struct LocationConfirmationFilter {
     var requiresStrictReconfirmation: Bool { needsTargetPair || needsPairAfterAuthorizationOrClockChange }
     private var lastGoodTime: TimeInterval?
     private var lastBadTime: TimeInterval?
+    // A quiet fixed target can keep its existing send policy after verification expires.
+    // This flag never qualifies a measurement or releases a motion driver.
+    private var steadyDuringSilence = false
+    var protocolLock: Bool { state.hasLock || steadyDuringSilence }
     private var dwell: (acceptedAt: TimeInterval, deadline: TimeInterval)?
     private var lastCleanSampleTime: TimeInterval?
     private var recentIntervals: [TimeInterval] = []
@@ -297,6 +305,7 @@ struct LocationConfirmationFilter {
         // A same-target interruption retains the time of the last confirmation,
         // so repeated resets cannot extend the single-fix recovery period.
         let wasActive = state != .pending || hasConfirmedTarget
+        steadyDuringSilence = false
         state = wasActive ? .recovering : .pending
         confirmedFixes = 0
         candidate = nil
@@ -416,7 +425,7 @@ struct LocationConfirmationFilter {
         let reason = dwell != nil ? "awaiting_dwell" : (awaitingSecond ? "awaiting_stability" : lastDecisionReason)
         return ConfirmationDecision(
             state: state,
-            protocolLock: state.hasLock,
+            protocolLock: protocolLock,
             validSampleCount: validCount,
             requiredFixes: state == .confirmed ? confirmedFixes : needed,
             awaitingSecondFix: awaitingSecond,
@@ -474,6 +483,7 @@ struct LocationConfirmationFilter {
                 kind = .motionInterrupt
             }
             interrupt(kind: kind)
+            steadyDuringSilence = fixedMode && age >= 0 && lastNoise == nil
             candidateExpiredFlag = candidateExpired
             if age >= 0 { lastBadTime = lastNoise }
             return nil
@@ -494,62 +504,27 @@ struct LocationConfirmationFilter {
         }
         lastRange = fix.range
         let arrival = instant(event)
-        let time = fix.fixed ? arrival - (fix.fresh ? fix.age : 0) : timestamp.timeIntervalSinceReferenceDate
+        let sampleAge = fix.fresh ? fix.age : 0
+        let time = fix.fixed ? arrival - sampleAge : timestamp.timeIntervalSinceReferenceDate
         if fix.fixed && !requiresStrictReconfirmation && longOutage(at: arrival) {
             if state.hasLock {
+                let quiet = lastBadTime == nil
                 interrupt(kind: .longOutage)
+                steadyDuringSilence = quiet
             } else {
                 needsTargetPair = true
             }
         }
         dwell = nil
 
-        if fix.reason == .matched {
-            recordCleanInterval(at: time)
-        } else {
-            lastCleanSampleTime = nil
-        }
-
-        let required = requiredFixes(for: fix.range, fixed: fix.fixed)
-
-        guard fix.reason == .matched else {
-            let lostCandidate = candidate != nil
-            if lostCandidate {
-                candidate = nil
-                candidateExpiredFlag = false
-                candidateResetReason = "disqualified"
-            }
-            let departure = fix.fixed && (fix.reason == .nonAccessory
-                || (fix.reason == .outsideTarget && fix.distance.isFinite && fix.distance > fix.tolerance + fix.horizontal))
-            if fix.fixed {
-                verticalRiskActive = fix.frozen
-                if departure || sustainedDeviation { needsTargetPair = true }
-            }
-            // The timer may already be waiting past stallTimeout for this candidate.
-            // Recheck at receipt time as soon as the follow-up disqualifies it.
-            if lostCandidate && state == .degraded {
-                _ = checkFreshness(at: event)
-            }
-            if state == .recovering { lastBadTime = time }
-            lastDecisionReason = fix.reason.rawValue
-            guard state.hasLock else { return }
-            misses += 1
-            let requiredMisses = fix.accessory == true ? 3 : 2
-            let briefAccuracyDrop = fix.range != .near && fix.reason == .lowAccuracy
-                && fix.horizontal.isFinite && fix.horizontal >= 0
-                && lastGoodTime.map { time - $0 < Self.accuracyGrace } == true
-            if (departure && sustainedDeviation) || (!fix.fixed && fix.frozen)
-                || !fix.subscribed || (misses >= requiredMisses && !briefAccuracyDrop) {
-                interrupt(kind: departure ? .deviationOrNonAccessory : .motionInterrupt)
-                lastDecisionReason = fix.reason.rawValue
-                verticalRiskActive = fix.verticalRisk
-            } else {
-                state = .degraded
-            }
-            lastBadTime = time
+        let reason = fix.reason
+        guard reason == .matched else {
+            recordMismatch(fix, reason: reason, measuredAt: time, at: event, sustainedDeviation: sustainedDeviation)
             return
         }
 
+        recordCleanInterval(at: time)
+        let required = requiredFixes(for: fix.range, fixed: fix.fixed)
         misses = 0
         verticalRiskActive = fix.verticalRisk
         lastDecisionReason = "pending"
@@ -576,6 +551,7 @@ struct LocationConfirmationFilter {
             return
         }
         lastBadTime = nil
+        steadyDuringSilence = false
         candidateResetReason = candidate == nil ? nil : "confirmed"
         candidate = nil
         candidateExpiredFlag = false
@@ -588,5 +564,45 @@ struct LocationConfirmationFilter {
             needsPairAfterAuthorizationOrClockChange = false
         }
         lastDecisionReason = "matched"
+    }
+
+    private mutating func recordMismatch(_ fix: LocationFixAssessment, reason: LocationFixAssessment.Reason,
+                                         measuredAt time: TimeInterval, at event: LocationEventTime,
+                                         sustainedDeviation: Bool) {
+        lastCleanSampleTime = nil
+        steadyDuringSilence = false
+        let lostCandidate = candidate != nil
+        if lostCandidate {
+            candidate = nil
+            candidateExpiredFlag = false
+            candidateResetReason = "disqualified"
+        }
+        let departure = fix.fixed && (reason == .nonAccessory || (reason == .outsideTarget && fix.clearlyOutside))
+        if fix.fixed {
+            verticalRiskActive = fix.frozen
+            if departure || sustainedDeviation { needsTargetPair = true }
+        }
+        // A candidate may have extended the lock. Recheck its original deadline on rejection.
+        if lostCandidate && state == .degraded {
+            _ = checkFreshness(at: event)
+        }
+        if state == .recovering { lastBadTime = time }
+        lastDecisionReason = reason.rawValue
+        guard state.hasLock else { return }
+
+        misses += 1
+        let requiredMisses = fix.accessory == true ? 3 : 2
+        let briefAccuracyDrop = fix.range != .near && reason == .lowAccuracy
+            && fix.horizontal.isFinite && fix.horizontal >= 0
+            && lastGoodTime.map { time - $0 < Self.accuracyGrace } == true
+        let repeatedMisses = misses >= requiredMisses && !briefAccuracyDrop
+        if (departure && sustainedDeviation) || (!fix.fixed && fix.frozen) || !fix.subscribed || repeatedMisses {
+            interrupt(kind: departure ? .deviationOrNonAccessory : .motionInterrupt)
+            lastDecisionReason = reason.rawValue
+            verticalRiskActive = fix.verticalRisk
+        } else {
+            state = .degraded
+        }
+        lastBadTime = time
     }
 }

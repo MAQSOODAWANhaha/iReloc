@@ -1,7 +1,7 @@
 import Foundation
 
-/// Delivery belongs to the fixed session. Targets and subscriptions have
-/// independent admission windows, but share the same listener and retry budget.
+/// The session owns the physical listener. A target's silence is diagnostic
+/// evidence only. Service restoration and actual listener operations have timers.
 struct LocationStallRecovery {
     enum Trigger: String {
         case foreground, manual, watchdog, subscription
@@ -39,11 +39,9 @@ struct LocationStallRecovery {
         case exhausted(delivered: Bool)
     }
 
-    static let alertDelay: TimeInterval = 120
     private static let retryDelay: TimeInterval = 30
     private var phase = Phase.idle
     private var lastAcceptedAt: TimeInterval?
-    private var nudged = false
 
     /// The raw callback watchdog is the fallback for sessions without a delivery policy.
     static func needsFallbackNudge(handled: Bool?, reference: TimeInterval?, now: TimeInterval) -> Bool {
@@ -96,9 +94,12 @@ struct LocationStallRecovery {
         return false
     }
 
-    func alertDeadline(for decision: ConfirmationDecision) -> TimeInterval? {
-        guard decision.hasConfirmedTarget else { return nil }
-        return lastAcceptedAt.map { $0 + Self.alertDelay }
+    mutating func targetChanged(at now: TimeInterval) -> Report? {
+        lastAcceptedAt = nil
+        // Finish an actual stop/start gap. Once the listener has started, retire
+        // its old verification deadline so the next target gets its full window.
+        if case .requested = phase { return nil }
+        return settle(at: now, cancelling: true)
     }
 
     func silenceThreshold(for decision: ConfirmationDecision) -> TimeInterval {
@@ -112,9 +113,9 @@ struct LocationStallRecovery {
         }
     }
 
-    func deadline(for decision: ConfirmationDecision) -> TimeInterval? {
+    func deadline(for decision: ConfirmationDecision, manual: Bool = false) -> TimeInterval? {
         switch phase {
-        case .armed: return lastAcceptedAt.map { $0 + silenceThreshold(for: decision) }
+        case .armed where manual: return lastAcceptedAt.map { $0 + silenceThreshold(for: decision) }
         case .servicesRestored(let start): return start + decision.awaitingUpdateThreshold
         case .observing(_, _, let deadline): return deadline
         case .backoff(let deadline): return deadline
@@ -122,8 +123,8 @@ struct LocationStallRecovery {
         }
     }
 
-    func isDue(_ decision: ConfirmationDecision, at now: TimeInterval) -> Bool {
-        guard !isRecovering, let deadline = deadline(for: decision) else { return false }
+    func isDue(_ decision: ConfirmationDecision, at now: TimeInterval, manual: Bool = false) -> Bool {
+        guard !isRecovering, let deadline = deadline(for: decision, manual: manual) else { return false }
         return now >= deadline && decision.state != .confirmed && !decision.isWaitingForEvidence
     }
 
@@ -134,12 +135,6 @@ struct LocationStallRecovery {
 
     mutating func endServiceWait() {
         if awaitingServiceFix { phase = .idle }
-    }
-
-    mutating func takeNudge() -> Bool {
-        guard !nudged else { return false }
-        nudged = true
-        return true
     }
 
     mutating func request(_ trigger: Trigger, at now: TimeInterval, silenceThreshold: TimeInterval? = nil) -> Request {
@@ -205,7 +200,6 @@ struct LocationStallRecovery {
             report = Report(request: request, reason: .sampleReceived, verificationDeadline: deadline)
         }
         lastAcceptedAt = now
-        nudged = false
         if confirmed || isArmed {
             // Resetting target cadence cannot shorten this reading's watch.
             // A newly negotiated slower subscription may still extend it.

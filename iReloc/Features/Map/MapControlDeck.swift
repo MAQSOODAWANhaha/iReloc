@@ -372,6 +372,10 @@ struct MapControlDeck: View {
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(strings.tr(viewModel.isCurrentInspectedFavorite ? "search.action.favorited_current" : "search.action.favorite_current"))
 
+                                if viewModel.telemetryStore.fixedPresentation != nil {
+                                    fixedLocationActions
+                                }
+
                                 if viewModel.pendingLocation != nil {
                                     Button {
                                         iRelocTheme.hapticLight()
@@ -518,6 +522,26 @@ struct MapControlDeck: View {
         .irelocGlassCard(cornerRadius: 28, padding: 0)
         .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .gesture(bottomDeckDragGesture)
+    }
+
+    private var fixedLocationActions: some View {
+        Menu {
+            Button {
+                viewModel.launchOneTapLocationRefresh()
+            } label: {
+                Label(strings.tr("map.live.force_refresh"), systemImage: "pip.enter")
+            }
+            .disabled(viewModel.isLocationRefreshGuideActive)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(iRelocTheme.onSurfaceVariant)
+                .frame(width: 34, height: 34)
+                .background(iRelocTheme.cardSurface, in: Circle())
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(strings.tr("common.actions"))
     }
 
     func distanceFromRealPill(_ meters: Double) -> some View {

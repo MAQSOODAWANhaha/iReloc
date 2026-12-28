@@ -601,7 +601,7 @@
 "map.fixed.horizontal_match_vertical_risk.title" = "水平位置匹配 ✓";
 "map.fixed.waiting_initial_confirmation.title" = "等待确认";
 "map.fixed.review.title" = "定位待复核";
-"map.fixed.awaiting_update.title" = "等待定位更新";
+"map.fixed.awaiting_update.title" = "等待系统更新";
 "map.fixed.quality_insufficient.title" = "定位质量不足";
 "map.fixed.reviewing_deviation.title" = "正在复核偏离…";
 "map.fixed.sustained_deviation.title" = "已偏离目标";
@@ -622,8 +622,11 @@
 "map.fixed.measured.confirmed_no_age" = "系统回传距目标 %@ · 水平 ±%.0fm";
 "map.fixed.measured.vertical_risk_note" = "水平坐标正常命中目标（%@ · ±%.0fm），仅垂直误差偏高。";
 "map.fixed.waiting_initial.detail" = "正在发送目标位置并验证系统首次确认…";
-"map.fixed.awaiting_update.detail" = "上次系统回传距目标 %@，距今 %d 秒。当前定位待复核。";
+"map.fixed.awaiting_update.detail" = "上次系统回传距目标 %@，距今 %d 秒。";
 "map.fixed.awaiting_update.unsubscribed_detail" = "上次系统回传距目标 %@，距今 %d 秒。定位订阅中断，正在等待恢复。";
+"map.fixed.traffic_healthy.detail" = "外设通信正常，正在持续发送。";
+"map.fixed.traffic_pending.title" = "通信待核实";
+"map.fixed.traffic_pending.detail" = "正在等待新的定位消息回执。";
 "map.fixed.awaiting_update.no_age" = "目标曾确认成功，等待系统下一次定位更新…";
 "map.fixed.quality_insufficient.detail" = "当前水平精度、来源或数据新鲜度尚不足以确认目标。";
 "map.fixed.reviewing_deviation.detail" = "收到偏离目标的系统定位，正在复核是否持续偏离…";

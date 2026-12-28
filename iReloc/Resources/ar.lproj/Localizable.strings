@@ -601,7 +601,7 @@
 "map.fixed.horizontal_match_vertical_risk.title" = "الموقع الأفقي مطابق ✓";
 "map.fixed.waiting_initial_confirmation.title" = "بانتظار التأكيد";
 "map.fixed.review.title" = "جارٍ التحقق من الموقع";
-"map.fixed.awaiting_update.title" = "بانتظار تحديث الموقع";
+"map.fixed.awaiting_update.title" = "بانتظار تحديث الموقع من النظام";
 "map.fixed.quality_insufficient.title" = "جودة الموقع غير كافية";
 "map.fixed.reviewing_deviation.title" = "جارٍ مراجعة الانحراف…";
 "map.fixed.sustained_deviation.title" = "بعيد عن الهدف";
@@ -622,8 +622,11 @@
 "map.fixed.measured.confirmed_no_age" = "تقرير النظام %@ عن الهدف · ±%.0fm";
 "map.fixed.measured.vertical_risk_note" = "الموقع الأفقي مطابق للهدف (%@ · ±%.0fm). عدم دقة الارتفاع قيد المراقبة.";
 "map.fixed.waiting_initial.detail" = "جارٍ إرسال إحداثيات الهدف والتحقق من التأكيد الأولي للنظام…";
-"map.fixed.awaiting_update.detail" = "كانت آخر قراءة على بُعد %@ من الهدف قبل %d ثانية. بانتظار تحديث الموقع.";
+"map.fixed.awaiting_update.detail" = "كانت آخر قراءة على بُعد %@ من الهدف قبل %d ثانية.";
 "map.fixed.awaiting_update.unsubscribed_detail" = "كانت آخر قراءة على بُعد %@ من الهدف قبل %d ثانية. بانتظار استئناف اشتراك الموقع.";
+"map.fixed.traffic_healthy.detail" = "الاتصال بالملحق مستقر ويستمر إرسال الموقع.";
+"map.fixed.traffic_pending.title" = "جارٍ التحقق من الاتصال";
+"map.fixed.traffic_pending.detail" = "بانتظار تأكيد جديد لاستلام رسالة الموقع.";
 "map.fixed.awaiting_update.no_age" = "تم تأكيد الهدف سابقًا. بانتظار تحديث النظام التالي…";
 "map.fixed.quality_insufficient.detail" = "الدقة الأفقية أو المصدر أو الحداثة لا تكفي لتأكيد الهدف حاليًا.";
 "map.fixed.reviewing_deviation.detail" = "وصلت قراءة بعيدة عن الهدف. جارٍ التحقق من استمرار الانحراف…";

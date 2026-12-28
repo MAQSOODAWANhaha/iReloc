@@ -176,6 +176,7 @@ struct MapSessionStatusPill: View {
     }
 
     private var statusDotColor: Color {
+        if telemetry.fixedPresentation?.trafficHealthy == true { return iRelocTheme.accent }
         if let status = telemetry.fixedPresentation?.detail.status {
             switch status {
             case .confirmed: return iRelocTheme.emerald
@@ -209,7 +210,15 @@ extension iRelocViewModel {
 
     /// The map and the telemetry panel describe the same session.
     var locationStatusTitle: String {
-        if let presentation = telemetryStore.fixedPresentation { return presentation.detail.status.title(in: strings) }
+        if let presentation = telemetryStore.fixedPresentation {
+            if let healthy = presentation.trafficHealthy {
+                return strings.tr(healthy ? "map.fixed.awaiting_update.title" : "map.fixed.traffic_pending.title")
+            }
+            if presentation.detail == .qualityInsufficient && presentation.notice == .deviceSource {
+                return LocationNotice.deviceSource.title(in: strings)
+            }
+            return presentation.detail.status.title(in: strings)
+        }
         if let permission = locationPermissionTitle { return permission }
         switch injectionPhase {
         case .activeConfirmed:
